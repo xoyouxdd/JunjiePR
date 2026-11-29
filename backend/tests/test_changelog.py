@@ -20,7 +20,8 @@ from app.changelog import RELEASES, item_visible, visible_releases
 from app.version import APP_VERSION, STATIC_CACHE_VERSION
 
 
-CURRENT_RELEASE_NOTES = ["轮岗调岗预览与人员记录", "物资收发数量与库存提示"]
+CURRENT_RELEASE_NOTES = ["游客来信与奖励", "一番赏与积分竞拍模板"]
+GUEST_LETTER_ADMIN_RELEASE_NOTE = "游客来信管理授权"
 WAREHOUSE_ADMIN_RELEASE_NOTE = "仓库负责人交接补照待办"
 
 
@@ -104,11 +105,11 @@ def test_changelog_filters_by_role() -> None:
     assert "全局月结" not in cm_text
     assert "全局月结" in admin_text
     assert "POC" in gsm_text
-    assert all(release["version"] != APP_VERSION for release in cm)
+    assert cm[0]["current"] is True
     assert "公告中心阅读与操作体验升级" in cm_text
     assert gsm[0]["current"] is True
     assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is True
-    assert all(note not in cm_text for note in CURRENT_RELEASE_NOTES)
+    assert [item["summary"] for item in cm[0]["items"]] == CURRENT_RELEASE_NOTES
     assert [item["summary"] for release in cm if release["version"] == "2026.11.10.1" for item in release["items"]] == ["个人积点卡"]
     assert "我的信息新增个人月结游戏段位" not in gsm_text
     assert "我的信息新增个人月结游戏段位" not in admin_text
@@ -120,7 +121,8 @@ def test_changelog_filters_by_role() -> None:
     assert "手机底部栏按角色放常用功能" in cm_text
     assert "新增HR月报制作与PPTX导出" not in cm_text
     assert "新增HR月报制作与PPTX导出" in admin_text
-    assert all(release["version"] != APP_VERSION for release in admin)
+    assert admin[0]["current"] is True
+    assert [item["summary"] for item in admin[0]["items"]] == [GUEST_LETTER_ADMIN_RELEASE_NOTE]
     assert [item["summary"] for release in admin if release["version"] == "2026.11.24.2" for item in release["items"]] == [
         WAREHOUSE_ADMIN_RELEASE_NOTE,
     ]
@@ -128,7 +130,7 @@ def test_changelog_filters_by_role() -> None:
     assert all(release["version"] != APP_VERSION for release in visible_releases("HR_CIRCLE", {"SYSTEM_ADMIN"}))
     assert [item["summary"] for item in visible_releases("SUPERVISOR", {"REVIEW_DIRECT"})[0]["items"]] == CURRENT_RELEASE_NOTES
     assert [item["summary"] for item in gsm[0]["items"]] == CURRENT_RELEASE_NOTES
-    assert [item["summary"] for item in visible_releases("TR", set())[0]["items"]] == [CURRENT_RELEASE_NOTES[0]]
+    assert [item["summary"] for item in visible_releases("TR", set())[0]["items"]] == CURRENT_RELEASE_NOTES
     assert "POC 特别贡献支持批量发放" not in {
         item["summary"] for release in visible_releases("GSM", set()) for item in release["items"]
     }
@@ -178,11 +180,11 @@ def test_changelog_count_is_shared_and_deduplicated(monkeypatch) -> None:
 
 def test_release_announcement_shows_current_items_and_is_read_once() -> None:
     with TestClient(app) as client:
-        for employee_no, password in (("CMTEST01", "1234"), ("HR01", "HR123")):
-            login(client, employee_no, password)
-            assert client.get("/api/changelog/announcement").json() == {"release": None, "read": True}
-            assert client.post("/api/changelog/announcement/read", json={"version": APP_VERSION}).status_code == 404
-            client.post("/api/logout")
+        login(client, "HR01", "HR123")
+        admin = client.get("/api/changelog/announcement").json()
+        assert admin["read"] is False
+        assert [item["summary"] for item in admin["release"]["items"]] == [GUEST_LETTER_ADMIN_RELEASE_NOTE]
+        client.post("/api/logout")
 
         login(client, "GSMTEST01")
         first = client.get("/api/changelog/announcement").json()

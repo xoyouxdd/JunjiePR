@@ -7,7 +7,7 @@ import { confirmModal } from './dialogs.js';
 import { bindFilePreviews } from './files.js';
 import { actingNoteMarkup, esc, fmt, fmtDeduction, monthNow, portalPath } from './format.js';
 import { memberRecordCard } from './members.js';
-import { renderTabs } from './navigation.js';
+import { menuItems, renderTabs } from './navigation.js';
 import { opt } from './records.js';
 import { app, has, state } from './state.js';
 import { toast } from './toast.js';
@@ -68,45 +68,134 @@ function statisticsDetailUrl({month,employeeIds,kind,returnFilters={}}){
   return `${location.pathname}?${params.toString()}`;
 }
 
-function openStatisticsDetail(context){
-  state.tab='statisticsDetail';
-  history.pushState({statisticsDetail:true},'',statisticsDetailUrl(context));
+let statisticsHistoryBound=false;
+let statisticsDetailLocation;
+let statisticsListRestore;
+
+function showStatisticsTab(tab){
+  state.tab=tab;
   renderTabs();
-  render();
+  void render();
 }
 
-async function renderStatisticsDetail(){
+export function bindStatisticsHistory(){
+  if(statisticsHistoryBound)return;
+  statisticsHistoryBound=true;
+  window.addEventListener('popstate',event=>{
+    if(event.state?.materialPreview)return;
+    const params=statisticsDetailContext(),detail=params.has('employee_ids');
+    const list=event.state?.statisticsList;
+    if(!detail&&(state.tab==='statisticsDetail'||list&&state.tab!=='statistics')&&
+      (!event.state?.statisticsExit||params.get('view')==='statistics')){
+      statisticsListRestore=list;
+      showStatisticsTab('statistics');
+    }else if(event.state?.statisticsExit){
+      const view=params.get('view');
+      if(view!==state.tab&&(menuItems().some(([id])=>id===view)||view==='changelog'))showStatisticsTab(view);
+    }else if(detail&&event.state?.statisticsDetail&&
+      (state.tab==='statistics'||(state.tab==='statisticsDetail'&&statisticsDetailLocation!==location.href))){
+      showStatisticsTab('statisticsDetail');
+    }
+  });
+}
+
+function openStatisticsDetail(context,list){
+  bindStatisticsHistory();
+  const listUrl=statisticsDetailContext().has('employee_ids')?location.pathname:location.href;
+  history.replaceState({...history.state,statisticsDetail:false,statisticsList:list},'',listUrl);
+  history.pushState({statisticsDetail:true},'',statisticsDetailUrl(context));
+  showStatisticsTab('statisticsDetail');
+}
+
+function renderStatisticsDetail(){
+  bindStatisticsHistory();
+  statisticsDetailLocation=location.href;
   const request=beginViewRequest();
   const context=statisticsDetailContext(),month=context.get('month')||monthNow(),employeeIds=(context.get('employee_ids')||'').split(',').filter(value=>/^\d+$/.test(value)),kind=context.get('kind')||'all';
-  if(!employeeIds.length){app.innerHTML='<section class="panel"><div class="error">缺少员工明细参数</div></section>';return;}
   const returnFilters={attraction_id:context.get('return_attraction_id')||'',title:context.get('return_title')||'',keyword:context.get('return_keyword')||''};
-  app.innerHTML='<section class="panel"><div class="empty">正在加载有效绩效明细…</div></section>';
-  try{
-    const payload=await api(`/api/statistics/details?month=${encodeURIComponent(month)}&employee_ids=${encodeURIComponent(employeeIds.join(','))}&effective_only=true`),details=payload.details||{},rows=Object.values(details),allowedTypes=new Set(statisticsDetailKinds(kind));
-    if(!request.isCurrent())return;
-    const records=rows.flatMap(row=>(row.all_records||[]).filter(record=>allowedTypes.has(record.record_type)).map(record=>({...record,employee_name:row.employee_name,employee_no:row.employee_no,role_name:row.role_name}))).sort((a,b)=>`${b.business_date}|${b.submitted_at}`.localeCompare(`${a.business_date}|${a.submitted_at}`));
-    const employeeLabel=rows.length===1&&rows[0]?`${rows[0].employee_name} · ${rows[0].employee_no}`:`${rows.length}名员工`;
-    app.innerHTML=`<div class="section-gap"><section class="panel statistics-detail-page"><div class="statistics-detail-heading"><div><h2>${esc(employeeLabel)} · ${statisticsDetailTitle(kind)}</h2><span>${esc(month)} · 仅展示已计入综合分的有效数据</span></div><button type="button" class="secondary" id="backToStatistics">返回组织树</button></div><div class="member-detail-list">${records.map(memberRecordCard).join('')||'<div class="empty">当前月份暂无有效记录</div>'}</div></section></div>`;
-    bindFilePreviews(app);
-    document.getElementById('backToStatistics').onclick=()=>{
-      state.tab='statistics';history.pushState({statistics:true},'',location.pathname);
-      try{localStorage.setItem(`recognition-v2:statistics-filters:${state.me.employee_no}`,JSON.stringify({month,attraction_id:returnFilters.attraction_id,title:returnFilters.title,keyword:returnFilters.keyword}));}catch(_error){}
-      renderTabs();render();
-    };
-  }catch(error){if(!request.isCurrent()||error?.name==='AbortError')return;app.innerHTML=`<section class="panel"><div class="error">${esc(error.message)}</div></section>`;}
+  const title=statisticsDetailTitle(kind);
+  app.innerHTML=`<div class="section-gap"><section class="panel statistics-detail-page"><div class="statistics-detail-heading"><div><h2>${title}</h2><span>${esc(month)} · 仅展示已计入综合分的有效数据</span></div><button type="button" class="secondary" id="backToStatistics">返回组织树</button></div><div class="member-detail-list"></div></section></div>`;
+  const heading=app.querySelector('h2'),body=app.querySelector('.member-detail-list'),back=app.querySelector('#backToStatistics');
+  back.onclick=()=>{
+    if(history.state?.statisticsDetail){
+      back.disabled=true;
+      history.back();
+      return;
+    }
+    history.replaceState({statisticsExit:true},'',`${location.pathname}?view=statistics`);
+    statisticsListRestore={filters:{month,...returnFilters}};
+    showStatisticsTab('statistics');
+  };
+  if(!employeeIds.length){body.innerHTML='<p class="error" role="alert">缺少员工明细参数</p>';return;}
+  async function load(){
+    body.innerHTML='<div class="empty" role="status">正在加载有效绩效明细…</div>';
+    try{
+      const payload=await api(`/api/statistics/details?month=${encodeURIComponent(month)}&employee_ids=${encodeURIComponent(employeeIds.join(','))}&effective_only=true`);
+      if(!request.isCurrent())return;
+      const rows=Object.values(payload.details||{}),allowedTypes=new Set(statisticsDetailKinds(kind));
+      const records=rows.flatMap(row=>(row.all_records||[]).filter(record=>allowedTypes.has(record.record_type)).map(record=>({...record,employee_name:row.employee_name,employee_no:row.employee_no,role_name:row.role_name}))).sort((a,b)=>`${b.business_date}|${b.submitted_at}`.localeCompare(`${a.business_date}|${a.submitted_at}`));
+      const employeeLabel=rows.length===1?`${rows[0].employee_name} · ${rows[0].employee_no}`:`${rows.length}名员工`;
+      heading.textContent=`${employeeLabel} · ${title}`;
+      body.innerHTML=records.map(memberRecordCard).join('')||'<div class="empty">当前月份暂无有效记录</div>';
+      bindFilePreviews(body);
+    }catch(error){
+      if(!request.isCurrent()||error?.name==='AbortError')return;
+      body.innerHTML=`<p class="error" role="alert">${esc(error.message||'绩效明细加载失败，请重试。')}</p><button type="button" class="secondary" data-stats-detail-retry>重试</button>`;
+      body.querySelector('[data-stats-detail-retry]').onclick=load;
+    }
+  }
+  return load();
 }
 
-function bindStatisticsHierarchy(data,{expandEmployees=false}={}){
-  const rows=[...document.querySelectorAll('[data-stats-node]')],collapsed=new Set(expandEmployees?[]:rows.filter(row=>row.classList.contains('statistics-supervisor-row')).map(row=>row.dataset.statsNode));
+function bindStatisticsHierarchy(data,form,appliedFilters,restoredBranches){
+  const rows=[...app.querySelectorAll('[data-stats-node]')];
+  const expandEmployees=Boolean(String(appliedFilters.keyword||'').trim());
+  const collapsed=new Set(restoredBranches??(expandEmployees?[]:rows.filter(row=>row.classList.contains('statistics-supervisor-row')).map(row=>row.dataset.statsNode)));
   const rowMap=new Map(rows.map(row=>[row.dataset.statsNode,row]));
   const refresh=()=>rows.forEach(row=>{let parent=row.dataset.statsParent,hidden=false;while(parent){if(collapsed.has(parent)){hidden=true;break}parent=rowMap.get(parent)?.dataset.statsParent||''}row.hidden=hidden});
-  document.querySelectorAll('[data-stats-toggle]').forEach(button=>button.onclick=()=>{const id=button.dataset.statsToggle,willCollapse=!collapsed.has(id);if(willCollapse)collapsed.add(id);else collapsed.delete(id);button.setAttribute('aria-expanded',String(!willCollapse));button.querySelector('.statistics-tree-arrow').textContent=willCollapse?'›':'⌄';refresh()});
-  document.querySelectorAll('[data-stats-detail]').forEach(button=>button.onclick=()=>openStatisticsDetail({month:data.month,employeeIds:(button.dataset.employeeIds||'').split(',').filter(Boolean),kind:button.dataset.statsDetail,returnFilters:data.filters||{}}));
+  app.querySelectorAll('[data-stats-toggle]').forEach(button=>{
+    const id=button.dataset.statsToggle;
+    const update=()=>{
+      const expanded=!collapsed.has(id);
+      button.setAttribute('aria-expanded',String(expanded));
+      button.querySelector('.statistics-tree-arrow').textContent=expanded?'⌄':'›';
+    };
+    update();
+    button.onclick=()=>{
+      if(collapsed.has(id))collapsed.delete(id);else collapsed.add(id);
+      update();refresh();
+    };
+  });
+  app.querySelectorAll('[data-stats-detail]').forEach(button=>button.onclick=()=>{
+    const context={month:data.month,employeeIds:(button.dataset.employeeIds||'').split(',').filter(Boolean),kind:button.dataset.statsDetail,returnFilters:data.filters||{}};
+    const list={
+      filters:appliedFilters,
+      formFilters:Object.fromEntries(new FormData(form)),
+      collapsed:[...collapsed],
+      node:button.closest('[data-stats-node]')?.dataset.statsNode,
+      kind:context.kind,
+      scrollX:window.scrollX,scrollY:window.scrollY,
+      shellScroll:app.closest('.app-shell')?.scrollTop,
+      tableScroll:button.closest('.table-wrap')?.scrollLeft,
+    };
+    openStatisticsDetail(context,list);
+  });
   refresh();
+}
+
+function applyStatisticsFilters(form,saved){
+  for(const name of ['month','attraction_id','title','keyword','issuer_population','issuer_keyword']){
+    if(!Object.hasOwn(saved,name))continue;
+    const field=form.elements[name],value=String(saved[name]??'');
+    if(name==='month'&&!value)continue;
+    if(field&&(!field.options||[...field.options].some(option=>option.value===value)))field.value=value;
+  }
 }
 
 async function renderStatistics(){
   const request=beginViewRequest();
+  const listRestore=statisticsListRestore;
+  statisticsListRestore=undefined;
   const canExport=has('DATA_EXPORT');
   const canViewIssuers=['TA_GSM','GSM','AM','OM','SYSTEM_ADMIN'].includes(state.me.role_code);
   app.innerHTML=`<div class="section-gap"><section class="panel"><div class="statistics-page-heading"><h2>${canExport?'景点数据统计与月结导出':'景点数据统计'}</h2><span class="access-mode ${canExport?'can-export':'read-only'}">${canExport?'可导出':'只读'}</span></div><form id="statsFilter" class="statistics-filter"><label>月份<input name="month" type="month" value="${monthNow()}" required></label><label>景点圈<select name="attraction_id"><option value="">全部</option>${opt(state.options.employee_circles||state.options.attractions)}</select></label><label>Title<select name="title"><option value="">CM/TR全部</option><option value="CM">CM</option><option value="TR">TR</option><option value="SUPERVISOR">主管</option></select></label><label>员工搜索<input name="keyword" placeholder="姓名/员工号"></label>${canViewIssuers?'<label>管理层被认可人群<select name="issuer_population"><option value="frontline">CM/TR</option><option value="supervisor">LEAD</option><option value="all">全部人群</option></select></label><label>管理层签卡人搜索<input name="issuer_keyword" placeholder="AM、OM等签卡人姓名/工号"></label>':''}<div class="statistics-actions"><button class="primary">查询统计</button>${canExport?' <button type="button" id="exportBtn" class="secondary">导出 Excel</button>':''}</div></form>${canExport?'<div id="recentExports" class="recent-exports"><span class="field-hint">正在加载最近导出记录…</span></div>':''}</section><section class="panel statistics-views"><div class="statistics-view-tabs" role="tablist"><button type="button" class="primary" data-stats-view="month" role="tab" aria-selected="true">当月统计</button><button type="button" class="secondary" data-stats-view="trend" role="tab" aria-selected="false">月度趋势</button></div><label class="trend-span" hidden>回溯月数<select id="trendSpan">${TREND_SPANS.map(n=>`<option value="${n}"${n===6?' selected':''}>${n} 个月</option>`).join('')}</select></label></section><div id="statsResults"></div></div>`;
@@ -122,13 +211,14 @@ async function renderStatistics(){
     };
   }
   const preferenceKey=`recognition-v2:statistics-filters:${state.me.employee_no}`,queryButton=form.querySelector('button[type="submit"],button:not([type])'),resultsHost=document.getElementById('statsResults');
-  try{const saved=JSON.parse(localStorage.getItem(preferenceKey)||'{}');['month','attraction_id','title','keyword','issuer_population','issuer_keyword'].forEach(name=>{if(!Object.prototype.hasOwnProperty.call(saved,name))return;const field=form.elements[name],value=String(saved[name]??'');if(name==='month'&&!value)return;if(field&&(!field.options||[...field.options].some(option=>option.value===value)))field.value=value})}catch(_error){}
+  try{applyStatisticsFilters(form,JSON.parse(localStorage.getItem(preferenceKey)||'{}'));}catch(_error){}
+  if(listRestore?.filters)applyStatisticsFilters(form,listRestore.filters);
   let loadSequence=0,disposeTrend=null,trendMode='total';
   const clearTrend=()=>{disposeTrend?.();disposeTrend=null;};
   registerPageCleanup(clearTrend);
   const saveFilters=()=>{try{localStorage.setItem(preferenceKey,JSON.stringify({month:form.elements.month.value,attraction_id:form.elements.attraction_id.value,title:form.elements.title.value,keyword:form.elements.keyword.value,issuer_population:form.elements.issuer_population?.value,issuer_keyword:form.elements.issuer_keyword?.value}))}catch(_error){}};
   const emptyMessage=formData=>{const values=Object.fromEntries(formData);if(String(values.keyword||'').trim())return '没有匹配当前姓名或员工号的参与计分人员';if(values.attraction_id)return '该景点圈本月没有参与计分人员';if(values.title)return `本月没有符合 ${values.title} 条件的参与计分人员`;return '本月尚无业务数据或参与计分人员'};
-  const load=async()=>{if(!request.isCurrent())return;clearTrend();const requestId=++loadSequence,formData=[...new FormData(form)],qs=new URLSearchParams(formData.filter(([,v])=>v)),expandEmployees=Boolean(String(formData.find(([key])=>key==='keyword')?.[1]||'').trim()),originalText=queryButton.textContent;saveFilters();queryButton.disabled=true;queryButton.textContent='查询中…';resultsHost.innerHTML='<section class="panel"><div class="empty">正在加载统计数据…</div></section>';try{const d=await api('/api/statistics?'+qs);if(requestId!==loadSequence||!request.isCurrent())return;const selectedTitle=d.title||'',averageLabel=selectedTitle?`${selectedTitle}小组平均分`:'CM/TR小组平均分',attractionSelect=form.elements.attraction_id,attractionLabel=attractionSelect.selectedOptions[0]?.textContent||'全部',updatedLabel=d.data_updated_at||'暂无业务更新',organizationBasis=d.organization_basis||'当前组织归属';resultsHost.innerHTML=`<section class="panel"><h2>员工综合分</h2><p class="statistics-scope">统计范围：${esc(d.month)} · ${esc(attractionLabel)} · ${esc(selectedTitle==='SUPERVISOR'?'主管':(selectedTitle||'CM/TR全部'))}；数据更新至 ${esc(updatedLabel)}；组织口径：${esc(organizationBasis)}；平均分按筛选后小组综合分 ÷ 筛选后人数计算。</p><div class="table-wrap"><table class="statistics-hierarchy-table"><thead><tr><th>组织 / 员工</th><th>加分</th><th>扣分</th><th>全勤分</th><th>小组综合分</th><th>${esc(averageLabel)}</th></tr></thead><tbody>${statisticsHierarchyRows(d.hierarchy,emptyMessage(formData))}</tbody></table></div></section>${managementRecognitionCounts(d)}<div id="statisticsDetail"></div>`;bindStatisticsHierarchy(d,{expandEmployees})}catch(error){if(requestId===loadSequence&&request.isCurrent())resultsHost.innerHTML=`<section class="panel"><div class="error">${esc(error.message)}</div></section>`}finally{if(requestId===loadSequence&&request.isCurrent()){queryButton.disabled=false;queryButton.textContent=originalText}}};
+  const load=async()=>{if(!request.isCurrent())return;clearTrend();const requestId=++loadSequence,formData=[...new FormData(form)],qs=new URLSearchParams(formData.filter(([,v])=>v)),originalText=queryButton.textContent;saveFilters();queryButton.disabled=true;queryButton.textContent='查询中…';resultsHost.innerHTML='<section class="panel"><div class="empty">正在加载统计数据…</div></section>';try{const d=await api('/api/statistics?'+qs);if(requestId!==loadSequence||!request.isCurrent())return;const selectedTitle=d.title||'',averageLabel=selectedTitle?`${selectedTitle}小组平均分`:'CM/TR小组平均分',attractionSelect=form.elements.attraction_id,attractionLabel=attractionSelect.selectedOptions[0]?.textContent||'全部',updatedLabel=d.data_updated_at||'暂无业务更新',organizationBasis=d.organization_basis||'当前组织归属';resultsHost.innerHTML=`<section class="panel"><h2>员工综合分</h2><p class="statistics-scope">统计范围：${esc(d.month)} · ${esc(attractionLabel)} · ${esc(selectedTitle==='SUPERVISOR'?'主管':(selectedTitle||'CM/TR全部'))}；数据更新至 ${esc(updatedLabel)}；组织口径：${esc(organizationBasis)}；平均分按筛选后小组综合分 ÷ 筛选后人数计算。</p><div class="table-wrap"><table class="statistics-hierarchy-table"><thead><tr><th>组织 / 员工</th><th>加分</th><th>扣分</th><th>全勤分</th><th>小组综合分</th><th>${esc(averageLabel)}</th></tr></thead><tbody>${statisticsHierarchyRows(d.hierarchy,emptyMessage(formData))}</tbody></table></div></section>${managementRecognitionCounts(d)}<div id="statisticsDetail"></div>`;bindStatisticsHierarchy(d,form,Object.fromEntries(formData),requestId===1?listRestore?.collapsed:undefined)}catch(error){if(requestId===loadSequence&&request.isCurrent())resultsHost.innerHTML=`<section class="panel"><div class="error">${esc(error.message)}</div></section>`}finally{if(requestId===loadSequence&&request.isCurrent()){queryButton.disabled=false;queryButton.textContent=originalText}}};
   const loadRecentExports=async()=>{if(!canExport)return;const host=document.getElementById('recentExports');if(!request.isCurrent())return;try{const data=await api('/api/statistics/my-exports');if(!request.isCurrent())return;host.innerHTML=data.items.length?`<details class="recent-export-history"><summary><strong>本人最近景点数据导出</strong><span>${data.items.length} 条记录</span></summary><div class="table-wrap"><table class="recent-export-table"><thead><tr><th>导出时间</th><th>月份</th><th>景点圈</th><th>Title</th><th>员工搜索</th><th>员工数</th></tr></thead><tbody>${data.items.map(row=>`<tr><td data-label="导出时间">${esc(row.exported_at)}</td><td data-label="月份">${esc(row.month)}</td><td data-label="景点圈">${esc(row.attraction_name)}</td><td data-label="Title">${esc(row.title)}</td><td data-label="员工搜索">${esc(row.keyword||'无')}</td><td data-label="员工数">${row.employee_count}</td></tr>`).join('')}</tbody></table></div></details>`:'<span class="field-hint">当前账号暂无景点数据导出记录</span>'}catch(error){if(!request.isCurrent()||error?.name==='AbortError')return;host.innerHTML=`<span class="field-hint">最近导出记录暂时无法加载：${esc(error.message)}</span>`}};
   const spanLabel=app.querySelector('.trend-span'),spanSelect=document.getElementById('trendSpan'),viewButtons=[...app.querySelectorAll('[data-stats-view]')];let statsView='month';
   const drawTrend=data=>{
@@ -199,6 +289,17 @@ async function renderStatistics(){
     };
   }
   await Promise.all([loadCurrent(),loadRecentExports()]);
+  if(listRestore&&request.isCurrent()&&loadSequence===1){
+    if(listRestore.formFilters)applyStatisticsFilters(form,listRestore.formFilters);
+    const row=[...resultsHost.querySelectorAll('[data-stats-node]')].find(node=>node.dataset.statsNode===listRestore.node);
+    const button=row?.querySelector('[data-stats-detail="'+CSS.escape(listRestore.kind||'')+'"]');
+    const table=button?.closest('.table-wrap');
+    if(table&&listRestore.tableScroll!==undefined)table.scrollLeft=listRestore.tableScroll;
+    button?.focus({preventScroll:true});
+    const shell=app.closest('.app-shell');
+    if(shell&&listRestore.shellScroll!==undefined)shell.scrollTop=listRestore.shellScroll;
+    if(listRestore.scrollY!==undefined)window.scrollTo({left:listRestore.scrollX,top:listRestore.scrollY,behavior:'instant'});
+  }
 }
 
 export { renderStatistics, renderStatisticsDetail, statisticsDetailContext };

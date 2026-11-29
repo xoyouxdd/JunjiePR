@@ -39,6 +39,7 @@ from app.operations_health import backup_health_payload
 from app.http_utils import client_ip
 from app.data_cache import invalidate_data_caches
 from app.date_utils import parse_score_month
+from app.guest_letters.access import can_view as can_view_guest_letters
 from app.warehouse.assessment import action_counts as warehouse_action_counts
 from app.warehouse.photo_tasks import photo_reminder_counts
 
@@ -313,6 +314,15 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
             photo_count, "warehouse", "warning" if handover_due else "info",
             f"交班时仍有 {handover_due} 个货位待补拍。" if handover_due else "可直接补拍，符合条件的出库照也能自动结办。",
         ))
+    if can_view_guest_letters(user):
+        from app.guest_letters.service import pending_reward_count
+
+        reward_count = pending_reward_count(db, user.id)
+        if reward_count:
+            items.append(action_center_item(
+                "guest_letter_reward", "游客来信奖励", reward_count, "guestLetters", "info",
+                "抽奖，或查看已抽中奖品的领取信息。",
+            ))
     order = {"critical": 0, "warning": 1, "info": 2}
     items.sort(key=lambda row: (not row.get("strong_reminder"), order.get(row["severity"], 9), row["title"]))
     return {"items": items, "total": sum(row["count"] for row in items), "role": role_code, "month": current_month,

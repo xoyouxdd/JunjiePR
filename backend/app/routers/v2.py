@@ -37,6 +37,9 @@ from app.routers import (
 )
 
 from app.file_types import is_previewable_image, preview_kind
+from app.guest_letters.router import router as guest_letter_router
+from app.guest_letters.access import router as guest_letter_access_router
+from app.guest_letters.exports import router as guest_letter_export_router
 from app.warehouse.assessment import router as warehouse_assessment_router
 from app.warehouse.core import router as warehouse_router
 
@@ -75,3 +78,6 @@ for _module in (
 
 router.include_router(warehouse_router)
 router.include_router(warehouse_assessment_router)
+router.include_router(guest_letter_router)
+router.include_router(guest_letter_access_router)
+router.include_router(guest_letter_export_router)

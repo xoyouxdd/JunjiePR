@@ -15,10 +15,10 @@ from app.activities_models import ActivityAward, ActivityLot, ActivityPrize, Act
 from app.activity_points_models import ActivityPointsEntry
 from app.v2_models import AuditLog, Employee
 from app.excel_export_utils import display_width, excel_safe_value
-from app.services.activities import now
+from app.services.activities import default_penalty, now
 
 HEADERS = ('凭证号', '姓名', '工号', '奖池/拍品', '奖品', '消耗积点', '领取状态', '发放时间', '发放人', '签收时间', '签收档案', '退款积点')
-STATES = {'pending': '待开奖', 'ready': '待领取', 'claimed': '旧核销（无签名）', 'issued': '已发放，待签收', 'disputed': '签收异常', 'signed': '已签收', 'refunded': '已退款', 'expired': '逾期关闭'}
+STATES = {'pending': '待开奖', 'ready': '待领取', 'claimed': '旧核销（无签名）', 'issued': '已发放，待签收', 'disputed': '签收异常', 'signed': '已签收', 'refunded': '已退款', 'expired': '逾期关闭', 'defaulted': '竞拍违约'}
 CLAIM_ACTION = '活动奖品核销'
 AWARD_ACTIONS = {CLAIM_ACTION, '纠正活动核销状态', '活动缺货退款', '活动逾期关闭'}
 
@@ -88,11 +88,13 @@ def export_snapshot(db, event):
             signing_issue = True
         if signing_issue:
             notes.append('发放、签收档案与当前凭证不一致，请核对。')
-        # Each participation has one debit and at most one full refund. Matching net
+        # Each participation has one debit and at most one refund. Matching net
         # totals alone must not hide duplicate entries or entries with wrong signs.
+        expected_refund = award.cost if award.state == 'refunded' else 0
+        if award.state == 'defaulted':
+            expected_refund = award.cost - default_penalty(award.cost)
         money_issue = (money['spent'] != award.cost or money['spend_count'] != 1 or money['invalid_sign'] or
-            money['refund_count'] != (1 if award.state == 'refunded' else 0) or
-            (money['refund'] != (money['spent'] if award.state == 'refunded' else 0)))
+            money['refund_count'] != int(expected_refund > 0) or money['refund'] != expected_refund)
         if money_issue:
             notes.append('积点流水与奖品状态不一致，请按凭证号核对。')
         claim_issue = award.state == 'claimed' and (not has_claim or not log.created_at or not log.operator_name)
@@ -121,7 +123,8 @@ def export_snapshot(db, event):
         rows.append({'values': [f'#{award.id}', frozen.get('employee_name', employee.name),
             str(frozen.get('employee_no', employee.employee_no)), frozen.get('lot',lot.name), frozen.get('prize',prize.name if prize else '未开奖'), money['spent'], state,
             issued_time, issued_name, ('待核对' if receipt.problem else receipt.signed_at) if receipt else '', receipt.id if receipt else '', money['refund']],
-            'note': '\n'.join(notes), 'refund_reason': award.reason if award.state == 'refunded' else ''})
+            'note': '\n'.join(notes), 'refund_reason': award.reason if award.state == 'refunded' else (
+                f'违约扣除 {default_penalty(award.cost)} 积点。{award.reason}' if award.state == 'defaulted' else '')})
     return {'id': event.id, 'title': event.title, 'at': now(), 'rows': rows,
         'spent': sum(row['values'][5] for row in rows), 'refund': sum(row['values'][11] for row in rows),
         'claimed': sum(row['values'][6] == '已签收' for row in rows),
@@ -129,6 +132,7 @@ def export_snapshot(db, event):
         'issued': sum(row['values'][6] == '已发放，待签收' for row in rows),
         'disputed': sum(row['values'][6] == '签收异常' for row in rows),
         'refunded': sum(row['values'][6] in {'已退款','已退款/档案待核对'} for row in rows),
+        'defaulted': sum(row['values'][6] == '竞拍违约' for row in rows),
         'attention': sum(bool(row['note']) for row in rows)}
 
 
@@ -152,6 +156,8 @@ def build_workbook(data):
     ws['A2'] = f"共{len(data['rows'])}份 · 已签收{data['claimed']} · 待签收{data['issued']} · 异常{data['disputed']} · 已退款{data['refunded']} · 消耗{data['spent']}点 · 退款{data['refund']}点"
     if data.get('legacy_claimed'):
         ws['A2'].value += f" · 旧核销{data['legacy_claimed']}"
+    if data.get('defaulted'):
+        ws['A2'].value += f" · 竞拍违约{data['defaulted']}"
     if data.get('attention'):
         ws['A2'].value += f" · 待核对{data['attention']}"
     ws['A3'] = f"导出：{data['at']:%Y-%m-%d %H:%M:%S}（北京时间） · 一份奖品一行"

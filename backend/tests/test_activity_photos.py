@@ -129,6 +129,44 @@ def test_foreign_or_reused_photo_rolls_back_whole_activity(client):
     assert client.post('/api/activities', json=body).status_code == 422
 
 
+def test_ichiban_draft_adds_and_removes_prize_rows_with_photos(client):
+    login(client, 'GSMTEST01')
+    kept, removed, added = [upload(client, picture((120, 120))) for _ in range(3)]
+    created = client.post('/api/activities', json=payload(template_key='ichiban', lots=[
+        {'name': '一番赏奖池', 'price': 15, 'per_person': 1, 'prizes': [
+            {'name': 'B 档 · 保温杯', 'quantity': 8, 'photo_id': kept['id']},
+            {'name': 'B 档 · 帆布袋', 'quantity': 7, 'photo_id': removed['id']},
+        ]},
+    ]))
+    assert created.status_code == 200, created.text
+    event_id = created.json()['id']
+    draft = find(client, event_id)
+    lot = draft['lots'][0]
+    old_prize = lot['prizes'][0]
+    body = {name: draft[name] for name in ('title', 'description', 'starts_at', 'ends_at', 'claim_until', 'location')}
+    body.update(request_key=str(uuid.uuid4()), revision=draft['draft_revision'], lots=[
+        {**{name: lot[name] for name in ('id', 'name', 'price', 'per_person', 'step', 'extend_seconds')},
+         'prizes': [
+             {'id': old_prize['id'], 'name': old_prize['name'], 'quantity': old_prize['quantity']},
+             {'name': 'B 档 · 折叠伞', 'quantity': 5, 'photo_id': added['id']},
+         ]},
+    ])
+    draft_url = f'/api/activities/{event_id}/draft'
+    response = client.put(draft_url, json=body)
+    assert response.status_code == 200, response.text
+    assert client.put(draft_url, json=body).json() == response.json()
+    modified = find(client, event_id)
+    assert len(modified['lots']) == 1 and modified['lots'][0]['id'] == lot['id']
+    assert modified['lots'][0]['remaining'] == 13
+    assert [(p['name'], p['photo_url']) for p in modified['lots'][0]['prizes']] == [
+        ('B 档 · 保温杯', kept['url']), ('B 档 · 折叠伞', added['url']),
+    ]
+    assert client.get(removed['url']).status_code == 404
+    assert client.get(kept['url']).status_code == 200
+    assert client.get(added['url']).status_code == 200
+    assert post(client, f'{event_id}/publish', revision=modified['draft_revision']).status_code == 200
+
+
 def test_cleanup_never_deletes_bound_photos(client):
     login(client, 'GSMTEST01')
     kept, abandoned = upload(client), upload(client)

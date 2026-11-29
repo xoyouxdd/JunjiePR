@@ -1,3 +1,5 @@
+@import url('activity-ichiban.css');
+@import url('activity-auction.css');
 .activities-page{max-width:1200px;margin:auto;display:grid;gap:16px;min-width:0}
 .activity-pagination{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;margin:16px 0;font-size:var(--fs-sm);color:var(--muted)}
 .activity-pagination button{min-height:40px;width:auto!important;flex:0 0 auto}.activity-pagination span{white-space:nowrap}

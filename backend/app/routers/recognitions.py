@@ -1085,10 +1085,13 @@ def reviews(
     view: Literal["queue", "history"] = "queue",
     limit: int = Query(200, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    record_id: int | None = Query(None, ge=1),
     db: Session = Depends(get_db),
     user: V2User = Depends(require_permissions("REVIEW_DIRECT")),
 ):
     query = direct_review_query(db, user.id, pending=view == "queue")
+    if record_id is not None:
+        query = query.filter(RecognitionRecord.id == record_id)
     if view == "history":
         query = query.order_by(RecognitionRecord.submitted_at.desc(), RecognitionRecord.id.desc())
     else:
@@ -1129,10 +1132,13 @@ def supervisor_reviews(
     view: Literal["queue", "history"] = "queue",
     limit: int = Query(200, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    record_id: int | None = Query(None, ge=1),
     db: Session = Depends(get_db),
     user: V2User = Depends(current_user),
 ):
     query = supervisor_review_query(db, user)
+    if record_id is not None:
+        query = query.filter(RecognitionRecord.id == record_id)
     if view == "history":
         query = query.filter(RecognitionRecord.status.in_(("confirmed", "rejected"))).order_by(RecognitionRecord.submitted_at.desc(), RecognitionRecord.id.desc())
     else:
@@ -1186,7 +1192,10 @@ def apply_recognition_review(db: Session, row: RecognitionRecord, payload: dict,
         "rejected": {"restore"},
     }
     if action not in allowed_actions.get(before, set()):
-        raise HTTPException(409, "记录状态已经变化，请刷新后按当前状态操作")
+        raise HTTPException(409, {
+            "code": "RECOGNITION_REVIEW_STATE_CHANGED",
+            "message": "记录状态已经变化，请刷新后按当前状态操作",
+        })
     review_note = str(payload.get("note") or "").strip() or None
     if action == "reject" and not review_note:
         raise HTTPException(400, "请填写不通过原因")
@@ -1206,7 +1215,10 @@ def apply_recognition_review(db: Session, row: RecognitionRecord, payload: dict,
     )
     if claimed.rowcount != 1:
         db.rollback()
-        raise HTTPException(409, "记录已被其他人处理，请刷新后重试")
+        raise HTTPException(409, {
+            "code": "RECOGNITION_REVIEW_STATE_CHANGED",
+            "message": "记录已被其他人处理，请刷新后重试",
+        })
     db.refresh(row)
     recognition_type = db.get(RecognitionType, row.recognition_type_id)
     if after == "confirmed" and recognition_type:

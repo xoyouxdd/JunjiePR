@@ -15,6 +15,8 @@ from app.database.migrations.rotation import (
 from app.database.migrations.upgrade_repair import ensure_rejected_upgrade_claim_release
 
 from app.database.migrations.schema import (
+    ensure_activity_auction_rules,
+    ensure_activity_template_key,
     ensure_deduction_incident_date,
     ensure_deduction_employee_type_snapshot,
     ensure_scoring_policy_snapshots,
@@ -98,6 +100,8 @@ MIGRATION_RUNNERS: tuple[tuple[str, Callable[[Session], None]], ...] = (
     ('2026-11-rotation-roster-name-remarks', ensure_rotation_roster_name_remarks),
     ('2026-11-rotation-standby-e-line', ensure_rotation_standby_e_line),
     ('2026-11-rotation-heat-pursuit-post-template-1126', ensure_heat_pursuit_post_template_1126),
+    ('2026-11-activity-template-key', ensure_activity_template_key),
+    ('2026-11-activity-auction-rules', ensure_activity_auction_rules),
 )
 SCHEMA_MIGRATION_STEPS = [(key, runner.__name__) for key, runner in MIGRATION_RUNNERS]
 

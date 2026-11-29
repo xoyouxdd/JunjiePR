@@ -12,8 +12,10 @@ import { mountLearningPdf } from './learning-reader.js';
 const date=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'';
 const lines=value=>esc(value||'').replace(/\n/g,'<br>');
 const url='/api/learning';
+let articleSequence=0;
 export async function renderLearningShares(){
  const request=beginViewRequest();let serial=0,options,choice,view='circle',page=1,keyword='',category='',draftPage=1,expiryTimer,assetController,blobUrl,listPosition;
+ let article,articleActive=false,returningToList=false;
  const alive=()=>request.isCurrent();const busy=new WeakSet();
  function clearAsset(){assetController?.abort();assetController=null;app.querySelectorAll('[data-learning-pdf-host]').forEach(h=>h.learningPdfDispose?.());if(blobUrl){URL.revokeObjectURL(blobUrl);blobUrl=null;}}
  function clearReading(){clearTimeout(expiryTimer);clearAsset();}
@@ -23,17 +25,57 @@ export async function renderLearningShares(){
  function draw(html){if(!alive())return false;clearReading();watermarkObserver?.disconnect();app.innerHTML=`<section class="panel learning-library">${html}</section>`;observeWatermarks();return true;}
  function observeWatermarks(){watermarkObserver?.disconnect();watermarkObserver=new ResizeObserver(entries=>{for(const entry of entries){const layer=entry.target.querySelector('.learning-watermarks');if(!layer)continue;const count=Math.max(4,Math.ceil(entry.target.clientHeight/110)*2);if(layer.childElementCount!==count)layer.innerHTML=Array.from({length:count},()=>`<span>${esc(options.viewer.name)} · ${esc(options.viewer.employee_no)}<br>学习资料 · 请勿外传</span>`).join('');}});app.querySelectorAll('.learning-reading').forEach(frame=>watermarkObserver.observe(frame));}
  function guard(fn){return async event=>{const button=event?.currentTarget;if(button&&busy.has(button))return;if(button){busy.add(button);button.disabled=true;}try{await fn(event);}catch(e){if(alive()&&e.name!=='AbortError')toast(e.message,true);}finally{if(button){busy.delete(button);if(button.isConnected)button.disabled=false;}}};}
- function back(fn=list){app.querySelector('[data-learning-back]')?.addEventListener('click',guard(fn));}
+ function back(fn=returnToList){app.querySelector('[data-learning-back]')?.addEventListener('click',guard(fn));}
  async function loadOptions(){options=await api(url+'/options');if(!choice||!options.circles.some(c=>c.id===choice))choice=options.circles.find(c=>c.own)?.id||options.circles[0]?.id;}
  const circle=()=>options.circles.find(c=>c.id===choice);
- function openFromList(button,open){
-   listPosition={selector:button.hasAttribute('data-learning-open')?'data-learning-open':'data-learning-revisions',id:Number(button.dataset.learningOpen||button.dataset.learningRevisions),offset:button.getBoundingClientRect().top,scrollY:window.scrollY};
-   return open(listPosition.id);
+ function captureListPosition(button,selector,id){
+   return {selector,id,offset:button.getBoundingClientRect().top,scrollY:window.scrollY,searchInput:app.querySelector('[name=keyword]')?.value};
  }
+ function openArticle(button){
+   const id=Number(button.dataset.learningOpen),position=captureListPosition(button,'data-learning-open',id);
+   const filters={choice,view,page,keyword,category,draftPage};
+   return detail(id,()=>{
+     const entry=++articleSequence;
+     if(history.state?.learningArticle)history.replaceState({...history.state,learningArticle:null},'');
+     history.pushState({...history.state,learningArticle:entry},'');
+     article={entry,position,filters};
+     articleActive=true;
+   });
+ }
+ function returnToList(){
+   if(articleActive&&history.state?.learningArticle===article.entry){
+     if(!returningToList){returningToList=true;history.back();}
+     return;
+   }
+   return list();
+ }
+ async function restoreArticleHistory(event){
+   if(!alive()||!article)return;
+   const nextIsArticle=event.state?.learningArticle===article.entry;
+   if(nextIsArticle===articleActive)return;
+   articleActive=nextIsArticle;
+   returningToList=false;
+   ({choice,view,page,keyword,category,draftPage}=article.filters);
+   try{
+     if(nextIsArticle)await detail(article.position.id);
+     else{
+       clearReading();
+       listPosition=article.position;
+       await list();
+     }
+   }catch(error){
+     if(!alive()||error.name==='AbortError')return;
+     if(nextIsArticle)returnToList();
+     toast(error.message,true);
+   }
+ }
+ window.addEventListener('popstate',restoreArticleHistory);
+ registerPageCleanup(()=>window.removeEventListener('popstate',restoreArticleHistory));
  function restoreListPosition(){
    if(!listPosition)return;
-   const {selector,id,offset,scrollY}=listPosition;
+   const {selector,id,offset,scrollY,searchInput}=listPosition;
    listPosition=undefined;
+   if(searchInput!==undefined)app.querySelector('[name=keyword]').value=searchInput;
    const button=app.querySelector(`[${selector}="${id}"]`);
    button?.focus({preventScroll:true});
    window.scrollTo({top:button?window.scrollY+button.getBoundingClientRect().top-offset:scrollY,behavior:'instant'});
@@ -79,15 +121,19 @@ export async function renderLearningShares(){
  app.querySelector('[data-draft-prev]')?.addEventListener('click',guard(()=>{draftPage--;return list();}));app.querySelector('[data-draft-next]')?.addEventListener('click',guard(()=>{draftPage++;return list();}));
  app.querySelectorAll('[data-circle]').forEach(b=>b.onclick=guard(()=>{choice=Number(b.dataset.circle);page=1;draftPage=1;view='circle';return list();}));
  app.querySelectorAll('[data-view]').forEach(b=>b.onclick=guard(()=>{view=b.dataset.view;draftPage=1;if(view==='mine')choice=options.circles.find(c=>c.own)?.id||choice;page=1;return list();}));
- app.querySelectorAll('[data-learning-open]').forEach(b=>b.onclick=guard(()=>openFromList(b,detail)));
- app.querySelectorAll('[data-learning-revisions]').forEach(b=>b.onclick=guard(()=>openFromList(b,revisions)));
+ app.querySelectorAll('[data-learning-open]').forEach(b=>b.onclick=guard(()=>openArticle(b)));
+ app.querySelectorAll('[data-learning-revisions]').forEach(b=>b.onclick=guard(()=>{
+   const id=Number(b.dataset.learningRevisions);
+   listPosition=captureListPosition(b,'data-learning-revisions',id);
+   return revisions(id);
+ }));
  app.querySelector('[data-learning-new]')?.addEventListener('click',guard(()=>editor()));
  app.querySelector('[data-learning-apply]')?.addEventListener('click',()=>apply());
  app.querySelector('[data-learning-requests]').onclick=guard(approvals);
  app.querySelector('[data-prev]').onclick=guard(()=>{page--;return list();});app.querySelector('[data-next]').onclick=guard(()=>{page++;return list();});
  }
  function expireAt(value){if(!value)return;const remaining=new Date(value).getTime()-Date.now();expiryTimer=setTimeout(()=>{if(!alive())return;serial++;clearReading();draw('<h2>查看权限已到期</h2><p>请重新申请对应景点圈的查看权限。</p><button data-learning-back>返回知识库</button>');back();},Math.max(0,Math.min(remaining,2147483647)));}
- async function detail(id){const seq=++serial,a=await api(url+'/'+id);if(!alive()||seq!==serial)return;choice=a.circle_id;
+ async function detail(id,onLoad){const seq=++serial,a=await api(url+'/'+id);if(!alive()||seq!==serial)return;onLoad?.();choice=a.circle_id;
  const assetTypes={'application/pdf':'PDF','image/jpeg':'JPG','image/png':'PNG','image/webp':'WebP'};
  draw(`<button type="button" class="secondary learning-detail-back" data-learning-back>‹ 返回列表</button>
  <div class="learning-detail-heading learning-reader-heading"><h2>${esc(a.title)}</h2><small>${esc(a.category||'未分类')} · V${a.version}</small><p>${esc(a.owner)} · ${esc(date(a.updated_at))}</p></div>
@@ -142,7 +188,7 @@ export async function renderLearningShares(){
  });
  app.querySelector('[data-learning-edit]')?.addEventListener('click',()=>editor(a));app.querySelector('[data-learning-history]')?.addEventListener('click',guard(()=>revisions(id)));
  app.querySelector('[data-learning-transfer]')?.addEventListener('click',guard(()=>transfer(a)));
- app.querySelector('[data-learning-withdraw]')?.addEventListener('click',()=>reasonForm('下架文档','下架后本圈人员将无法浏览正文及附件。',async reason=>{await api(`${url}/${id}/withdraw`,json('POST',{action:'withdraw',expected_version:a.version,reason}));if(alive())await list();},()=>detail(id)));
+ app.querySelector('[data-learning-withdraw]')?.addEventListener('click',()=>reasonForm('下架文档','下架后本圈人员将无法浏览正文及附件。',async reason=>{await api(`${url}/${id}/withdraw`,json('POST',{action:'withdraw',expected_version:a.version,reason}));if(alive())await returnToList();},()=>detail(id)));
  }
  async function readAsset(a,asset,revisionId=null,privateUrl=null,host=app.querySelector('[data-learning-asset-reader]')){const seq=serial;if(!host)return;
  clearAsset();assetController=new AbortController();const controller=assetController;
@@ -171,7 +217,7 @@ export async function renderLearningShares(){
  form.hidden=true;preview.hidden=false;preview.innerHTML=`<p class="learning-preview-tag">${a&&!a.can_publish?'提交前预览':'发布前预览'} · 尚未发布</p><div class="learning-detail-heading"><small>${esc(data.category)}</small><h2>${esc(data.title)}</h2><p>所属景点圈：${esc(circleName)} · 附件 ${assets.length} 份</p></div><p class="learning-confidential">仅限获授权人员学习，请勿外传</p>${frame(`<div class="learning-prose">${lines(data.body)}</div>`)}<div class="learning-assets">${assets.map(x=>`<button type="button" data-preview-asset="${x.id}">${esc(x.filename)} · 阅读</button>`).join('')}</div><div data-learning-asset-reader></div><div class="learning-actions"><button type="button" class="secondary" data-preview-edit>返回编辑</button><button type="button" class="primary" data-preview-confirm>${a&&!a.can_publish?'确认提交修改稿':'确认发布'}</button></div><p data-preview-status role="status"></p>`;observeWatermarks();
  preview.querySelector('[data-preview-edit]').onclick=()=>{if(writing)return;clearReading();preview.hidden=true;preview.innerHTML='';form.hidden=false;observeWatermarks();};
  preview.querySelectorAll('[data-preview-asset]').forEach(b=>b.onclick=guard(()=>{const asset=assets.find(x=>x.id===Number(b.dataset.previewAsset));const existing=a?.assets.some(x=>x.id===asset.id);return readAsset(a||{},asset,null,existing?`${url}/${a.id}/assets/${asset.id}`:`${url}/assets/${asset.id}`);}));
- preview.querySelector('[data-preview-confirm]').onclick=guard(async()=>{if(writing||uploading)return;writing=true;controls(true);try{const saved=await saveDraft();if(!saved||!alive()||!form.isConnected)return;const result=await api(`${url}/drafts/${saved.id}/publish`,json('POST',{expected_version:saved.version}));clearFormEdits(form);toast(result.status==='pending'?'修改稿已提交，等待当前负责人确认':'攻略已发布');if(alive()&&form.isConnected)await list();}finally{writing=false;if(form.isConnected)controls(false);}});
+ preview.querySelector('[data-preview-confirm]').onclick=guard(async()=>{if(writing||uploading)return;writing=true;controls(true);try{const saved=await saveDraft();if(!saved||!alive()||!form.isConnected)return;const result=await api(`${url}/drafts/${saved.id}/publish`,json('POST',{expected_version:saved.version}));clearFormEdits(form);toast(result.status==='pending'?'修改稿已提交，等待当前负责人确认':'攻略已发布');if(alive()&&form.isConnected)await returnToList();}finally{writing=false;if(form.isConnected)controls(false);}});
  });
  }
  function mountFeedback(a,seq){const panel=document.createElement('details');panel.className='learning-feedback';panel.innerHTML='<summary>内容有误或需要补充？问题反馈</summary><p class="field-hint">本人可查看自己的反馈；作者和本圈负责人员可处理反馈。</p><form class="form-stack" data-feedback-form><label>问题类型<select name="kind"><option>内容有误</option><option>需要补充</option><option>附件问题</option></select></label><label>具体说明<textarea name="content" maxlength="500" required rows="3" placeholder="请说明需要核对的步骤或附件"></textarea></label><button type="submit" class="primary">提交反馈</button><p data-feedback-status role="status"></p></form><div data-feedback-list></div>';app.querySelector('.learning-library').append(panel);let feedbackPage=1,loaded=false,feedbackSerial=0;

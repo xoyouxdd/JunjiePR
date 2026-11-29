@@ -10,6 +10,8 @@ import { renderDeclarationStatistics } from './app/declarations.js';
 import { renderEntries } from './app/entries.js';
 import { startExportTasks } from './app/export-tasks.js';
 import { esc } from './app/format.js';
+import { renderGuestLetters } from './app/guest-letters.js';
+import { renderGuestLetterManage, renderGuestLetterManagers } from './app/guest-letter-manager.js';
 import { renderHome } from './app/home.js';
 import { renderActivityPoints } from './app/activity-points.js';
 import { renderActivities } from './app/activities.js';
@@ -17,7 +19,7 @@ import { renderCircleTransfers, renderHrGroups, renderHrScores, renderLogs, rend
 import { renderHrEmployees } from './app/hr-employees.js';
 import { renderMembers } from './app/members.js';
 import { renderHrMonthlyReport } from './app/monthly-report.js';
-import { refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
+import { menuItems, refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
 import { renderActionCenter, renderChangelog, renderOperations } from './app/operations.js';
 import { renderPrRankings } from './app/rankings.js';
 import { renderRegister } from './app/registration.js';
@@ -26,7 +28,7 @@ import { renderRotationTest, mountRotationTasks } from './app/rotation.js';
 import { applyCircleTheme, installPageBindHint, installScreenWatermark, installSecurityEvents } from './app/security.js';
 import { app, state } from './app/state.js';
 import { installFormProtection } from './app/submission.js';
-import { renderStatistics, renderStatisticsDetail, statisticsDetailContext } from './app/statistics.js';
+import { bindStatisticsHistory, renderStatistics, renderStatisticsDetail, statisticsDetailContext } from './app/statistics.js';
 import { toast } from './app/toast.js';
 import { renderVideoLearning } from './app/video-learning.js';
 import { renderLearningShares } from './app/learning-shares.js';
@@ -44,6 +46,9 @@ async function openWarehouse(){
 
 configureViews({
   home: renderHome,
+  guestLetters: renderGuestLetters,
+  guestLetterManage: renderGuestLetterManage,
+  guestLetterManagers: renderGuestLetterManagers,
   activityPoints: renderActivityPoints,
   activities: renderActivities,
   actionCenter: renderActionCenter,
@@ -98,9 +103,10 @@ async function initializeApp(){
     if(state.me.must_change_password){renderPasswordChangeRequired();return;}
     state.options=await api('/api/options');
     startExportTasks(state.me);
-    if(new URLSearchParams(location.search).get('view')==='actionCenter')state.tab='actionCenter';
-    if(new URLSearchParams(location.search).get('view')==='warehouse'&&state.me.warehouse_entry)state.tab='warehouse';
-    if(statisticsDetailContext().get('employee_ids'))state.tab='statisticsDetail';
+    const params=statisticsDetailContext(),view=params.get('view'),items=menuItems();
+    if(items.some(([id])=>id===view)||view==='changelog')state.tab=view;
+    if(params.has('employee_ids')&&items.some(([id])=>id==='statistics'))state.tab='statisticsDetail';
+    if(history.state?.statisticsExit)bindStatisticsHistory();
     applyCircleTheme();
     installScreenWatermark();
     installPageBindHint();

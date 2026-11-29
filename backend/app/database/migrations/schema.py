@@ -4,6 +4,18 @@ from __future__ import annotations
 from sqlalchemy import text
 
 
+def ensure_activity_template_key(db) -> None:
+    columns = {row[1] for row in db.execute(text('PRAGMA table_info(activities)'))}
+    if columns and 'template_key' not in columns:
+        db.execute(text('ALTER TABLE activities ADD COLUMN template_key VARCHAR(24)'))
+
+
+def ensure_activity_auction_rules(db) -> None:
+    columns = {row[1] for row in db.execute(text('PRAGMA table_info(activity_lots)'))}
+    if columns and 'auction_rules_json' not in columns:
+        db.execute(text('ALTER TABLE activity_lots ADD COLUMN auction_rules_json TEXT'))
+
+
 def ensure_deduction_employee_type_snapshot(db) -> None:
     columns = {row[1] for row in db.execute(text("PRAGMA table_info(deduction_records)"))}
     if columns and "employee_type_snapshot" not in columns:

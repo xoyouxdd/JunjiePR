@@ -34,6 +34,9 @@ function menuItems() {
   if(['CM','TR','SUPERVISOR','TA_SUPERVISOR','TA_GSM','GSM','AM','OM'].includes(state.me.base_role_code||r))items.push(['activityPoints','我的积点卡']);
   if(!state.me.rotation_temporary)items.push(['activities','活动中心']);
   if(state.me.warehouse_entry)items.push(['warehouse','物资管理']);
+  if(state.me.guest_letter_access)items.push(['guestLetters','游客来信']);
+  if(state.me.guest_letter_manage)items.push(['guestLetterManage','游客来信管理']);
+  if(state.me.guest_letter_assign)items.push(['guestLetterManagers','礼仪 GSM 授权']);
   if(has('REVIEW_SUPERVISOR'))items.splice(Math.min(items.length,1),0,['supervisorReview','主管复核']);
   if(has('LOA_REGISTER'))items.push(['loa','LOA登记']);
   if(has('SICK_LEAVE_IMPORT'))items.push(['sickLeaveImport','缺勤登记']);
@@ -130,18 +133,21 @@ function mobileIdentityCard(){
 const NAV_FOOTER_IDS=['password'];
 
 const NAV_GROUP_DEFS=[
-  {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','absence','members','entries','videoLearning','warehouse']},
+  {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
   {id:'data',label:'数据',ids:['statistics','prRankings','declarationStatistics','sickLeaveImport','hrMonthlyReport']},
   {id:'people',label:'人事',ids:['hrEmployees','circleHrAccounts','hrGroups','circleTransfers','loa']},
   {id:'close',label:'结算',ids:['monthClose','hrScores']},
   {id:'govern',label:'治理',ids:['logs']},
-  {id:'system',label:'系统',ids:['operations']},
+  {id:'system',label:'系统',ids:['operations','guestLetterManagers']},
   {id:'rotation',label:'轮岗',ids:['rotationTest']},
 ];
 
 function navIcon(id){
   const inner={
     warehouse:'<path d="m3 8 9-5 9 5v12H3zM7 20v-9h10v9M7 14h10M7 17h10"/>',
+    guestLetters:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
+    guestLetterManage:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
+    guestLetterManagers:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
     home:'<path d="M4 11 12 4l8 7"/><path d="M6 10.5V20h4.5v-6h3V20H18v-9.5"/>',
     actionCenter:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 10h8M8 14h5"/>',
     announcements:'<path d="M4 10v5h4l9 4V6L8 10H4zM8 15l2 5M20 9v7"/>',
@@ -269,6 +275,7 @@ async function refreshActionBadge(){
     const todoCount=Number(data.total||0);
     setActionBadge(todoCount+(upgradeData.items||[]).length+(upgradeData.notices||[]).length+(recoveryData.items||[]).length,todoCount);
     if(data.announcement_counts)setAnnouncementBadge(data.announcement_counts);
+    return data;
   }catch(_){/* A badge refresh must never interrupt the existing page workflow. */}
 }
 
@@ -351,6 +358,15 @@ function renderTabs() {
   startAnnouncementNotifications(refreshActionBadge);
   const items=menuItems(),landingTab=items[0]?.[0];
   if (!state.tab || (!items.some(i=>i[0]===state.tab) && !['statisticsDetail','changelog'].includes(state.tab))) state.tab=landingTab;
+  const url=new URL(location.href);
+  const leavingDetail=state.tab!=='statisticsDetail'&&url.searchParams.has('employee_ids');
+  const leavingSavedTree=state.tab!=='statistics'&&state.tab!=='statisticsDetail'&&history.state?.statisticsList;
+  if(leavingDetail||leavingSavedTree){
+    history.replaceState({statisticsExit:true},'',`${url.pathname}?view=${state.tab}`);
+  }else if(history.state?.statisticsExit&&url.searchParams.get('view')!==state.tab){
+    url.searchParams.set('view',state.tab);
+    history.replaceState(history.state,'',url);
+  }
   const wishHost=document.getElementById('themeStory');
   if(wishHost){
     const onLandingPage=state.tab===landingTab;

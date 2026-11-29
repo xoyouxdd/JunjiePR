@@ -94,10 +94,12 @@
 .recognition-card-detail p{overflow-wrap:anywhere}
 
 .review-overdue-reminder{margin:0 0 12px;padding:10px 12px;border-left:3px solid var(--warn-accent);background:var(--warn-bg-soft);color:var(--text-strong);overflow-wrap:anywhere}
+[data-review-overdue-summary]:empty{display:none}
 .table-wrap .review-detail-table{min-width:540px}
 .review-owner-heading th{background:var(--surface-soft);color:var(--text-strong);white-space:normal;text-align:left}
 .review-owner-heading span{margin-left:8px;color:var(--text-secondary);font-size:var(--fs-sm);font-weight:400}
 .review-owner-heading .review-owner-count{white-space:nowrap}
+.review-detail-mobile{display:none}
 [data-operations-review]{width:auto;margin-top:8px}
 [data-operations-review-detail]:not([hidden]){margin-top:12px;min-width:0}
 @media (max-width: 760px) {
@@ -107,6 +109,18 @@
   .review-detail-table tr:not(.review-owner-heading){padding:5px 10px;border-bottom:1px solid var(--line)}
   .review-detail-table td{display:grid;grid-template-columns:5.75em minmax(0,1fr);gap:6px;padding:4px 0;border:0;white-space:normal;overflow-wrap:anywhere}
   .review-detail-table td::before{content:attr(data-label);color:var(--text-secondary)}
+  .table-wrap.review-detail-desktop{display:none}
+  .review-detail-mobile{display:grid;gap:8px;overflow-anchor:none}
+  .review-mobile-group{border:1px solid var(--line);border-radius:var(--radius-lg);overflow:hidden}
+  .review-mobile-owner{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px;padding:8px 10px;background:var(--surface-soft);color:var(--text-strong)}
+  .review-mobile-owner span,.review-mobile-row small,.review-mobile-row p{color:var(--text-secondary);font-size:var(--fs-sm)}
+  .review-mobile-owner span:last-child{margin-left:auto}
+  .review-mobile-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:8px 10px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+  .review-mobile-row p,.review-mobile-form p{margin:3px 0}
+  .review-mobile-row button,.inline-review-actions button{width:auto;min-height:44px}
+  .review-mobile-row button{white-space:nowrap}
+  .review-mobile-form:not([hidden]){padding:10px;border-top:1px solid var(--line);background:var(--surface-soft);overflow-wrap:anywhere}
+  .inline-review-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 }
 
 /* Keep exact statistics and the original aggregate/circle series alongside interaction. */

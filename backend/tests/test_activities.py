@@ -577,3 +577,67 @@ def test_concurrent_multi_pool_purchases_share_one_balance(client):
     finally:
         for c in clients:
             c.close()
+
+
+def test_ichiban_template_requires_one_guaranteed_draw_per_person(client):
+    login(client, 'GSMTEST01')
+    prizes = [{'name': f'{tier} 档 · 测试礼品', 'quantity': quantity}
+              for tier, quantity in [('S', 1), ('A', 4), ('B', 20), ('C', 75)]]
+    lot = {'name': '年末礼物奖池', 'price': 15, 'per_person': 1, 'prizes': prizes}
+    for invalid in [payload('auction', template_key='ichiban'), payload(template_key='ichiban'),
+                    payload(template_key='ichiban', lots=[{**lot, 'per_person': 2}])]:
+        assert client.post('/api/activities', json=invalid).status_code == 422
+
+    event = create(client, template_key='ichiban', lots=[lot])
+    assert event['template_key'] == 'ichiban'
+    lot_id = event['lots'][0]['id']
+    login(client, 'CMTEST01')
+    money('CMTEST01', 30)
+    listing = client.get('/api/activities', params={'event_id': event['id']}).json()
+    assert listing['items'][0]['template_key'] == 'ichiban'
+    assert post(client, f'lots/{lot_id}/join', count=1).status_code == 200
+    assert post(client, f'lots/{lot_id}/join', count=1).status_code == 409
+    assert client.get('/api/activities').json()['balance']['available'] == 15
+    expire(lot_id)
+    settled = find(client, event['id'])['lots'][0]
+    assert settled['awards'][0]['state'] == 'ready'
+    assert settled['awards'][0]['prize'] in {p['name'] for p in prizes}
+
+
+def test_edit_draft_validates_ownership_revision_and_publication(client):
+    original = payload()
+    original['lots'][0]['ends_at'] = (service.now()+timedelta(hours=12)).isoformat()
+    draft = create(client, publish=False, lots=original['lots'], helper_employee_nos=['AMTEST01'])
+    event_id = draft['id']
+    url = f'/api/activities/{event_id}/draft'
+    body = {name: draft[name] for name in ('title', 'description', 'starts_at', 'ends_at', 'claim_until', 'location')}
+    body.update(request_key=key(), revision=draft['draft_revision'], title='调整后的抽奖活动', location='新的领取点')
+    body['ends_at'] = (service.now()+timedelta(hours=36)).isoformat()
+    body['lots'] = [{**{name: lot[name] for name in ('id', 'name', 'price', 'per_person', 'step', 'extend_seconds')},
+                     'prizes': [{name: p[name] for name in ('id', 'name', 'description', 'quantity')} for p in lot['prizes']]}
+                    for lot in draft['lots']]
+    first = body['lots'][0]
+    first.update(name='调整后的奖池', price=15, ends_at=draft['lots'][0]['ends_at'])
+    first['prizes'][0].update(name='调整后的奖品', quantity=9)
+
+    login(client, 'AMTEST01')
+    assert 'draft_revision' not in find(client, event_id)
+    assert client.put(url, json=body).status_code == 403
+    login(client, 'GSMTEST01')
+    broken_lot = {**body['lots'][1], 'prizes': [first['prizes'][0]]}
+    assert client.put(url, json={**body, 'lots': [first, broken_lot]}).status_code == 422
+    assert find(client, event_id)['draft_revision'] == draft['draft_revision']
+    saved = client.put(url, json=body)
+    assert saved.status_code == 200, saved.text
+    assert client.put(url, json=body).json() == saved.json()
+    latest = find(client, event_id)
+    assert latest['state'] == 'draft' and latest['title'] == body['title'] and latest['location'] == body['location']
+    assert latest['lots'][0]['ends_at'] == first['ends_at']
+    assert latest['lots'][1]['ends_at'] == body['ends_at']
+    assert latest['lots'][0]['price'] == 15
+    assert latest['lots'][0]['prizes'][0] == {**first['prizes'][0], 'photo_url': None}
+    assert client.put(url, json={**body, 'request_key': key()}).status_code == 409
+    assert post(client, f'{event_id}/publish', revision=draft['draft_revision']).status_code == 409
+    assert post(client, f'{event_id}/publish', revision=latest['draft_revision']).status_code == 200
+    assert client.put(url, json={**body, 'request_key': key(), 'revision': latest['draft_revision']}).status_code == 409
+    assert 'draft_revision' not in find(client, event_id)

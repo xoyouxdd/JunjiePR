@@ -11,6 +11,7 @@ import { avatarMarkup, mountAvatarWardrobe } from './avatars.js';
 import { memoryEligible, mountMonthlyMemory } from './monthly-memory.js';
 import { mountRecognitionInbox } from './recognition-inbox.js';
 import { mountActivityPoints } from './activity-points.js';
+import { mountGuestLetterHome } from './guest-letters.js';
 
 // 首页"我的信息"：组员显示所在小组与主管/代理主管；主管显示所带小组。
 function homeGroupInfo(organization){
@@ -157,7 +158,10 @@ async function renderHome(){
     homeMonthOwner=state.me.id;
     homeMonthOptions=memberHomeMonths().map(month=>({month,status_label:''}));
   }
-  const selectedMonth=homeMonthOptions.some(option=>option.month===state.homeMonth)?state.homeMonth:currentMonth;
+  const guestRecognition=state.guestRecognitionFocus;
+  state.guestRecognitionFocus=null;
+  const guestMonth=/^\d{4}-\d{2}$/.test(guestRecognition?.month||'')&&guestRecognition.month<=currentMonth?guestRecognition.month:'';
+  const selectedMonth=guestMonth||(homeMonthOptions.some(option=>option.month===state.homeMonth)?state.homeMonth:currentMonth);
   const isHistoricalMonth=selectedMonth!==currentMonth;
   state.homeMonth=selectedMonth;
   const selectedMonthLabel=memberHomeMonthLabel(selectedMonth);
@@ -194,6 +198,7 @@ async function renderHome(){
         ${organization?`<p class="personal-month-organization">${esc(organization.role_label||'')} · ${esc(organization.attraction_name||'')}${organization.group_name?' · '+esc(organization.group_name):''}</p>`:''}
         <details class="personal-score-breakdown"><summary>分值明细</summary><div class="personal-score-parts"><div><span>认可加分</span><strong>${fmt(d.recognition_score??Object.values(d.category_scores||{}).reduce((n,v)=>n+Number(v||0),0))}</strong></div><div><span>全勤分</span><strong>${fmt(d.attendance_score)}</strong></div><div><span>扣分</span><strong>${fmtDeduction(d.deduction_score)}</strong></div></div><div class="member-score-items">${cats.map(x=>`<div class="member-score-item"><span>${homeScoreIcon(x)}${x}</span><strong>${fmt(d.category_scores?.[x])}</strong></div>`).join('')}</div>${showScoreExplainer?'<p class="field-hint">PR = 认可加分 + 全勤分 − 扣分</p>':''}</details>
       </section>
+      ${state.me.guest_letter_access ? '<div id="guestLetterHomeEntry"></div>' : ''}
       <div class="personal-content-grid">
         <section class="panel personal-keepsakes"><div class="personal-section-heading"><h2>荣誉与回忆</h2><span>${esc(selectedMonthLabel)}</span></div>${personalActions}<p class="personal-honor-placeholder" hidden></p><div id="homeRankContent" class="panel personal-rank-content" role="tabpanel" aria-labelledby="homeRankView" hidden></div><div id="homeMemoryContent" role="tabpanel" aria-labelledby="homeMemoryView" hidden></div>${attendanceAvailable?'<div id="homeAttendanceContent" role="tabpanel" aria-labelledby="homeAttendanceView" hidden></div>':''}</section>
         <div id="activityPoints" class="personal-points"></div>
@@ -203,7 +208,17 @@ async function renderHome(){
     <div id="recognitionInbox"></div>
   </div>`))return;
   mountRecognitionInbox(document.getElementById('recognitionInbox'),document.getElementById('homeRecognitionContext'),request,state.me.name);
+  void mountGuestLetterHome(document.getElementById('guestLetterHomeEntry'),request);
   mountActivityPoints(document.getElementById('activityPoints'),request);
+  if(guestRecognition){
+    const index=(d.records||[]).findIndex(row=>Number(row.id)===Number(guestRecognition.id));
+    const records=app.querySelector('.personal-records details');
+    if(index>=0&&records){
+      records.open=true;
+      records.querySelector('summary')?.focus({preventScroll:true});
+      records.querySelectorAll('.record-card')[index]?.scrollIntoView({block:'nearest'});
+    }
+  }
   const refreshPersonalAvatar=event=>{
     if(event.detail?.owner!==state.me.id||!request.isCurrent())return;
     app.querySelector('.personal-profile-avatar').innerHTML=avatarMarkup(state.me.avatar_key,state.me.name)||'<span>'+esc((state.me.name||'我').slice(0,1))+'</span>';

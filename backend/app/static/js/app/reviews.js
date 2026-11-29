@@ -9,7 +9,15 @@ import { sameDayDuplicateBadge, statusBadge } from './records.js';
 import { app, state } from './state.js';
 import { toast } from './toast.js';
 
-function reviewCard(r){return `<article class="work-card" data-review-row="${r.id}"><div class="work-card-head"><strong>${esc(r.employee_name)}</strong><small>${esc(r.employee_no)}</small><span class="review-status">${statusBadge(r)}</span></div><p><strong>认可日期：${esc(r.recognition_date||'未记录')}</strong><br><small>提交时间：${esc(r.submitted_at)}</small></p><p>${esc(r.recognition_type)} · 认可人：${esc(r.recognizer_name)} · ${recognitionScoreText(r)}</p><p>${esc(r.content)}${sameDayDuplicateBadge(r)}${r.image_url?` ${attachmentControl(r.image_url,'查看认可图片',r.image_preview_kind)}`:''}</p>${recognitionScoreNote(r)}${r.review_note?`<small>复核说明：${esc(r.review_note)}</small>`:''}<div class="review-actions">${reviewActions(r)}</div></article>`;}
+function reviewContents(r){return `<p><strong>认可日期：${esc(r.recognition_date||'未记录')}</strong><br><small>提交时间：${esc(r.submitted_at)}</small></p><p>${esc(r.recognition_type)} · 认可人：${esc(r.recognizer_name)} · ${recognitionScoreText(r)}</p><p>${esc(r.content)}${sameDayDuplicateBadge(r)}${r.image_url?` ${attachmentControl(r.image_url,'查看认可图片',r.image_preview_kind)}`:''}</p>${recognitionScoreNote(r)}${r.review_note?`<small>复核说明：${esc(r.review_note)}</small>`:''}`;}
+
+function reviewCard(r){return `<article class="work-card" data-review-row="${r.id}"><div class="work-card-head"><strong>${esc(r.employee_name)}</strong><small>${esc(r.employee_no)}</small><span class="review-status">${statusBadge(r)}</span></div>${reviewContents(r)}<div class="review-actions">${reviewActions(r)}</div></article>`;}
+
+function renderInlineReview(root, record, apiBase, isCurrent, {onSaved,onUnavailable}){
+  root.innerHTML=`${reviewContents(record)}<div class="review-actions inline-review-actions"><button type="button" class="secondary" data-close-inline-review>返回明细</button>${reviewActions(record)}</div>`;
+  bindFilePreviews(root);
+  bindRecordReviewActions(root,apiBase,isCurrent,onSaved,onUnavailable);
+}
 
 function reviewTableRow(r){return `<tr data-review-row="${r.id}"><td><strong>认可日期：${esc(r.recognition_date||'未记录')}</strong><br><small>提交时间：${esc(r.submitted_at)}</small></td><td>${esc(r.employee_name)}<br><small>${esc(r.employee_no)}</small></td><td>${esc(r.recognition_type)} · ${esc(r.recognizer_name)}${sameDayDuplicateBadge(r)}<br>${esc(r.content)}${r.image_url?`<br>${attachmentControl(r.image_url,'查看认可图片',r.image_preview_kind)}`:''}${r.monthly_cap_reason?`<br><small>${esc(r.monthly_cap_reason)}</small>`:''}${r.review_note?`<br><small>复核说明：${esc(r.review_note)}</small>`:''}</td><td>${recognitionScoreText(r)}</td><td class="review-status">${statusBadge(r)}</td><td class="review-actions">${reviewActions(r)}</td></tr>`;}
 
@@ -59,12 +67,20 @@ function reviewActions(r){
 
 const reviewWrites=new Set();
 function bindReviewActions(showHistory=false,offset=0){
-  const page=captureViewContext(),apiBase=reviewApiBase;
-  app.querySelectorAll('[data-review]').forEach(button=>button.onclick=async()=>{
+  const page=captureViewContext();
+  bindRecordReviewActions(app,reviewApiBase,page.isCurrent,async record=>{
+    if(!showHistory&&record.status!=='pending'){
+      clearPageResources();await renderReview(showHistory,offset);
+    }else{replaceReviewRows(record);bindReviewActions(showHistory,offset);}
+  });
+}
+
+function bindRecordReviewActions(root,apiBase,isCurrent,onSaved,onUnavailable){
+  root.querySelectorAll('[data-review]').forEach(button=>button.onclick=async()=>{
     const key=apiBase+'/'+button.dataset.review;
     if(reviewWrites.has(key))return;
     reviewWrites.add(key);
-    const peers=[...app.querySelectorAll(`[data-review="${button.dataset.review}"]`)];
+    const peers=[...root.querySelectorAll(`[data-review="${button.dataset.review}"]`)];
     peers.forEach(node=>node.disabled=true);
     try{
       const note=button.dataset.action==='reject'?(await promptModal('请输入不通过原因','请填写不通过原因（必填）','不通过原因'))||'':'';
@@ -72,12 +88,13 @@ function bindReviewActions(showHistory=false,offset=0){
       // only repaint/refresh belongs to the original page context.
       if(button.dataset.action==='reject'&&!note)return;
       const out=await api(key,json('POST',{action:button.dataset.action,note}));
-      void refreshActionBadge();toast('操作成功');
-      if(!page.isCurrent()||!out.record)return;
-      if(!showHistory&&out.record.status!=='pending'){
-        clearPageResources();await renderReview(showHistory,offset);
-      }else{replaceReviewRows(out.record);bindReviewActions(showHistory,offset);}
-    }catch(error){toast(error.message,true);}
+      const summary=refreshActionBadge();toast('操作成功');
+      if(isCurrent()&&out.record)await onSaved(out.record,summary);
+    }catch(error){
+      if(onUnavailable&&isCurrent()&&(error.detail?.code==='RECOGNITION_REVIEW_STATE_CHANGED'||error.status===404)){
+        await onUnavailable(refreshActionBadge());
+      }else{toast(error.message,true);}
+    }
     finally{reviewWrites.delete(key);peers.forEach(node=>node.disabled=false);}
   });
 }
@@ -145,4 +162,4 @@ function bindUpgradeRecoveryActions(root,data,refresh){
 function renderSupervisorReview(){reviewApiBase='/api/supervisor-reviews';return renderReview();}
 function renderFrontlineReview(){reviewApiBase='/api/reviews';return renderReview();}
 
-export { bindUpgradeReviewActions, bindUpgradeRecoveryActions, upgradeRecoveryCards, renderFrontlineReview, renderSupervisorReview, renderUpgradeReview, upgradeReviewCards, upgradeReviewWorkspace };
+export { bindUpgradeReviewActions, bindUpgradeRecoveryActions, upgradeRecoveryCards, renderFrontlineReview, renderInlineReview, renderSupervisorReview, renderUpgradeReview, upgradeReviewCards, upgradeReviewWorkspace };
