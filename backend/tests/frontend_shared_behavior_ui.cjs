@@ -2,7 +2,27 @@
 
 const assert = require('node:assert/strict');
 const {chromium} = require('./support/browser-runtime.cjs');
-const {routeFrontend} = require('./support/frontend-page.cjs');
+const path = require('node:path');
+const {routeFrontend, staticRoot} = require('./support/frontend-page.cjs');
+
+function singlePagePdf() {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 4 0 R >>',
+    '<< /Length 0 >>\nstream\nendstream',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => {
+    const offset = Buffer.byteLength(pdf);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = Buffer.byteLength(pdf);
+  pdf += 'xref\n0 5\n0000000000 65535 f \n';
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  return Buffer.from(pdf + `trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+}
 
 (async () => {
   const browser = await chromium.launch({channel: 'msedge', headless: true});
@@ -19,7 +39,7 @@ const {routeFrontend} = require('./support/frontend-page.cjs');
       requests.push([request.method(), key, Object.fromEntries(url.searchParams), request.postData()]);
       if (key === '/api/files/1') return route.fulfill({contentType: 'image/svg+xml',
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><rect width="200" height="80"/></svg>'});
-      if (key === '/api/files/2') return route.fulfill({status: 204});
+      if (key === '/api/files/2') return route.fulfill({contentType: 'application/pdf', body: singlePagePdf()});
       const fixture = {
         '/api/action-center': {total: 2},
         '/api/deduction-upgrades/pending': {items: [{}], notices: [{}]},
@@ -271,9 +291,17 @@ const {routeFrontend} = require('./support/frontend-page.cjs');
     await page.getByRole('button', {name: '关闭图片预览'}).click();
     await page.locator('.image-preview-dialog').waitFor({state: 'detached'});
     const pdfRequest = page.waitForRequest(request => request.url().endsWith('/api/files/2?preview=1'));
+    await page.route(/\/static\/vendor\/pdfjs-[\d.]+\/pdf(?:\.worker)?\.min\.mjs$/, route => {
+      const file = new URL(route.request().url()).pathname.slice('/static/'.length);
+      return route.fulfill({path: path.join(staticRoot, file), contentType: 'text/javascript'});
+    });
     await page.getByRole('button', {name: '声明 PDF'}).click();
-    assert.equal((await pdfRequest).isNavigationRequest(), true);
-    assert.equal(await page.locator('.pdf-preview-dialog').count(), 0);
+    assert.equal((await pdfRequest).isNavigationRequest(), false);
+    const pdfPreview = page.getByRole('dialog', {name: '声明 PDF'});
+    await pdfPreview.locator('canvas[data-pdf-rendered="true"]').waitFor();
+    assert.equal(await pdfPreview.locator('[data-pdf-page]').innerText(), '1 / 1');
+    await pdfPreview.getByRole('button', {name: '关闭PDF预览'}).click();
+    await pdfPreview.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);
     console.log('Real frontend modules: role menus, badge totals, accessible feedback, covered sick leave and date/overlap guards passed.');
   } finally {
