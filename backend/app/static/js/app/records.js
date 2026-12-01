@@ -33,7 +33,12 @@ function coveredSickDisclosure(rows,content){
 
 const sameDayDuplicateBadge = row => row.same_day_duplicate?` <span class="badge warn same-day-duplicate" title="同一认可日期、员工、认可类型和认可人已有其他有效记录">${esc(row.same_day_duplicate_label||'今日已有同类登记')}</span>`:'';
 
-function recognitionCard(r,i,readOnly=false){return `<article class="record-card tone-${i%2}"><div class="record-line"><strong>${esc(r.recognition_date.slice(2).replaceAll('-','/'))} · ${esc(r.recognition_type)}</strong><span>${recognitionScoreText(r)}</span></div><div class="record-line"><span>${esc(r.recognizer_name)}：${esc(r.content)} ${r.entry_label?`<em>${esc(r.entry_label)}</em>`:''} ${sameDayDuplicateBadge(r)} ${r.image_url?imagePreviewButton(r.image_url,'查看图片'):''}</span><span class="status-action">${statusBadge(r)}${readOnly?'':`<button class="withdraw-icon" data-withdraw="${r.id}" aria-label="撤回签卡" title="撤回签卡">撤回</button>`}</span></div>${recognitionScoreNote(r)}${r.review_note?`<small>复核说明：${esc(r.review_note)}</small>`:''}</article>`;}
+function recognitionCard(r,i,readOnly=false){
+  const points=r.efficiency_activity_points;
+  const pointsText=points?.shortfall?`应扣 ${-points.points_due} 点，实扣 ${-points.points_delta} 点`:
+    points?.points_delta?`${points.points_delta>0?'+':''}${points.points_delta} 点`:'';
+  return `<article class="record-card tone-${i%2}"><div class="record-line"><strong>${esc(r.recognition_date.slice(2).replaceAll('-','/'))} · ${esc(r.recognition_type)}</strong><span>${recognitionScoreText(r)}</span></div><div class="record-line"><span>${esc(r.recognizer_name)}：${esc(r.content)} ${r.entry_label?`<em>${esc(r.entry_label)}</em>`:''} ${sameDayDuplicateBadge(r)} ${r.image_url?imagePreviewButton(r.image_url,'查看图片'):''}</span><span class="status-action">${statusBadge(r)}${readOnly||points?'':`<button class="withdraw-icon" data-withdraw="${r.id}" aria-label="撤回签卡" title="撤回签卡">撤回</button>`}</span></div>${points?.loa_excluded?'<small>本月按 LOA 不计 PR，不发放活动积点。</small>':''}${pointsText?`<small>活动积点 ${pointsText}</small>`:''}${recognitionScoreNote(r)}${r.review_note?`<small>复核说明：${esc(r.review_note)}</small>`:''}</article>`;
+}
 
 function bindWithdraw(root, done){const page=captureViewContext();root.querySelectorAll('[data-withdraw]').forEach(b=>b.onclick=async()=>{if(!await confirmModal('撤回签卡','<p>撤回后该条记录不再计分，操作记录仅供高级别导出复查，是否撤回？</p>','确认撤回'))return;try{await api('/api/recognitions/'+b.dataset.withdraw,{method:'DELETE'});toast('已撤回');page.refresh(done);}catch(e){toast(e.message,true)}})}
 

@@ -52,6 +52,7 @@ from app.database.migrations.sick_leave import (
 
 from app.database.migrations.organization import (
     ensure_acting_duty_columns_and_migrate,
+    ensure_archive_statistics_close_policy,
     ensure_group_leader_types,
     ensure_group_codes,
     resequence_all_group_codes,
@@ -102,6 +103,7 @@ MIGRATION_RUNNERS: tuple[tuple[str, Callable[[Session], None]], ...] = (
     ('2026-11-rotation-heat-pursuit-post-template-1126', ensure_heat_pursuit_post_template_1126),
     ('2026-11-activity-template-key', ensure_activity_template_key),
     ('2026-11-activity-auction-rules', ensure_activity_auction_rules),
+    ('2026-12-archive-statistics-close-policy', ensure_archive_statistics_close_policy),
 )
 SCHEMA_MIGRATION_STEPS = [(key, runner.__name__) for key, runner in MIGRATION_RUNNERS]
 

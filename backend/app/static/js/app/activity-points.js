@@ -5,6 +5,17 @@ import { state } from './state.js';
 import { mountLegacyPoints } from './legacy-points.js';
 import { gotoTab } from './navigation.js';
 
+function pointsSource(item){
+  if(item.origin==='quarterly_efficiency'){
+    const action=item.loa_adjustment?'LOA调整':item.overwritten?'覆盖调整':'季度效率入账';
+    const source=[item.quarter,item.source,action].filter(Boolean).join(' · ');
+    return source+(item.shortfall?` · 应扣 ${-item.points_due} 点，实扣 ${-item.delta} 点，扣至可用余额 0 点`:'');
+  }
+  const labels={activity:'活动消费或退款',historical_backfill:'历史补计',legacy_import:'历史补录'};
+  return (labels[item.origin]||'认可同步')+(item.origin==='legacy_import'&&item.cutoff?` · 截至${item.cutoff}`:'')+
+    (item.delta<0&&item.origin!=='activity'?' · 撤销或调整':'');
+}
+
 function redemptionNote(redemption){
   if(!redemption)return '';
   const states={pending:'等待开奖',ready:'奖品待领取',issued:'奖品待签收',disputed:'签收异常待处理'};
@@ -47,7 +58,7 @@ export async function mountActivityPoints(host,request){
         ${redemptionNote(data.pending_redemption)}
         <div class="points-detail-bar">
         <details class="points-detail"><summary><span>积点明细<span class="points-detail-count">${esc(data.total)} 笔</span></span><span class="points-detail-chevron" aria-hidden="true"></span></summary>
-        <div class="activity-points-list">${data.items.length?data.items.map(item=>`<article><span class="points-entry-icon ${item.delta<0?'is-negative':''}" aria-hidden="true">${item.delta<0?'−':'+'}</span><div><strong>${esc(item.category)} · ${esc(item.signer_name)}</strong><small>${esc(item.business_date)} · ${item.origin==='legacy_import'?'历史补录'+(item.cutoff?' · 截至'+esc(item.cutoff):''):item.origin==='activity'?'活动消费或退款':item.origin==='historical_backfill'?'历史补计':'认可同步'}${item.delta<0&&item.origin!=='activity'?' · 撤销或调整':''}</small></div><b class="${item.delta<0?'points-negative':''}">${item.delta>0?'+':''}${esc(item.delta)} 点</b></article>`).join(''):'<p class="empty">还没有积点记录，收到有效的上级认可后会自动累计。</p>'}</div>
+        <div class="activity-points-list">${data.items.length?data.items.map(item=>`<article><span class="points-entry-icon ${item.delta<0?'is-negative':''}" aria-hidden="true">${item.delta<0?'−':item.delta>0?'+':'·'}</span><div><strong>${esc(item.category)} · ${esc(item.signer_name)}</strong><small>${esc(item.business_date)} · ${esc(pointsSource(item))}</small></div><b class="${item.delta<0?'points-negative':''}">${item.delta>0?'+':''}${esc(item.delta)} 点</b></article>`).join(''):'<p class="empty">还没有积点记录，收到有效的上级认可后会自动累计。</p>'}</div>
         ${pages>1?`<div class="activity-points-pages"><button type="button" class="secondary" data-points-prev ${page<=1?'disabled':''}>上一页</button><span>${page} / ${pages}</span><button type="button" class="secondary" data-points-next ${page>=pages?'disabled':''}>下一页</button></div>`:''}</details>
         <button type="button" class="points-center-link" data-points-destination="all">去活动中心 ›</button>
         </div></section>`;

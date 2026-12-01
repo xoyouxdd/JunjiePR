@@ -118,6 +118,7 @@ async function fixtureRequest(request, response) {
   else if (route === '/api/about-system') sendJson(response, {maintainers:'赵君杰',feedback:'张森',can_edit:false,revision:1});
   else if (route === '/api/export-tasks') sendJson(response, {items: []});
   else if (route === '/api/action-center') sendJson(response, {month: '2026-10', items: [], total: 0});
+  else if (route === '/api/quarterly-efficiency/status') sendJson(response, {batch: null, files: {}, file_limit_mb: 30});
   else if (route === '/api/recognition-inbox') sendJson(response, {items:[],unread_count:0,total:0,page:1,page_size:20});
   else if (route === '/api/activity-points/me') sendJson(response, {eligible:false,items:[],total:0,page:1,page_size:20});
   else if (/^\/api\/attendance-medals\/employees\/\d+$/.test(route)) sendJson(response, {visible:false,items:[],count:0});
@@ -309,6 +310,21 @@ async function main() {
       await page.waitForTimeout(650);
       assert.deepEqual(await page.evaluate(() => [window.fixtureTimerFired, window.fixtureCleanupFired]), [false, true]);
       assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/warehouse.js')));
+      assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/quarterly-efficiency.js')));
+      await page.evaluate(async () => {
+        const imports = JSON.parse(document.querySelector('script[type="importmap"]').textContent).imports;
+        const {state} = await import(imports['./static/js/app/state.js']);
+        const {render} = await import(imports['./static/js/app/context.js']);
+        const previousRole = state.me.role_code;
+        try {
+          state.me.role_code = 'SUPERVISOR';
+          state.tab = 'quarterlyEfficiency';
+          await render();
+        } finally {
+          state.me.role_code = previousRole;
+        }
+      });
+      await page.getByRole('link', {name: '下载导入模板'}).waitFor();
       await page.evaluate(async () => {
         const imports = JSON.parse(document.querySelector('script[type="importmap"]').textContent).imports;
         const {state} = await import(imports['./static/js/app/state.js']);
@@ -893,7 +909,7 @@ async function main() {
             announcementProgress({...base,receipt:{status:'suspended'}}),
           ];
         });
-        assert.deepEqual(progress,['待阅读','待培训','待签字','待确认','已完成','已撤下','历史版本','暂缓']);
+        assert.deepEqual(progress,['待阅读','待培训','待签字','待确认','已完成','已撤回','历史版本','暂缓']);
       }
       assert.deepEqual(errors,[]);if(mode!=='publisher')assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
       checks.push(`announcement training ${mode}: real module DOM flow`);await page.close();

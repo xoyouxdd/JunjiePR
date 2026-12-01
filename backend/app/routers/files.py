@@ -17,7 +17,7 @@ from app.services.organization import direct_member_ids
 from app.services.audit import write_audit
 from app.v2_watermark import watermark_image, watermark_pdf
 from app.v2_preview_cache import watermarked_preview_cache
-from app.access_policy import CIRCLE_HR_MANAGED_ROLE_CODES, SCOPED_HR_ROLE_CODE, scoped_hr_attraction_ids
+from app.access_policy import CIRCLE_HR_MANAGED_ROLE_CODES, HR_PERFORMANCE_REGISTER, SCOPED_HR_ROLE_CODE, scoped_hr_attraction_ids
 from app.recognition_policy import DEDICATED_RECOGNITION_TYPE_CODES, SPECIAL_RECOGNITION_TYPES
 from app.deduction_policy import (
     DEDUCTION_TYPE_ORDER,
@@ -65,6 +65,12 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
     venues_by_name = {row.name: row for row in venue_rows}
     circles = [circles_by_name[name] for name in EMPLOYEE_CIRCLES if name in circles_by_name]
     venues = [venues_by_name[name] for name in RECOGNITION_VENUES if name in venues_by_name]
+    performance_registration = {}
+    if HR_PERFORMANCE_REGISTER in user.permissions:
+        performance_registration["performance_registration"] = {
+            "employee_circles": [{"id": row.id, "name": row.name} for row in circles],
+            "recognition_venues": [{"id": row.id, "name": row.name} for row in venues],
+        }
     allowed_attractions = scoped_hr_attraction_ids(db, user)
     if allowed_attractions is not None:
         circles = [row for row in circles if row.id in allowed_attractions]
@@ -77,6 +83,7 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
         "attractions": circle_payload,
         "employee_circles": circle_payload,
         "recognition_venues": [{"id": row.id, "name": row.name} for row in venues],
+        **performance_registration,
         "recognition_types": scoring_config.recognition_types(db, 'supervisor' if user.base_role.code=='SUPERVISOR' else 'frontline', day),
         "deduction_types": [
             {

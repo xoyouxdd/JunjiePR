@@ -72,7 +72,9 @@ def prestart(state, now):
 
 def plan_revision(state):
     content = {'lines': state['lines'], 'plan': state['plan'], 'closeAt': state.get('closeAt'),
-               'persons': {pid: {k: p.get(k) for k in ('role', 'start', 'end', 'state')} for pid, p in state['persons'].items()}}
+               'persons': {pid: {k: p.get(k) for k in (
+                   'role', 'start', 'end', 'state', 'initialPool', 'initialPoolRemaining', 'manualPaused')}
+                   for pid, p in state['persons'].items()}}
     return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -97,7 +99,9 @@ def day_payload(db,attraction_id,work_date,at=None):
     query=db.query(RotationSnapshot).filter_by(attraction_id=attraction_id,work_date=work_date)
     snapshots=query.with_entities(RotationSnapshot.id,RotationSnapshot.minute).order_by(RotationSnapshot.minute,RotationSnapshot.id).all()
     latest=(query.filter(RotationSnapshot.minute<=minute) if minute is not None else query).order_by(RotationSnapshot.minute.desc(),RotationSnapshot.id.desc()).first()
+    runtime = S.runtime_for(db)
     result={'date':work_date,'today':today,'clock':S.clock_payload(cfg),'roster':roster,'revision':row.version if row else 0,
+            'version':runtime.version,'syncEpoch':runtime.sync_epoch,
             'can_edit':bool(at is None and current_rules and row.status=='draft' and work_date>=today),
             'can_generate':bool(at is None and roster['available'] and work_date>=today and (not row or row.status=='draft')),
             'draft':state if at is None and row and row.status=='draft' else None,'day':None,
@@ -321,6 +325,17 @@ def set_prestart_line(state,lid,active, *, settings=None, read_history=None, now
     return True
 
 
+def restore_planned_person(state, pid):
+    """An explicit placement replaces the person's deferred starting pool."""
+    person = state['persons'].get(pid)
+    if not person or person['role'] != 'rotation':
+        raise S.ActionError('只能安排本日轮岗人员')
+    person.pop('initialPool', None)
+    person.pop('initialPoolRemaining', None)
+    if person.get('manualPaused'):
+        person['manualPaused'] = False
+
+
 def validate_plan(state):
     used=[];posts=[]
     for kind in ('seven','crew'):
@@ -330,6 +345,7 @@ def validate_plan(state):
                 raise S.ActionError('该岗位已在预排中撤岗，请先加岗')
             p=state['persons'].get(pid)
             if not p or p['role']!='rotation':raise S.ActionError('只能安排本日轮岗人员')
+            if p.get('initialPool') or p.get('manualPaused'):raise S.ActionError('人员仍有起始区域安排，请重新安排人员到岗')
             if kind=='seven' and p['start']!=420:raise S.ActionError('7点岗位只能安排07:00班次人员')
             if actual!=kind and not(kind=='crew' and actual=='seven' and p['start']!=420):raise S.ActionError('岗位类型与安排不一致')
             used.append(pid)
@@ -523,6 +539,7 @@ def edit(db,attraction_id,actor,work_date,body):
             pid=source[7:];right,j,other=slot(state,target)
             if pid not in state['persons'] or state['persons'][pid]['role']!='rotation':raise S.ActionError('只能安排本日轮岗人员')
             if any(pid in state['plan'][k].values() for k in ('crew','seven')):raise S.ActionError('人员安排已变化，请刷新后重试')
+            restore_planned_person(state, pid)
             for k in ('crew','seven'):state['plan'][k].pop(target,None)
             state['plan'][other][target]=pid
             normalize_seven_assignments(state,previous_slots)
@@ -554,6 +571,8 @@ def edit(db,attraction_id,actor,work_date,body):
                 state['plan'][k].pop(source,None);state['plan'][k].pop(target,None)
             if a:state['plan'][other][target]=a
             if b:state['plan'][kind][source]=b
+            for pid in (a, b):
+                if pid:restore_planned_person(state, pid)
         normalize_seven_assignments(state,previous_slots)
         validate_plan(state)
         # Role changes and person swaps must not duplicate a push7 assignment.

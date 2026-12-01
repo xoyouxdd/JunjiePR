@@ -20,15 +20,23 @@ REGULAR_ACCOUNT_ROLE_CODES = CIRCLE_HR_MANAGED_ROLE_CODES | {"TA_GSM", "GSM", "A
 SCOPED_HR_ROLE_CODE = "HR_CIRCLE"
 
 
+HR_PERFORMANCE_REGISTER = "HR_PERFORMANCE_REGISTER"
+
+
 CIRCLE_HR_SCORE_RULE_ROLE_CODES = CIRCLE_HR_MANAGED_ROLE_CODES & RECOGNIZER_CODES
 
 
 MATERIAL_COLLABORATOR_CODES = LEADER_CODES | GSM_CODES
 
 
+PERFORMANCE_RECOGNITION_PERMISSIONS = {"EMPLOYEE_ADD", HR_PERFORMANCE_REGISTER}
+FULL_DEDUCTION_PERMISSIONS = {"DEDUCTION_ALL", HR_PERFORMANCE_REGISTER}
+PERFORMANCE_DEDUCTION_PERMISSIONS = FULL_DEDUCTION_PERMISSIONS | {"DEDUCTION_DIRECT"}
+
+
 EMPLOYEE_TARGET_PERMISSIONS = {
-    "recognition": {"EMPLOYEE_ADD"},
-    "deduction": {"DEDUCTION_DIRECT", "DEDUCTION_ALL"},
+    "recognition": PERFORMANCE_RECOGNITION_PERMISSIONS,
+    "deduction": PERFORMANCE_DEDUCTION_PERMISSIONS,
     "attendance": {"SICK_REGISTER"},
     "loa": {"LOA_REGISTER"},
     "circle_transfer": {"HR_MANAGE"},
@@ -145,6 +153,8 @@ def void_operator_snapshot(db: Session, user: V2User) -> tuple[str, str, str]:
             for row in db.query(Attraction).filter(Attraction.id.in_(attraction_ids)).order_by(Attraction.name).all()
         ] if attraction_ids else []
         scope = f"景点圈：{'、'.join(attraction_names)}" if attraction_names else "景点圈：未配置"
+    elif HR_PERFORMANCE_REGISTER in user.permissions:
+        scope = "本人登记的绩效记录"
     elif user.role.code == "HR_ADMIN":
         scope = "HR人员与组织管理"
     else:

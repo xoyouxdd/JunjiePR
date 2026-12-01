@@ -15,6 +15,7 @@ from app.role_constants import SCORED_BASE_CODES, SUPERVISOR_SCORING_START_MONTH
 from app.month_rank_policy import MIN_RANK_COHORT, MONTH_RANK_RULE_VERSION
 from app.score_queries import employee_month_scores
 from app.services.attendance import ensure_month_attendance, month_end
+from app.services.employment import monthly_archive_cutoffs
 from app.services.identity import base_roles_at, employee_active_on
 from app.v2_models import (
     Attraction, AttendanceMonthlyScore, DeductionRecord, Employee, EmployeeMonthOrganizationSnapshot,
@@ -34,6 +35,8 @@ RANK_TIERS = {
     10: ("成长青铜", "一步一步，积累新的进步。"),
     0: ("启航新星", "每份努力都有价值，期待新的积累。"),
 }
+
+UNRANKED_EMPLOYMENT_STATUSES = {"excluded", "archived"}
 
 MONTH_OPENINGS = (
     "新年伊始", "岁序更新", "春意渐起", "春光正好", "初夏已至", "夏日渐盛",
@@ -126,14 +129,24 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
         db.query(EmployeeMonthRankSnapshot).filter_by(generation_id=generation.id).delete(synchronize_session=False)
         generation.closed_at = closure.closed_at
         generation.captured_at = datetime.now()
-    query = db.query(EmployeeMonthOrganizationSnapshot).join(
+    query = db.query(EmployeeMonthOrganizationSnapshot, Employee).join(
+        Employee, Employee.id == EmployeeMonthOrganizationSnapshot.employee_id
+    ).join(
         Attraction, Attraction.id == EmployeeMonthOrganizationSnapshot.attraction_id
     ).filter(EmployeeMonthOrganizationSnapshot.score_month == closure.closure_month,
              Attraction.employee_circle.is_(True))
     if closure.attraction_id is not None:
         query = query.filter(EmployeeMonthOrganizationSnapshot.attraction_id == closure.attraction_id)
-    snapshots = [row for row in query.all() if row.base_role_code in SCORED_BASE_CODES
-                 and not (row.base_role_code == "SUPERVISOR" and row.score_month < SUPERVISOR_SCORING_START_MONTH)]
+    candidates = [(row, employee) for row, employee in query.all() if row.base_role_code in SCORED_BASE_CODES
+                  and not (row.base_role_code == "SUPERVISOR" and row.score_month < SUPERVISOR_SCORING_START_MONTH)]
+    month = closure.closure_month
+    archive_cutoffs = monthly_archive_cutoffs(db, month_end(month), (
+        (employee, row.attraction_id) for row, employee in candidates
+    ))
+    snapshots = [
+        row for row, _ in candidates
+        if row.employee_id not in archive_cutoffs or archive_cutoffs[row.employee_id].startswith(month)
+    ]
     ids = [row.employee_id for row in snapshots]
     scores = {row["employee_id"]: row for row in employee_month_scores(db, closure.closure_month, ids)}
     categories = defaultdict(dict)
@@ -149,7 +162,7 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
     cohorts = defaultdict(list)
     for organization in snapshots:
         score = scores.get(organization.employee_id)
-        if score and not score["loa_excluded"]:
+        if score and not score["loa_excluded"] and organization.employee_id not in archive_cutoffs:
             population = "supervisor" if organization.base_role_code == "SUPERVISOR" else "frontline"
             cohorts[(organization.attraction_id, population)].append(Decimal(str(score["total_score"])))
     for values in cohorts.values():
@@ -161,17 +174,23 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
             continue  # No historical score input: do not invent a legacy participant.
         population = "supervisor" if organization.base_role_code == "SUPERVISOR" else "frontline"
         values = cohorts[(organization.attraction_id, population)]
-        lower = bisect_left(values, Decimal(str(score["total_score"]))) if not score["loa_excluded"] else 0
-        equal = bisect_right(values, Decimal(str(score["total_score"]))) - lower if not score["loa_excluded"] else 0
-        tier = rank_band(lower, len(values), equal) if not score["loa_excluded"] else None
-        excluded = bool(score["loa_excluded"])
+        archived = organization.employee_id in archive_cutoffs
+        eligible = not archived and not score["loa_excluded"]
+        lower = bisect_left(values, Decimal(str(score["total_score"]))) if eligible else 0
+        equal = bisect_right(values, Decimal(str(score["total_score"]))) - lower if eligible else 0
+        tier = rank_band(lower, len(values), equal) if eligible else None
+        if archived:
+            status = "archived"
+        elif score["loa_excluded"]:
+            status = "excluded"
+        else:
+            status = "waiting_global" if population == "supervisor" else population_status(values)
         db.add(EmployeeMonthRankSnapshot(
             generation_id=generation.id, employee_id=organization.employee_id,
             score_month=closure.closure_month, attraction_id=organization.attraction_id,
             attraction_name=organization.attraction_name or "未设置景点圈",
             base_role_code=organization.base_role_code, population=population,
-            status="excluded" if excluded else ("waiting_global" if population == "supervisor"
-                else population_status(values)),
+            status=status,
             tier=None if population == "supervisor" else tier,
             cohort_size=0 if population == "supervisor" else len(values),
             lower_count=0 if population == "supervisor" else lower,
@@ -179,7 +198,7 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
             rule_version=MONTH_RANK_RULE_VERSION,
             **{field: Decimal(str(score[field])) for field in
                ("recognition_score", "attendance_score", "deduction_score", "total_score")},
-            category_scores_json=json.dumps({name: 0 if excluded else value for name, value in
+            category_scores_json=json.dumps({name: 0 if score["loa_excluded"] else value for name, value in
                                             categories[organization.employee_id].items()}, ensure_ascii=False),
         ))
         captured += 1
@@ -240,12 +259,16 @@ def supervisor_seal_context(db: Session, month: str) -> tuple[str, set[int]]:
     ).join(Attraction, Attraction.id == func.coalesce(
         EmployeeMonthOrganizationSnapshot.attraction_id, Employee.attraction_id)
     ).filter(Attraction.employee_circle.is_(True)).all()
-    roles = base_roles_at(db, [person.id for person, _ in candidates], month_end(month))
-    circles = set()
+    last_day = month_end(month)
+    roles = base_roles_at(db, [person.id for person, _ in candidates], last_day)
+    supervisors = []
     for person, organization in candidates:
         base = organization.base_role_code if organization else getattr(roles.get(person.id), "code", None)
-        if base == "SUPERVISOR" and (organization or employee_active_on(person, month_end(month))):
-            circles.add(organization.attraction_id if organization else person.attraction_id)
+        if base == "SUPERVISOR" and (organization or employee_active_on(person, last_day)):
+            circle = (organization.attraction_id if organization else None) or person.attraction_id
+            supervisors.append((person, circle))
+    archive_cutoffs = monthly_archive_cutoffs(db, last_day, supervisors)
+    circles = {circle for person, circle in supervisors if person.id not in archive_cutoffs}
     signature = []
     for circle in sorted(circles):
         closure = month_closure_scope(db, month, circle)
@@ -277,13 +300,13 @@ def refresh_supervisor_month_ranks(db: Session, month: str) -> int:
         return 0  # A legacy scope lacks frozen scoring evidence.
     if any(row.rule_version != MONTH_RANK_RULE_VERSION for row in selected):
         return 0  # Preserve earlier calculations; never mix rule versions.
-    values = sorted(row.total_score for row in selected if row.status != "excluded")
+    values = sorted(row.total_score for row in selected if row.status not in UNRANKED_EMPLOYMENT_STATUSES)
     for row in selected:
         if row.comparison_scope_json == signature:
             continue
         row.comparison_scope_json = signature
         row.cohort_size = len(values)
-        if row.status == "excluded":
+        if row.status in UNRANKED_EMPLOYMENT_STATUSES:
             continue
         row.lower_count = bisect_left(values, row.total_score)
         row.equal_count = bisect_right(values, row.total_score) - row.lower_count
@@ -327,12 +350,16 @@ def member_month_rank(db: Session, month: str, employee) -> dict:
         return {"status": "unavailable", "month": month, "month_closed": closed,
                 "message": "该月结果使用较早计算规则，暂不展示游戏段位。"}
     result = {
-        "status": selected.status, "month": selected.score_month, "month_closed": closed,
+        "status": "excluded" if selected.status == "archived" else selected.status,
+        "month": selected.score_month, "month_closed": closed,
         "attraction_name": selected.attraction_name,
         "population_label": "主管" if selected.population == "supervisor" else "CM/TR",
         "comparison_scope": "all_circles" if selected.population == "supervisor" else "circle",
         "comparison_label": "全部景点圈" if selected.population == "supervisor" else selected.attraction_name,
     }
+    if selected.status == "archived":
+        result["message"] = "该月停用后已删除，保留个人明细，不参与游戏段位计算。"
+        return result
     if selected.population == "supervisor" and selected.status != "excluded":
         signature, circles = supervisor_seal_context(db, month)
         if not signature or selected.comparison_scope_json != signature:

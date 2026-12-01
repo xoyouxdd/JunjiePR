@@ -160,7 +160,8 @@ async function loadDaily(date=daily.date||RT.data.clock.date,time=daily.time,pre
     if(generation!==daily.request)return;
     const status=data.prestart_live?'live':data.draft?'draft':data.day?.status||null;
     if(daily.calendar)daily.calendar={...daily.calendar,days:daily.calendar.days.map(d=>d.date===date?{...d,status}:d)};
-    daily.data=data;daily.liveVersion=liveVersion;daily.liveEpoch=liveEpoch;
+    // Bind the plan to its read version: a save's SSE may arrive after this GET.
+    daily.data=data;daily.liveVersion=data.version??liveVersion;daily.liveEpoch=data.syncEpoch??liveEpoch;
   }catch(error){if(generation===daily.request){daily.error=error.message;if(!retained)daily.data=null;}}
   finally{if(generation===daily.request){daily.loading=false;if(tab==='draft'&&RT.data){if(retained&&daily.error)dailyPendingUI();else RT.render(false,true);}}}
 }
@@ -305,7 +306,7 @@ function draftPersonMenu(pid,key,data,send){
     ${person.role==='rotation'&&options?`<button type="button" class="secondary" data-daily-place>${key?'换岗 / 交换人员':'安排岗位'}</button>`:''}
     ${key?'<button type="button" class="secondary" data-daily-unseat>移回待安排区</button>':''}
     <button type="button" class="secondary" data-daily-role>修改当日角色</button><button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
-    host.querySelector('[data-daily-place]')?.addEventListener('click',()=>formBox('选择预排岗位',`<label>岗位<select name="target" required><option value="">请选择岗位</option>${options}</select></label><p class="field-hint">目标已有人员时，有原岗位则交换，否则原人员回到待安排区。7点岗位按所选人员实际班次生效。</p>`,values=>send({action:'draft_swap_people',source:key||'person:'+pid,target:values.target}),{okText:'保存岗位安排'}));
+    host.querySelector('[data-daily-place]')?.addEventListener('click',()=>formBox('选择预排岗位',`<label>岗位<select name="target" required><option value="">请选择岗位</option>${options}</select></label>${person.initialPool?'<p class="field-hint">安排到岗后恢复轮岗。</p>':''}<p class="field-hint">目标已有人员时，有原岗位则交换，否则原人员回到待安排区。7点岗位按所选人员实际班次生效。</p>`,values=>send({action:'draft_swap_people',source:key||'person:'+pid,target:values.target}),{okText:'保存岗位安排'}));
     host.querySelector('[data-daily-shift]').onclick=()=>formBox('修改当天班次',forecastShiftFields(person.start,person.end),v=>send({action:'draft_person',operation:'shift',pid,...v,start_day_offset:Number(v.start_day_offset)}));
     for(const operation of ['sick','away','back']){
       const button=host.querySelector('[data-daily-person-'+operation+']');
@@ -742,9 +743,9 @@ RT.render = (fromTicker,forceDaily=false) => {
   const boardDay=RT.data.day;
   const newlyEnabled=daily.data&&!daily.time&&!daily.data.prestart_live&&!daily.data.frozen&&
     daily.date===RT.data.clock.date&&boardDay?.date===daily.date&&boardDay.status==='live';
-  if(tab==='draft'&&!forceDaily&&(daily.data?.can_edit||daily.data?.prestart_live||newlyEnabled)&&daily.date<=RT.data.clock.date&&!daily.loading&&!daily.busy&&!editing()){
+  if(tab==='draft'&&!forceDaily&&(daily.data?.can_edit||daily.data?.prestart_live||newlyEnabled)&&!daily.loading&&!daily.busy&&!daily.error&&!editing()){
     const boundary=daily.date<RT.data.clock.date||(daily.data.prestart_live&&nowMin()>=daily.data.first_start);
-    if(newlyEnabled||boundary||!daily.source&&!fromTicker&&(daily.liveVersion!==RT.data.version||daily.liveEpoch!==RT.data.syncEpoch)){void loadDaily(daily.date,'',false,{refreshMonth:false});return;}
+    if(newlyEnabled||boundary||!daily.source&&!fromTicker&&(Number(daily.liveVersion)<Number(RT.data.version)||daily.liveEpoch!==RT.data.syncEpoch)){void loadDaily(daily.date,'',false,{refreshMonth:false});return;}
   }
   // 每秒刷新只更新看板；表单页在正在输入或由计时器触发时不重绘
   if (fromTicker && tab !== 'board') return;

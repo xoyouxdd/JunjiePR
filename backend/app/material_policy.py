@@ -1,7 +1,9 @@
 """Pending-material lookup and business-conflict response."""
 from __future__ import annotations
 
+from app.access_policy import MATERIAL_COLLABORATOR_CODES
 from app.record_payloads import deduction_payload
+from app.v2_auth import V2User
 from app.v2_models import DeductionRecord
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -31,12 +33,26 @@ def pending_material_conflict(
     )
 
 
-def raise_pending_material_conflict(row: DeductionRecord) -> None:
+def can_supplement_deduction_material(user: V2User, row: DeductionRecord) -> bool:
+    return (
+        row.submitter_id == user.id
+        or "SYSTEM_ADMIN" in user.permissions
+        or user.role.code in MATERIAL_COLLABORATOR_CODES
+    )
+
+
+def raise_pending_material_conflict(row: DeductionRecord, user: V2User) -> None:
+    can_supplement = can_supplement_deduction_material(user, row)
     raise HTTPException(
         409,
         detail={
             "code": "PENDING_MATERIAL_EXISTS",
-            "message": "该员工同日、同类型、同等级的声明已有待补材料记录，请先补充该记录材料后再登记第二条。",
+            "message": (
+                "该员工同日、同类型、同等级的声明已有待补材料记录。请先补齐原记录材料，再继续登记。"
+                if can_supplement else
+                "该员工同日、同类型、同等级的声明已有待补材料记录。请联系原登记人、该员工的主管或 GSM 补齐原记录材料，再继续登记。"
+            ),
+            "can_supplement_material": can_supplement,
             "record": deduction_payload(row),
         },
     )

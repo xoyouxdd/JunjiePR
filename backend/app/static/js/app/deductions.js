@@ -1,19 +1,42 @@
 // Deduction entry and upgrade type selection.
 import { api } from './api.js';
-import { captureViewContext, registerPageCleanup, render } from './context.js';
-import { bindDeductionMaterialPicker, deductionMaterialPickerMarkup, showDeductionMaterialState } from './deduction-materials.js';
-import { confirmModal, selectModal } from './dialogs.js';
+import { captureViewContext, registerPageCleanup } from './context.js';
+import { bindDeductionMaterialPicker, deductionMaterialPickerMarkup, openDeductionMaterialRetry, showDeductionMaterialState } from './deduction-materials.js';
+import { confirmModal, noticeModal, selectModal } from './dialogs.js';
 import { employeePicker, requireEmployeeSelection } from './employee-picker.js';
 import { showPerformanceRegistrationFeedback } from './feedback.js';
 import { deductionLevelLabel, esc, fmt, today } from './format.js';
-import { renderTabs } from './navigation.js';
 import { opt } from './records.js';
 import { has, state } from './state.js';
 import { clearSubmissionKey, requireSubmittedDate, submissionData } from './submission.js';
 import { checkDeductionEvent, showExistingDeductionEvent } from './deduction-event.js';
 import { toast } from './toast.js';
 
-async function handlePendingMaterialConflict(error,page=captureViewContext()){const detail=error?.detail,record=detail?.code==='PENDING_MATERIAL_EXISTS'?detail.record:null;if(!record?.id)return false;if(!page.isCurrent()){toast(detail.message||error.message,true);return true;}const go=await confirmModal('已有待补材料记录',`<p>${esc(detail.message||'请先补充已有记录的材料。')}</p><p><strong>已有记录：</strong>${esc(record.employee_name)} · ${esc(record.occurred_on)} · ${esc(record.deduction_type)} · ${esc(record.deduction_level)}</p><p>补齐材料并处理完成后，才可继续登记下一条。</p>`,'去补充材料');if(go&&page.isCurrent()){state.pendingMaterialFocusId=Number(record.id);state.tab='entries';renderTabs();await render();}return true;}
+const canRegisterAllDeductionLevels=()=>has('DEDUCTION_ALL')||has('HR_PERFORMANCE_REGISTER');
+
+async function handlePendingMaterialConflict(error,page,stateBox){
+  const detail=error?.detail;
+  const record=detail?.code==='PENDING_MATERIAL_EXISTS'?detail.record:null;
+  if(!record?.id)return false;
+  if(!page.isCurrent()){
+    toast(detail.message||error.message,true);
+    return true;
+  }
+  const title='已有待补材料记录';
+  const message=`<p>${esc(detail.message||error.message)}</p><p><strong>原登记 #${esc(record.id)}：</strong>${esc(record.employee_name)} · ${esc(record.occurred_on)} · ${esc(record.deduction_type)} · ${esc(record.deduction_level)}</p>
+    ${record.submitter_name?`<p>原登记人：${esc(record.submitter_name)}</p>`:''}`;
+  if(detail.can_supplement_material!==true){
+    await noticeModal(title,message);
+    return true;
+  }
+  const go=await confirmModal(title,message,'去补充材料');
+  if(go&&page.isCurrent()){
+    openDeductionMaterialRetry(record.id,updated=>{
+      if(updated.submitter_id===state.me.id)showDeductionMaterialState(stateBox,updated);
+    });
+  }
+  return true;
+}
 
 function deductionUpgradeGroup(row){if(!row?.repeat_check)return null;if(['ATT_EARLY_CLOCK','ATT_LATE_CLOCK'].includes(row.code))return {category:'考勤异常',items:'早打卡、晚打卡'};if(['ATT_LATE_WITHIN_30','ATT_EARLY_LEAVE_WITHIN_30'].includes(row.code))return {category:'迟到早退',items:'迟到30分钟内、早退30分钟内'};return {category:'同类型',items:row.name};}
 
@@ -48,7 +71,7 @@ function bindDeductionTypePicker(select){
   select.addEventListener('change',sync);const resetPicker=()=>queueMicrotask(()=>{close();sync();});select.form.addEventListener('reset',resetPicker);select._disposeTypePicker=()=>{document.removeEventListener('click',outside);select.removeEventListener('change',sync);select.form?.removeEventListener('reset',resetPicker);picker.before(select);picker.remove();select.classList.remove('recognizer-native-select');select.removeAttribute('aria-hidden');select.removeAttribute('tabindex');};sync();
 }
 
-function deductionForm(targetScope='frontline'){const supervisorScope=targetScope==='supervisor';const levels=has('DEDUCTION_ALL')||supervisorScope?state.options.deduction_levels:state.options.deduction_levels.filter(x=>x.code==='STATEMENT'),types=state.options.deduction_types||[];return `<section class="panel"><h2>${supervisorScope?'主管扣分登记':'扣分登记'}</h2><p>${supervisorScope?'按姓名或员工号搜索主管；可登记全部等级。':'按姓名或员工号搜索CM/TR'}；未上传材料时可先登记为待补充，材料就绪后才扣分。</p><form id="deductionForm" class="form-stack" enctype="multipart/form-data">${employeePicker('被扣分员工（必选）','deductionEmployee','deduction','输入姓名或工号查找全部在职CM/TR','',supervisorScope?'supervisor':'')}<div class="grid two deduction-classification-fields"><label>扣分类型<select name="deduction_type_id" id="deductionTypeSelect" aria-describedby="deductionUpgradeHint">${opt(types,'id',deductionUpgradeOptionName)}</select><span id="deductionUpgradeHint" class="field-hint" aria-live="polite"></span></label><label>扣分等级<select name="deduction_level_id" id="deductionLevelSelect">${deductionLevelOptions(levels)}</select></label></div><label>事件日期<input name="occurred_on" id="deductionOccurredOn" type="date" value="${today()}" required><span id="deductionEffectiveDateHint" class="field-hint" aria-live="polite" hidden>备忘录和警告以系统登记当天为生效日，计入登记当月。这里仍可填写原事件日期。</span></label><div id="deductionRepeatWarning" class="repeat-warning" hidden></div><details class="form-more"><summary>更多选项</summary><label>已有原声明编号（选填）<input name="original_statement_id" inputmode="numeric" pattern="#?[1-9][0-9]{0,17}" maxlength="19" placeholder="例如 #210"><span class="field-hint">同一事件已有声明时，填写原编号查看原单。</span></label><label>事件说明<textarea name="description" required></textarea></label>${deductionMaterialPickerMarkup()}</details><div id="deductionMaterialState" aria-live="polite"></div><div class="form-sticky-actions"><button id="deductionSubmit" class="danger">提交扣分登记</button></div></form></section>`;}
+function deductionForm(targetScope='frontline'){const supervisorScope=targetScope==='supervisor';const levels=canRegisterAllDeductionLevels()||supervisorScope?state.options.deduction_levels:state.options.deduction_levels.filter(x=>x.code==='STATEMENT'),types=state.options.deduction_types||[];return `<section class="panel"><h2>${supervisorScope?'主管扣分登记':'扣分登记'}</h2><p>${supervisorScope?'按姓名或员工号搜索主管；可登记全部等级。':'按姓名或员工号搜索CM/TR'}；未上传材料时可先登记为待补充，材料就绪后才扣分。</p><form id="deductionForm" class="form-stack" enctype="multipart/form-data">${employeePicker('被扣分员工（必选）','deductionEmployee','deduction','输入姓名或工号查找全部在职CM/TR','',supervisorScope?'supervisor':'')}<div class="grid two deduction-classification-fields"><label>扣分类型<select name="deduction_type_id" id="deductionTypeSelect" aria-describedby="deductionUpgradeHint">${opt(types,'id',deductionUpgradeOptionName)}</select><span id="deductionUpgradeHint" class="field-hint" aria-live="polite"></span></label><label>扣分等级<select name="deduction_level_id" id="deductionLevelSelect">${deductionLevelOptions(levels)}</select></label></div><label>事件日期<input name="occurred_on" id="deductionOccurredOn" type="date" value="${today()}" required><span id="deductionEffectiveDateHint" class="field-hint" aria-live="polite" hidden>备忘录和警告以系统登记当天为生效日，计入登记当月。这里仍可填写原事件日期。</span></label><div id="deductionRepeatWarning" class="repeat-warning" hidden></div><details class="form-more"><summary>更多选项</summary><label>已有原声明编号（选填）<input name="original_statement_id" inputmode="numeric" pattern="#?[1-9][0-9]{0,17}" maxlength="19" placeholder="例如 #210"><span class="field-hint">同一事件已有声明时，填写原编号查看原单。</span></label><label>事件说明<textarea name="description" required></textarea></label>${deductionMaterialPickerMarkup()}</details><div id="deductionMaterialState" aria-live="polite"></div><div class="form-sticky-actions"><button id="deductionSubmit" class="danger">提交扣分登记</button></div></form></section>`;}
 
 function deductionLevelOptions(levels){
   return levels.map(level=>`<option value="${level.id}" data-code="${esc(level.code)}" data-base-name="${esc(level.name)}" data-points="${esc(level.points)}">${esc(level.name)} · ${fmt(level.points)}分</option>`).join('');
@@ -66,11 +89,11 @@ function bindDeductionUpgradeHint(){
      if(baseName!==undefined)option.textContent=`${deductionLevelLabel({code,name:baseName},isIntern)} · ${fmt(points)}分`;
    }
  };
- const decisionDateIssuer=['TA_GSM','GSM','AM','OM'].includes(state.me?.role_code);
+ const decisionDateIssuer=has('HR_PERFORMANCE_REGISTER')||['TA_GSM','GSM','AM','OM'].includes(state.me?.role_code);
  const syncEffectiveDate=()=>{effectiveHint.hidden=!(decisionDateIssuer&&['MEMO','WARNING_1','WARNING_2'].includes(level.selectedOptions[0]?.dataset.code));};
  const sync=()=>{syncEffectiveDate();const row=(select._typeRows||state.options.deduction_types||[]).find(item=>String(item.id)===select.value),group=deductionUpgradeGroup(row);hint.textContent=row?.fixed_points!=null?`本类别每次固定扣${fmt(row.fixed_points)}分，处分等级仍按权限记录。`:group?`对应升级项：${group.items}。仅提示归类；选定员工及事件日期后，按该事件日期前后各3个月内已登记的有效声明判断是否触发升级。`:'该类型按有效记录逐条计分，不触发此处的重复升级判断。';};
  let sequence=0;const context=captureViewContext();
- form.querySelector('[name=occurred_on]')?.addEventListener('change',async event=>{const seq=++sequence;if(!event.target.value)return;try{const options=await api('/api/scoring/deduction-options?'+new URLSearchParams({on_date:event.target.value}));if(seq!==sequence||!context.isCurrent())return;const previous=select.value,level=document.getElementById('deductionLevelSelect'),previousLevel=level.value;select._disposeTypePicker?.();select._typeRows=options.types;select.innerHTML=opt(options.types,'id',deductionUpgradeOptionName);if(options.types.some(row=>String(row.id)===previous))select.value=previous;const levels=has('DEDUCTION_ALL')||form.querySelector('[data-target-scope="supervisor"]')?options.levels:options.levels.filter(row=>row.code==='STATEMENT');level.innerHTML=deductionLevelOptions(levels);if(levels.some(row=>String(row.id)===previousLevel))level.value=previousLevel;bindDeductionTypePicker(select);sync();select.dispatchEvent(new Event('change',{bubbles:true}));}catch(error){if(context.isCurrent())toast(error.message,true);}});
+ form.querySelector('[name=occurred_on]')?.addEventListener('change',async event=>{const seq=++sequence;if(!event.target.value)return;try{const options=await api('/api/scoring/deduction-options?'+new URLSearchParams({on_date:event.target.value}));if(seq!==sequence||!context.isCurrent())return;const previous=select.value,level=document.getElementById('deductionLevelSelect'),previousLevel=level.value;select._disposeTypePicker?.();select._typeRows=options.types;select.innerHTML=opt(options.types,'id',deductionUpgradeOptionName);if(options.types.some(row=>String(row.id)===previous))select.value=previous;const levels=canRegisterAllDeductionLevels()||form.querySelector('[data-target-scope="supervisor"]')?options.levels:options.levels.filter(row=>row.code==='STATEMENT');level.innerHTML=deductionLevelOptions(levels);if(levels.some(row=>String(row.id)===previousLevel))level.value=previousLevel;bindDeductionTypePicker(select);sync();select.dispatchEvent(new Event('change',{bubbles:true}));}catch(error){if(context.isCurrent())toast(error.message,true);}});
  level.addEventListener('change',syncEffectiveDate);select.addEventListener('change',()=>{sync();syncLevelLabels();});
  employee?.addEventListener('change',syncLevelLabels);
  form.addEventListener('reset',()=>queueMicrotask(()=>{sync();syncLevelLabels();}));sync();syncLevelLabels();
@@ -85,10 +108,10 @@ function bindDeductionV2244(){
     if(!requireEmployeeSelection(form)||form.dataset.submitting==='true')return;
     form.dataset.submitting='true';submit.disabled=true;
     try{
-      const data=submissionData(form),occurredOn=form.querySelector('[name=occurred_on]'),direct=has('DEDUCTION_DIRECT')&&!has('DEDUCTION_ALL'),materialMode=material.appendTo(data);
+      const data=submissionData(form),occurredOn=form.querySelector('[name=occurred_on]'),direct=has('DEDUCTION_DIRECT')&&!canRegisterAllDeductionLevels(),materialMode=material.appendTo(data);
       requireSubmittedDate(data,occurredOn,'事件日期');
       if(!await checkDeductionEvent(data,page)||!page.isCurrent())return;
-      if(!supervisorTarget&&(direct||has('DEDUCTION_ALL'))&&materialMode&&String(data.get('deduction_level_id'))===String(state.options.deduction_levels.find(x=>x.code==='STATEMENT')?.id)){
+      if(!supervisorTarget&&(direct||canRegisterAllDeductionLevels())&&materialMode&&String(data.get('deduction_level_id'))===String(state.options.deduction_levels.find(x=>x.code==='STATEMENT')?.id)){
         const preview=await api('/api/deduction-upgrades/preview?'+new URLSearchParams({employee_id:data.get('employee_id'),deduction_type_id:data.get('deduction_type_id'),occurred_on:data.get('occurred_on')}));
         if(!page.isCurrent())return;
         if(preview.eligible){
@@ -110,7 +133,7 @@ function bindDeductionV2244(){
     }catch(error){
       const detail=error?.detail;
       if(detail?.code==='SAME_DEDUCTION_EVENT'&&detail.record&&page.isCurrent())await showExistingDeductionEvent(detail.record,page);
-      else if(!(await handlePendingMaterialConflict(error,page)))toast(error.message,true);
+      else if(!(await handlePendingMaterialConflict(error,page,stateBox)))toast(error.message,true);
     }finally{delete form.dataset.submitting;submit.disabled=false;}
   };
 }

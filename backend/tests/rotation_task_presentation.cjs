@@ -33,4 +33,7 @@ for(const [kind,outcome] of [['push','rest'],['push7','rest'],['off','rest'],['s
  assert.equal(ui.movements({...receipt,shiftEndPosts:['end']}).at(-1).outcome,'done');
 }
 assert.equal(ui.movements({status:'executed',beforePosts:before,afterPosts:after}).at(-1).outcome,'unknown');
+const ending101=ui.render({...task,kind:'mode101_exit',beforePosts:before.map((p,i)=>({...p,mode101:i===0?{phase:'return',target:null}:null}))});
+assert(ending101.includes('101 待下线')&&ending101.includes('表头不变'));
+assert(!ending101.includes('置灰岗位按指定路线跳过'));
 console.log('Task presentation: ordinary routes, batch tones, explicit rest/done/sick/away, stable post keys, 101, escaped text, missing data and immutable snapshots PASS');

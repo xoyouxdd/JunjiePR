@@ -615,6 +615,7 @@ def close_month(
         "closed_by_name": user.name,
         "closed_at": now,
         "close_reason": reason,
+        "uses_archive_statistics": True,
         "reopened_by": None,
         "reopened_by_name": None,
         "reopened_at": None,

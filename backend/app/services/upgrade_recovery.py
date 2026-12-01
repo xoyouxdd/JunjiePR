@@ -1,4 +1,5 @@
 """Assignment validity and narrowly scoped recovery of orphaned upgrade tasks."""
+from app.access_policy import PERFORMANCE_DEDUCTION_PERMISSIONS
 from app.deduction_policy import statement_upgrade_reviewer
 
 
@@ -22,7 +23,7 @@ def can_recover(db, user, work, second):
     if not second:
         return False
     owns_submission = user.id in {work.submitted_by, second.submitter_id}
-    can_manage_materials = bool({"DEDUCTION_DIRECT", "DEDUCTION_ALL"} & user.permissions)
+    can_manage_materials = bool(PERFORMANCE_DEDUCTION_PERMISSIONS & user.permissions)
     if user.role.code == "TA_GSM":
         return work.status == "awaiting_material" and owns_submission and can_manage_materials
     return "SYSTEM_ADMIN" in user.permissions or (owns_submission and can_manage_materials)
@@ -30,5 +31,5 @@ def can_recover(db, user, work, second):
 
 def can_recover_legacy(user, second):
     return bool("SYSTEM_ADMIN" in user.permissions or
-                ({"DEDUCTION_DIRECT","DEDUCTION_ALL"} & user.permissions
+                (PERFORMANCE_DEDUCTION_PERMISSIONS & user.permissions
                  and user.id in {second.submitter_id, second.material_uploaded_by}))

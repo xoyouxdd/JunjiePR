@@ -6,6 +6,9 @@
 |---|---|
 | [attendance-medals.md](attendance-medals.md) | 全勤勋章、请假核对、试用与正式展示边界 |
 | [rotation-forecast-v2.md](rotation-forecast-v2.md) | 动态轮岗预排、访问范围与跨夜规则 |
+| [rotation-change-checklist.md](rotation-change-checklist.md) | 轮岗变更入口、同步边界及回归清单 |
+| [rotation-code-standard.md](rotation-code-standard.md) | 轮岗代码结构与性能验证标准 |
+| [rotation-refactor-20261130.md](rotation-refactor-20261130.md) | 轮岗重构范围和隔离验收记录 |
 | [rotation-early-post-shifts.md](rotation-early-post-shifts.md) | 7点岗位跨班次预排与接替关系 |
 | [rotation-prearranged-lines.md](rotation-prearranged-lines.md) | 每日预排线路启停与权限 |
 | [rotation-display-consistency.md](rotation-display-consistency.md) | 轮岗跨页面任务和时间显示 |

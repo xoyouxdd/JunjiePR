@@ -47,8 +47,6 @@ async function renderEntries(){
     document.querySelector('[data-pending-material-status]')?.addEventListener('change',event=>{materialStatus=event.target.value;materialPage=1;load();});
     document.querySelector('[data-material-prev]')?.addEventListener('click',()=>{materialPage--;load();});
     document.querySelector('[data-material-next]')?.addEventListener('click',()=>{materialPage++;load();});
-    const focusId=Number(state.pendingMaterialFocusId||0);
-    if(focusId){state.pendingMaterialFocusId=null;const button=document.querySelector(`[data-entry-material-retry="${focusId}"]`);if(button)setTimeout(()=>button.click(),0);else toast('该待补材料记录已变化，请刷新后确认。',true);}
     document.getElementById('entryPrev').onclick=()=>{if(currentPage>1){currentPage--;load()}};
     document.getElementById('entryNext').onclick=()=>{if(currentPage*data.page_size<data.total){currentPage++;load()}};
   };

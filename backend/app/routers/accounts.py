@@ -399,7 +399,7 @@ def _archive_employee(employee_id: int, request: Request, payload: dict | None, 
     db.delete(account)
     employee.account_deleted_at = datetime.now()
     employee.account_deleted_by_name = user.name
-    retain_deleted_employment(employee)
+    retain_deleted_employment(employee, disabled_at=account.disabled_at)
     employee.updated_at = datetime.now()
     write_audit(
         db,

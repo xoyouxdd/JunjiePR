@@ -410,6 +410,67 @@ def handover_center(db, user):
             for other, _ in responsibilities.current_rows(db, responsibilities.scope_key(v)))} for a, v in rows]}
 
 
+def revision_changes(db, previous, version, training_settings):
+    fields = [name for name in ('title', 'summary', 'body', 'category', 'confirmation_level',
+                                 'effective_on', 'due_on', 'expires_on')
+              if getattr(previous, name) != getattr(version, name)]
+    if (previous.scope_kind, previous.project_id, set(unpack(previous.attraction_ids_json))) != (
+            version.scope_kind, version.project_id, set(unpack(version.attraction_ids_json))):
+        fields.append('scope')
+    if set(unpack(previous.tiers_json)) != set(unpack(version.tiers_json)):
+        fields.append('tiers')
+
+    from app import announcement_training as training
+    old_training = training.settings(db, previous.id)
+    if (old_training['training_required'], old_training['trainer_scope'], old_training['trainer_circle_id'],
+            set(old_training['trainer_ids'])) != (training_settings['training_required'], training_settings['trainer_scope'],
+            training_settings['trainer_circle_id'], set(training_settings['trainer_ids'])):
+        fields.append('training')
+
+    old_assets = {asset['file_id']: asset for asset in unpack(previous.attachments_json)}
+    asset_changes = {}
+    removed_assets = dict.fromkeys(('images', 'attachments'), 0)
+    for asset in unpack(version.attachments_json):
+        file_id = asset['file_id']
+        old_asset = old_assets.pop(file_id, None)
+        if (not old_asset or old_asset['kind'] != asset['kind']
+                or old_asset.get('caption', '') != asset.get('caption', '')):
+            asset_changes[file_id] = 'modified' if old_asset else 'added'
+            fields.append('attachments' if asset['kind'] == 'attachment' else 'images')
+            if old_asset and (old_asset['kind'] == 'attachment') != (asset['kind'] == 'attachment'):
+                fields.append('attachments' if old_asset['kind'] == 'attachment' else 'images')
+    for asset in old_assets.values():
+        field = 'attachments' if asset['kind'] == 'attachment' else 'images'
+        fields.append(field)
+        removed_assets[field] += 1
+
+    changed_lines = set()
+    removed_lines = 0
+    if 'body' in fields:
+        matcher = difflib.SequenceMatcher(a=previous.body.splitlines(), b=version.body.splitlines())
+        for tag, old_start, old_end, start, end in matcher.get_opcodes():
+            if tag in {'insert', 'replace'}:
+                changed_lines.update(range(start, end))
+            elif tag == 'delete':
+                removed_lines += old_end - old_start
+    return list(dict.fromkeys(fields)), changed_lines, asset_changes, removed_lines, removed_assets
+
+
+def version_attachments(db, version):
+    return [{**item, "filename": db.get(StoredFile, item["file_id"]).original_filename,
+             "url": f"/api/files/{item['file_id']}"} for item in unpack(version.attachments_json)]
+
+
+def revision_markup(db, version, previous, training_settings, attachments):
+    fields, lines, assets, removed_lines, removed_assets = (
+        revision_changes(db, previous, version, training_settings) if previous else ([], set(), {}, 0, {}))
+    for attachment in attachments:
+        if attachment["file_id"] in assets:
+            attachment["change"] = assets[attachment["file_id"]]
+    return {"body_lines": [{"text": line, "changed": i in lines} for i, line in enumerate(version.body.splitlines())],
+            "changed_fields": fields, "removed_body_lines": removed_lines, "removed_assets": removed_assets}
+
+
 def payload(db, user, announcement, version, detail=False):
     from app import announcement_training as training
     receipt = db.query(AnnouncementDelivery).filter_by(version_id=version.id, employee_id=user.id).first()
@@ -418,8 +479,9 @@ def payload(db, user, announcement, version, detail=False):
     project = db.get(AnnouncementProject, version.project_id) if version.project_id else None
     today = date.today().isoformat()
     effective = announcement.status == "published" and version.number == announcement.current_version and version.effective_on <= today and (not version.expires_on or version.expires_on >= today)
-    attachments = [{**a, "filename": db.get(StoredFile, a["file_id"]).original_filename,
-                    "url": f"/api/files/{a['file_id']}"} for a in unpack(version.attachments_json)]
+    attachments = version_attachments(db, version)
+    training_settings = training.settings(db, version.id)
+    publisher = db.get(Employee, announcement.publisher_id)
     result = {"id": announcement.id, "version_id": version.id, "version": version.number, "current_version": announcement.current_version,
         "title": version.title, "summary": version.summary, "category": version.category,
         "scope_kind": version.scope_kind, "attraction_ids": unpack(version.attraction_ids_json), "project_id": version.project_id,
@@ -427,26 +489,23 @@ def payload(db, user, announcement, version, detail=False):
         "tiers": unpack(version.tiers_json), "confirmation_level": version.confirmation_level,
         "effective_on": version.effective_on, "expires_on": version.expires_on, "due_on": receipt.due_on if receipt else version.due_on,
         "published_at": announcement.published_at, "updated_at": version.created_at, "owner_id": announcement.owner_id,
+        "publisher_id": announcement.publisher_id, "publisher_name": publisher.name if publisher else "",
         "status": announcement.status, "effective": effective, "favorite": bool(favorite), "change_summary": version.change_summary,
         "receipt": delivery_payload(db, receipt) if receipt else None, "attachments": attachments,
         "can_edit": responsibilities.manages(db, user, announcement), "owners": responsibilities.people(db, responsibilities.member_ids(db, announcement)) if can_view_handover(db, user, announcement) else [], "can_manage": record_ids(db, user, announcement, version) != set(),
         "responsibility_scope_locked": responsibilities.responsibility(db, announcement) is not None,
         "withdrawn_reason": announcement.withdrawn_reason, "withdrawn_at": announcement.withdrawn_at,
-        **training.settings(db, version.id), "can_train": effective and training.authorized(db, version.id, user.id),
+        **training_settings, "can_train": effective and training.authorized(db, version.id, user.id),
         "can_view_handover": can_view_handover(db, user, announcement),
         "can_followup_export": can_view_handover(db, user, announcement)}
     if detail:
         previous = db.query(AnnouncementVersion).filter_by(announcement_id=announcement.id, number=version.number-1).first()
-        old_lines = previous.body.splitlines() if previous else []
-        matcher = difflib.SequenceMatcher(a=old_lines, b=version.body.splitlines())
-        changed = set()
-        for tag, _, _, start, end in matcher.get_opcodes():
-            if tag in {"insert", "replace"} and previous:
-                changed.update(range(start, end))
-        result.update(body=version.body, body_lines=[{"text": line, "changed": i in changed} for i, line in enumerate(version.body.splitlines())],
+        result.update(body=version.body, announcement_due_on=version.due_on,
+                      **revision_markup(db, version, previous, training_settings, attachments),
                       author=db.get(Employee, version.created_by).name,
-                      versions=[{"number": v.number, "title": v.title, "created_at": v.created_at,
-                                 "accessible": can_read_version(db, user, announcement, v)} for v in db.query(AnnouncementVersion).filter_by(announcement_id=announcement.id).order_by(AnnouncementVersion.number.desc())])
+                      versions=[{"number": v.number, "title": v.title, "created_at": v.created_at, "accessible": True}
+                                for v in db.query(AnnouncementVersion).filter_by(announcement_id=announcement.id).order_by(AnnouncementVersion.number.desc())
+                                if can_read_version(db, user, announcement, v)])
     return result
 
 

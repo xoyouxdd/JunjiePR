@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
@@ -138,6 +139,7 @@ def test_remove_login_after_three_days_keeps_employee_and_business_archive() -> 
             assert employee is not None
             assert employee.account_deleted_at is not None
             archived_at = employee.account_deleted_at.strftime("%Y-%m-%d %H:%M:%S")
+            disabled_month = json.loads(employee.employment_history)[-1]["disabled_at"][:7]
             assert db.get(UserAccount, account_id) is None
             assert db.get(GroupMembership, membership_id) is not None
             assert db.query(RecognitionRecord).filter_by(employee_id=employee_id).count() == 1
@@ -155,11 +157,13 @@ def test_remove_login_after_three_days_keeps_employee_and_business_archive() -> 
         assert {member["id"] for member in after_group["members"]} == {
             member["id"] for member in before_group["members"] if member["id"] != employee_id
         }
-        exported = client.get('/api/statistics/export', params={'month':date.today().strftime('%Y-%m')})
+        current_month = date.today().strftime('%Y-%m')
+        exported = client.get('/api/statistics/export', params={'month': current_month})
         assert exported.status_code == 200, exported.text
         book = load_workbook(BytesIO(exported.content))
-        assert any('隔离留档测试' in str(cell.value) for row in book['签卡明细'] for cell in row)
-        assert any('已删除·留档' == cell.value for row in book['员工留档标记'] for cell in row)
+        assert any('隔离留档测试' in str(cell.value) for row in book['签卡明细'] for cell in row) == (disabled_month == current_month)
+        if disabled_month == current_month:
+            assert any('已删除·留档' == cell.value for row in book['员工留档标记'] for cell in row)
         assert client.put(f'/api/hr/employees/{employee_id}', json={'employment_status':'active','account_enabled':True}).status_code == 409
         login(client, "TATEST01", "isolated-test-only")
         after_count, after_roster = supervisor_roster(client)
@@ -305,7 +309,7 @@ def test_archive_failures_keep_account_person_and_history_atomic(blocker):
         login(client,'HR01','isolated-admin-only')
         circle=client.get('/api/options').json()['employee_circles'][0]['id']
         created=client.post('/api/hr/employees',json={'employee_no':'9817012' if blocker=='leader' else '9817013',
-            'name':'删除约束测试','role_code':'SUPERVISOR' if blocker=='leader' else 'CM','attraction_id':circle})
+            'name':'删除约束测试'+blocker,'role_code':'SUPERVISOR' if blocker=='leader' else 'CM','attraction_id':circle})
         assert created.status_code==200,created.text
         target=created.json()['employee']['id']
         with SessionLocal() as db:
@@ -371,7 +375,7 @@ def test_deleted_employee_can_register_original_number_without_losing_history(le
     with TestClient(app) as client:
         login(client, 'HR01', 'isolated-admin-only')
         circles = client.get('/api/options').json()['employee_circles']
-        body = {'employee_no': number, 'name': '重新入职合成测试', 'role_code': 'CM', 'attraction_id': circles[0]['id']}
+        body = {'employee_no': number, 'name': '重新入职合成测试' + number, 'role_code': 'CM', 'attraction_id': circles[0]['id']}
         created = client.post('/api/hr/employees', json=body)
         assert created.status_code == 200, created.text
         target = created.json()['employee']['id']

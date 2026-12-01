@@ -2,10 +2,12 @@
 import os
 import tempfile
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 os.environ['RECOGNITION_V2_DATA_DIR']=str(Path(tempfile.mkdtemp(prefix='fz-hr-audit-')))
 os.environ['RECOGNITION_ENABLE_TEST_ACCOUNTS']='1'
@@ -42,6 +44,10 @@ def seed():
                     role=db.query(Role).filter_by(code=code).one()
                     db.add(EmployeeRoleAssignment(employee_id=e.id,role_id=role.id,starts_on='2020-01-01',status='active'))
                 db.flush()
+                for code in ('CM', 'SUPERVISOR'):
+                    person = people[code]
+                    db.add(UserAccount(employee_id=person.id, login_account=person.employee_no,
+                                       password_hash=account.password_hash, enabled=True, must_change_password=False))
                 for code,e in people.items():
                     write_audit(db,e,'范围测试'+code,'employee',e.id,after={'secret':'must-not-return'},reason='范围合成验证')
                 write_audit(db,hr,'范围测试HR','employee',people['CM'].id)
@@ -111,6 +117,115 @@ def test_frontline_has_no_audit_endpoint_access():
     with TestClient(app) as c:
         login(c,'CMTEST01')
         assert c.get('/api/admin/logs').status_code==403
+
+
+@pytest.mark.parametrize('hr_no', HR_NUMBERS)
+def test_circle_hr_registers_frontline_performance_across_circles(hr_no):
+    circle_index = HR_NUMBERS.index(hr_no)
+    foreign_hr = HR_NUMBERS[(circle_index + 1) % len(HR_NUMBERS)]
+    foreign = ROWS[foreign_hr]
+    target = foreign['people']['CM']
+    recognizer = foreign['people']['SUPERVISOR']
+    day = date.today().isoformat()
+    with TestClient(app) as client:
+        login(client, hr_no)
+        options = client.get('/api/options').json()
+        assert {row['id'] for row in options['employee_circles']} == {ROWS[hr_no]['circle']}
+        registration = options['performance_registration']
+        assert {row['id'] for row in registration['employee_circles']} == {row['circle'] for row in ROWS.values()}
+        assert len(registration['recognition_venues']) == 5
+
+        for usage in ('recognition', 'deduction'):
+            response = client.get('/api/employee-targets', params={'usage': usage, 'keyword': '合成'})
+            assert response.status_code == 200, response.text
+            assert {row['id'] for row in response.json()['items']} == {row['people']['CM'] for row in ROWS.values()}
+            response = client.get('/api/employee-targets', params={
+                'usage': usage, 'keyword': '合成', 'attraction_id': foreign['circle'],
+            })
+            assert [row['id'] for row in response.json()['items']] == [target]
+
+        choices = client.get('/api/recognizers', params={'attraction_id': foreign['circle']}).json()
+        chosen = next(row for row in choices if row['id'] == recognizer)
+        assert all(not row['role_code'].startswith('HR') for row in choices)
+        recognition = {
+            'employee_id': target, 'recognition_date': day,
+            'recognition_type_id': next(row['id'] for row in options['recognition_types'] if row['code'] == 'SAFETY'),
+            'occurred_attraction_id': next(row['id'] for row in registration['recognition_venues']
+                                          if row['id'] not in {venue['id'] for venue in options['recognition_venues']}),
+            'recognizer_employee_id': recognizer, 'content': '跨圈HR代录',
+        }
+        assert client.post('/api/recognitions', data={**recognition, 'employee_id': recognizer}).status_code == 403
+        assert client.post('/api/recognitions', data={**recognition, 'active_recognition': 'true'}).status_code == 403
+        response = client.post('/api/recognitions', data=recognition)
+        assert response.status_code == 200, response.text
+        added = response.json()['record']
+        assert added['status'] == 'confirmed'
+        assert added['credited_fraction'] == chosen['score']
+        assert added['operator_name'] != added['recognizer_name']
+
+        label = next(row for row in options['deduction_levels'] if row['code'] == 'MEMO')
+        deduction = {
+            'employee_id': target, 'occurred_on': (date.today() - timedelta(days=1)).isoformat(),
+            'deduction_type_id': next(row['id'] for row in options['deduction_types'] if row['code'] == 'SAFETY'),
+            'deduction_level_id': label['id'], 'description': '跨圈HR扣分',
+        }
+        assert client.post('/api/deductions', data={**deduction, 'employee_id': recognizer}).status_code == 403
+        proof = BytesIO()
+        Image.new('RGB', (300, 400), 'white').save(proof, 'PDF')
+        response = client.post('/api/deductions', data=deduction, files={
+            'document': ('statement.pdf', proof.getvalue(), 'application/pdf'),
+        })
+        assert response.status_code == 200, response.text
+        deducted = response.json()['record']
+        assert deducted['status'] == 'active'
+        assert deducted['actual_points'] == label['points']
+        assert deducted['occurred_on'] == day
+        assert deducted['incident_on'] == deduction['occurred_on']
+
+        response = client.get('/api/my-entries')
+        assert response.status_code == 200, response.text
+        assert {(row['record_type'], row['id']) for row in response.json()['items']} == {
+            ('recognition', added['id']), ('deduction', deducted['id']),
+        }
+        result = client.post(f"/api/deductions/{deducted['id']}/void", json={'reason': '验证原登记人作废'})
+        assert result.status_code == 200, result.text
+        history = client.get('/api/my-entries', params={'record_type': 'deduction'}).json()['items']
+        assert history[0]['void_permission_scope'] == '本人登记的绩效记录'
+        assert client.get('/api/employee-targets', params={'usage': 'poc', 'keyword': '合成'}).status_code == 403
+        people = client.get('/api/hr/employees').json()
+        assert ROWS[hr_no]['people']['CM'] in {row['id'] for row in people}
+        assert target not in {row['id'] for row in people}
+
+
+def test_pending_material_conflict_respects_hr_ownership_and_existing_collaboration():
+    with TestClient(app) as client:
+        login(client, 'HR-BEAR')
+        options = client.get('/api/options').json()
+        form = {
+            'employee_id': ROWS['HR-DWARF']['people']['CM'],
+            'occurred_on': '2026-10-17',
+            'deduction_type_id': next(row['id'] for row in options['deduction_types'] if row['code'] == 'SAFETY'),
+            'deduction_level_id': next(row['id'] for row in options['deduction_levels'] if row['code'] == 'STATEMENT'),
+            'description': '跨圈待补材料权限测试',
+        }
+        created = client.post('/api/deductions', data=form)
+        assert created.status_code == 200, created.text
+        record = created.json()['record']
+        preview_path = f"/api/deductions/{record['id']}/material-upgrade-preview"
+
+        for account, can_supplement in [('HR-BEAR', True), ('HR-HEAT', False), ('GSMTEST01', True)]:
+            client.post('/api/logout')
+            login(client, account)
+            duplicate = client.post('/api/deductions', data=form)
+            assert duplicate.status_code == 409, duplicate.text
+            detail = duplicate.json()['detail']
+            assert detail['code'] == 'PENDING_MATERIAL_EXISTS'
+            assert detail['record']['id'] == record['id']
+            assert detail['can_supplement_material'] is can_supplement
+            assert client.get(preview_path).status_code == (200 if can_supplement else 403)
+            if not can_supplement:
+                assert '请联系原登记人' in detail['message']
+                assert all(row['id'] != record['id'] for row in client.get('/api/my-entries').json()['items'])
 
 
 def test_import_summary_keys_preserve_identity_batch_and_payload_privacy():

@@ -117,9 +117,17 @@ def write_employee_number_history_sheet(wb: Workbook, db: Session, employee_ids:
         style_sheet(archive_sheet, landscape=True)
 
 
+ARCHIVE_STATISTICS_STATUS = "停用后已删除，不计分"
+ARCHIVE_STATISTICS_FILL = PatternFill("solid", fgColor="E5E7EB")
+
+
 def write_monthly_score_row(ws, row: dict, role, status: str = "在职") -> int:
     participating = not status.startswith("LOA")
-    status = "已删除·留档" if row.get("account_deleted_at") else status
+    disabled_on = row.get("archive_disabled_on")
+    if disabled_on:
+        status = f"{ARCHIVE_STATISTICS_STATUS}（{disabled_on} 停用）"
+    elif row.get("account_deleted_at"):
+        status = "已删除·留档"
     ws.append(excel_row([
         row["employee_no"],
         row["employee_name"],
@@ -133,6 +141,9 @@ def write_monthly_score_row(ws, row: dict, role, status: str = "在职") -> int:
         row.get("employee_number_status", "当前工号"),
         row.get("acting_note") or "",
     ]))
+    if disabled_on:
+        for cell in ws[ws.max_row]:
+            cell.fill = ARCHIVE_STATISTICS_FILL
     return ws.max_row
 
 
@@ -145,7 +156,7 @@ def write_organization_score_sheet(ws, data: dict, export_roles: dict[int, Role]
     supervisor_fill = PatternFill("solid", fgColor="EBF8F0")
     employee_fill = PatternFill("solid", fgColor="FFF9E6")
     loa_fill = PatternFill("solid", fgColor="F5F5F5")
-    score_by_employee_id = {int(row["employee_id"]): row for row in data["scores"]}
+    score_by_employee_id = {int(row["employee_id"]): row for row in [*data["scores"], *data.get("archive_rows", [])]}
     attraction_names = {str(node["node_id"]): node["name"] for node in data.get("hierarchy", []) if node.get("node_type") == "attraction"}
     supervisor_rows: list[tuple[int, list[int]]] = []
     current_supervisor_row: int | None = None
@@ -221,8 +232,9 @@ def write_organization_score_sheet(ws, data: dict, export_roles: dict[int, Role]
         row_number = write_monthly_score_row(ws, score, export_roles.get(int(node["employee_id"])))
         ws.cell(row_number, 1).value, ws.cell(row_number, 2).value = ws.cell(row_number, 2).value, ws.cell(row_number, 1).value
         current_employee_rows.append(row_number)
-        for cell in ws[row_number]:
-            cell.fill = employee_fill
+        if not score.get("archive_disabled_on"):
+            for cell in ws[row_number]:
+                cell.fill = employee_fill
 
     finish_supervisor()
 
@@ -255,21 +267,25 @@ def append_supervisor_score_sheets(wb: Workbook, db: Session, data: dict, month:
     """Supervisor performance sits in its own sheets of the same monthly export."""
     month_start = date.fromisoformat(f"{month}-01")
     month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1]).isoformat()
-    ids = [int(row["employee_id"]) for row in [*data["scores"], *data["loa_rows"]]]
+    archives = data.get("archive_rows", [])
+    ids = [int(row["employee_id"]) for row in [*data["scores"], *data["loa_rows"], *archives]]
     roles = base_roles_at(db, ids, month_end) if ids else {}
     write_organization_score_sheet(wb.create_sheet("主管月度综合分"), data, roles, roles)
     ordered = sorted(data["scores"], key=lambda row: (-float(row.get("total_score") or 0), str(row.get("employee_no") or "")))
-    write_monthly_score_detail_sheet(wb.create_sheet("主管月度综合分明细"), ordered, data["loa_rows"], roles, roles)
+    write_monthly_score_detail_sheet(wb.create_sheet("主管月度综合分明细"), ordered, data["loa_rows"], roles, roles, archives)
     add_personnel_groups(wb["主管月度综合分明细"], data)
 
 
-def write_monthly_score_detail_sheet(ws, rows: list[dict], loa_rows: list[dict], export_roles: dict[int, Role], loa_roles: dict[int, Role]) -> None:
+def write_monthly_score_detail_sheet(ws, rows: list[dict], loa_rows: list[dict], export_roles: dict[int, Role], loa_roles: dict[int, Role],
+                                     archive_rows=()) -> None:
     """Keep the previous flat, filterable worksheet for editing and ad-hoc searches."""
     ws.append(["员工号", "姓名", "Title", "景点圈", "签卡加分", "全勤分", "扣分", "综合分", "人员状态", "工号状态", "备注"])
     for row in rows:
         write_monthly_score_row(ws, row, export_roles.get(int(row["employee_id"])))
     for row in loa_rows:
         write_monthly_score_row(ws, row, loa_roles.get(int(row["employee_id"])), "LOA（当月不参与计分）")
+    for row in archive_rows:
+        write_monthly_score_row(ws, row, export_roles.get(int(row["employee_id"])))
     apply_score_format(ws, (5, 6, 7, 8))
     style_sheet(ws, landscape=True)
 
@@ -341,7 +357,7 @@ def write_hierarchical_performance_sheet(ws, data: dict) -> None:
         add_record(row["employee_id"], {"date": row["occurred_on"], "type": "扣分", "object": f"{row['deduction_type']} · {row['deduction_level']}", "detail": row["description"], "add": 0, "attendance": 0, "deduction": -abs(float(row["actual_points"])) if row["status"] == "active" else 0, "status": row["status_name"], "duplicate": False, "duplicate_note": "", "upgrade_role": upgrade_role, "upgrade_state": upgrade_state, "upgrade_request_id": row.get("upgrade_request_id") or 0})
     for row in data.get("sick_leaves", []):
         add_record(row["employee_id"], {"date": f"{row['leave_start_date']} 至 {row['leave_end_date']}", "type": "缺勤", "object": f"{float(row['leave_days']):.1f}天", "detail": row.get("note") or "无备注", "add": 0, "attendance": 0, "deduction": 0, "status": row["status_name"], "duplicate": False, "duplicate_note": ""})
-    for row in data.get("scores", []):
+    for row in [*data.get("scores", []), *data.get("archive_rows", [])]:
         add_record(row["employee_id"], {"date": row.get("month") or data.get("month") or "", "type": "全勤", "object": "当月全勤分", "detail": "可编辑全勤分后将联动上层汇总", "add": 0, "attendance": float(row.get("attendance_score") or 0), "deduction": 0, "status": "计入综合分", "duplicate": False, "duplicate_note": ""})
 
     def formula_for(row_number: int, scope: str) -> None:
@@ -380,7 +396,17 @@ def write_hierarchical_performance_sheet(ws, data: dict) -> None:
             employee_id = int(node["employee_id"])
             context = dict(contexts.get(employee_id, current_context))
             context["employee"] = str(employee_id)
-            employee_row = append_header(f"组员：{node['employee_name']}（{node.get('role_name') or node.get('role_code') or ''}）", 3, "employee", context, "employee", hidden=True)
+            archived = node.get("archive_disabled_on")
+            if archived:
+                # Preserve personal detail formulas while removing these rows from the parent sums.
+                context.update(attraction="", gsm="", leader="")
+            label = f"组员：{node['employee_name']}（{node.get('role_name') or node.get('role_code') or ''}）"
+            if archived:
+                label += f" · {ARCHIVE_STATISTICS_STATUS}"
+            employee_row = append_header(label, 3, "employee", context, "employee", hidden=True)
+            if archived:
+                for cell in ws[employee_row]:
+                    cell.fill = ARCHIVE_STATISTICS_FILL
             ws.row_dimensions[employee_row].collapsed = True
             for category in ("加分", "扣分", "缺勤", "全勤"):
                 category_rows = [item for item in records.get(employee_id, []) if item["type"] == category]
@@ -599,7 +625,8 @@ def build_statistics_workbook(
 ) -> tuple[Workbook, str, str]:
     month_start = date.fromisoformat(f"{month}-01")
     month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1]).isoformat()
-    export_roles = base_roles_at(db, [int(row["employee_id"]) for row in [*data["scores"], *data["loa_rows"], *data.get("loa_periods", [])]], month_end)
+    archives = data.get("archive_rows", [])
+    export_roles = base_roles_at(db, [int(row["employee_id"]) for row in [*data["scores"], *data["loa_rows"], *archives, *data.get("loa_periods", [])]], month_end)
     recognition_counts: dict[int, int] = {}
     for row in data["recognitions"]:
         if row["status"] == "confirmed":
@@ -630,7 +657,8 @@ def build_statistics_workbook(
             ("导出时间", exported_at.strftime("%Y-%m-%d %H:%M:%S")),
             ("在职计分人数", len(data["scores"])),
             ("整月LOA人数", len(data["loa_rows"])),
-            ("小组平均分口径", f"{title_label}筛选后小组综合分 ÷ 筛选后人数"),
+            ("停用后已删除（不计分）", len(archives)),
+            ("小组平均分口径", f"{title_label}筛选后小组综合分 ÷ 参与计分人数"),
             ("组织归属依据", data.get("organization_basis") or "未提供"),
             ("数据更新时间", data.get("data_updated_at") or "未提供"),
         ],
@@ -639,9 +667,6 @@ def build_statistics_workbook(
     scores = data["scores"]
     recognition_total = round(sum(float(row.get("recognition_score") or 0) for row in scores), 2)
     deduction_total = round(sum(float(row.get("deduction_score") or 0) for row in scores), 2)
-    if not scores:
-        recognition_total = round(sum(float(row.get("credited_fraction", row.get("fraction") or 0)) for row in data["recognitions"] if row.get("status") == "confirmed"), 2)
-        deduction_total = round(sum(float(row.get("points") or 0) for row in data["deductions"] if row.get("status") == "active"), 2)
     attendance_values = [float(row.get("attendance_score") or 0) for row in scores]
     if max(attendance_values, default=0.0) >= 11.99:
         perfect_count = sum(value >= 11.99 for value in attendance_values)
@@ -667,14 +692,14 @@ def build_statistics_workbook(
     export_employee_ids = sorted(
         {
             int(row["employee_id"])
-            for bucket in (data["scores"], data["loa_rows"], data["recognitions"], data["deductions"], data["sick_leaves"], data.get("loa_periods", []))
+            for bucket in (data["scores"], data["loa_rows"], archives, data["recognitions"], data["deductions"], data["sick_leaves"], data.get("loa_periods", []))
             for row in bucket
             if row.get("employee_id") is not None
         }
     )
     export_employees = {employee.id: employee for employee in db.query(Employee).filter(Employee.id.in_(export_employee_ids)).all()} if export_employee_ids else {}
     number_histories = employee_number_history_context(db, export_employee_ids)
-    for row in [*data["scores"], *data["loa_rows"]]:
+    for row in [*data["scores"], *data["loa_rows"], *archives]:
         current_no = export_employees.get(int(row["employee_id"]), None)
         row["employee_number_status"] = employee_number_status(current_no.employee_no if current_no else row["employee_no"], number_histories.get(int(row["employee_id"])))
     for bucket, date_key in ((data["recognitions"], "recognition_date"), (data["deductions"], "occurred_on"), (data["sick_leaves"], "leave_start_date")):
@@ -687,7 +712,7 @@ def build_statistics_workbook(
     ws = wb.create_sheet("月度综合分")
     write_organization_score_sheet(ws, data, export_roles, loa_roles)
     ws_monthly_detail = wb.create_sheet("月度综合分明细")
-    write_monthly_score_detail_sheet(ws_monthly_detail, ordered_scores, data["loa_rows"], export_roles, loa_roles)
+    write_monthly_score_detail_sheet(ws_monthly_detail, ordered_scores, data["loa_rows"], export_roles, loa_roles, archives)
     add_personnel_groups(ws_monthly_detail, data)
     ws_loa = wb.create_sheet("LOA明细")
     write_loa_detail_sheet(ws_loa, data.get("loa_periods", []), export_employees, export_roles)

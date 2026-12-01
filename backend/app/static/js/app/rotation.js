@@ -4,6 +4,7 @@ import { api, json } from './api.js';
 import { beginViewRequest, registerPageCleanup } from './context.js';
 import { confirmModal } from './dialogs.js';
 import { refreshActionBadge } from './navigation.js';
+import { subscribeRotationUpdates } from './rotation-updates.js';
 import { esc, portalPath } from './format.js';
 import { state } from './state.js';
 import { toast } from './toast.js';
@@ -109,7 +110,7 @@ function personalConfirmation(p,action,data,pending,result){
 function mountRotationTasks(host,request,onComplete,reminderAnchor=host){
   if(!host||!state.me.rotation_entry)return;
   if(!document.getElementById('formalRotationStyles')){const css=document.createElement('link');css.id='formalRotationStyles';css.rel='stylesheet';css.href=portalPath('/static/css/rotation.css')+new URL(import.meta.url).search;document.head.appendChild(css);}
-  let busy=false,loading=false,closed=false,data=null,selectedCircle=null,queuedScope=false;
+  let busy=false,loading=false,closed=false,data=null,selectedCircle=null,queuedScope=false,queuedRefresh=false,queuedBadge=false;
   const key='formalRotation.todo.'+state.me.id;
   let pending=null;try{pending=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
   selectedCircle=pending?.body?.attraction_id||null;
@@ -173,7 +174,7 @@ function mountRotationTasks(host,request,onComplete,reminderAnchor=host){
       p?.mealOptions?.supply,p?.mealOptions?.required,p?.mealOptions?.reserveWithin,personalTaskPaused(p||{})]);
   };
   async function load(force=false,{syncBadge=true}={}){
-    if(loading){if(force)queuedScope=true;return;}
+    if(loading){if(force)queuedScope=true;else queuedRefresh=true;queuedBadge=queuedBadge||syncBadge;return;}
     if(!current()||busy)return;
     loading=true;
     try{
@@ -189,9 +190,12 @@ function mountRotationTasks(host,request,onComplete,reminderAnchor=host){
         active?.matches?.('[name=formalRotationMeal]')&&arrivalFormState(data)===arrivalFormState(next)
         ||active?.matches?.('[data-personal-circle]')&&JSON.stringify(data?.rotation_circles)===JSON.stringify(next.rotation_circles)
           &&arrivalFormState(data)===arrivalFormState(next));
-      const checkInChanged=Boolean(data?.person?.canBatchCheckIn)!==Boolean(next.person?.canBatchCheckIn);
+      const badgeState=value=>JSON.stringify([value?.clock?.date,value?.attraction_id,
+        value?.person?.state,value?.person?.canBatchCheckIn,value?.person?.canDepart,
+        value?.person?.canArrive,value?.person?.task?.status,value?.person?.confirmationTokens]);
+      const taskChanged=badgeState(data)!==badgeState(next);
       data=next;clockReceivedAt=performance.now();selectedCircle=next.attraction_id||selectedCircle;
-      if(syncBadge&&checkInChanged)void refreshActionBadge();
+      if(syncBadge&&taskChanged)void refreshActionBadge();
       if(keepControl&&!data.readOnly)return;
       if(data.readOnly&&pending)save(null);
       if(pending){
@@ -300,7 +304,7 @@ function mountRotationTasks(host,request,onComplete,reminderAnchor=host){
       }
       host.querySelector('[data-rotation-retry]')?.addEventListener('click',()=>submit(pending.body.action,true));
     }catch(error){if(current())host.innerHTML=`<section class="panel"><p role="alert">轮岗待办暂未同步：${esc(error.message)}</p><button type="button" class="secondary" data-rotation-refresh>重新同步</button></section>`;host.querySelector('[data-rotation-refresh]')?.addEventListener('click',load);}
-    finally{loading=false;if(queuedScope&&current()){queuedScope=false;void load(true);}}
+    finally{loading=false;if((queuedScope||queuedRefresh)&&current()){const forceNext=queuedScope,syncNext=queuedBadge;queuedScope=false;queuedRefresh=false;queuedBadge=false;void load(forceNext,{syncBadge:syncNext});}}
   }
   async function submit(action,retry=false){
     if(busy||host.dataset.scopeLoading||data?.readOnly||!data?.person)return;
@@ -397,9 +401,15 @@ function mountRotationTasks(host,request,onComplete,reminderAnchor=host){
     finally{busy=false;if(current()){await load(false,{syncBadge:false});await refreshActionBadge();if(completed&&current())onComplete?.();}}
   }
   const timer=setInterval(()=>{if(!document.hidden)void load();},5000);
+  // The shared event also refreshes the navigation badge; do not request it a
+  // second time after the slower personal projection finishes.
+  const unsubscribe=subscribeRotationUpdates(reason=>{
+    // The personal timer is the sole periodic /me reader, including offline
+    // mode. Hub polling refreshes badges without duplicating that same read.
+    if(reason!=='poll'&&current())void load(false,{syncBadge:false});
+  });
   const countdown=setInterval(()=>{if(!document.hidden&&current())updateReminder();},1000);
-  const visible=()=>{if(!document.hidden)void load();};document.addEventListener('visibilitychange',visible);
-  registerPageCleanup(()=>{closed=true;clearInterval(timer);clearInterval(countdown);reminder.remove();document.removeEventListener('visibilitychange',visible);});
+  registerPageCleanup(()=>{closed=true;unsubscribe();clearInterval(timer);clearInterval(countdown);reminder.remove();});
   void load();
 }
 

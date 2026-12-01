@@ -1135,16 +1135,21 @@ def test_personal_meal_choice_and_rest_conversion_require_reserve(current):
     assert person(current)['state'] == 'meal' and person(current)['ate']
 
 
-def test_expired_scheduled_close_after_hold_cancel_uses_new_close_rule(current):
+def test_expired_scheduled_close_after_hold_cancel_preserves_non_tail_clock(current):
     act(current, {'action': 'post_hold', 'pid': '1', 'line': 'A', 'i': 0, 'on': True, 'reason': '现场'})
     with current.factory() as db, S.transaction(db):
         row = S.day_row(db, current.attraction_id, DAY)
         state = S.day_state(row)
         state['lines'][0]['posts'][0]['closeAt'] = '09:59'
         S.save_day(db, row, state)
+    before = board(current)['lines'][0]
     act(current, {'action': 'post_hold', 'pid': '1', 'line': 'A', 'i': 0, 'on': False})
     data = board(current)
-    assert not data['lines'][0]['posts'][0]['open'] and data['lines'][0]['sortAt'] == 600
+    line = data['lines'][0]
+    assert not line['posts'][0]['open']
+    assert (line['sortAt'], line.get('previousSortAt')) == (before['sortAt'], before.get('previousSortAt'))
+    assert line['posts'][-1]['occ'] == before['posts'][-1]['occ']
+    assert person(current, line['posts'][-1]['occ'])['state'] == 'onpost'
     assert person(current, '1')['state'] == 'pending'
 
 

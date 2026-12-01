@@ -148,3 +148,35 @@
   #app[data-workspace-ui] .compact-trend-panel .trend-cards{gap:8px 14px}
   #app[data-workspace-ui] .compact-trend-panel [data-trend-month]{min-height:44px}
 }
+
+.quarterly-efficiency{display:grid;gap:14px}
+.quarterly-efficiency :is(h2,h3,p), .quarterly-efficiency-dialog :is(h3,p){margin:0}
+.quarterly-efficiency-heading{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px 12px}
+.quarterly-efficiency-period,.quarterly-efficiency-files{display:grid;gap:10px}
+.quarterly-efficiency-period{grid-template-columns:repeat(3,minmax(0,1fr));align-items:end}
+.quarterly-efficiency-period>label{min-width:0}
+.quarterly-efficiency-month>input[readonly]{line-height:normal}
+.quarterly-efficiency-files{grid-template-columns:repeat(2,minmax(0,1fr))}
+.quarterly-efficiency-files:has(> :only-child){grid-template-columns:1fr}
+.quarterly-efficiency-files>.panel{min-width:0;margin:0;display:flex;flex-direction:column;gap:8px}
+.quarterly-efficiency-files>.panel>.actions{margin-top:auto}
+.quarterly-efficiency-files input{width:100%;min-width:0}
+.quarterly-efficiency-files input[hidden]{display:none}
+.quarterly-efficiency-files :is(small,p){overflow-wrap:anywhere}
+.quarterly-efficiency-template{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px 18px}
+.quarterly-efficiency-template-link{display:inline-flex;justify-content:center;align-items:center;min-height:44px;padding:8px 14px;
+  border:1px solid var(--line);border-radius:var(--radius-sm,8px);background:var(--btn-secondary-bg);color:var(--btn-secondary-text);font-weight:600;text-decoration:none}
+.quarterly-efficiency-template-link:hover{filter:brightness(.96)}
+.quarterly-efficiency-dialog{width:min(720px,100%);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;gap:10px}
+.quarterly-efficiency-dialog-body{min-height:0;overflow:auto;display:grid;gap:8px}
+.quarterly-efficiency-results{display:grid;gap:6px}
+.quarterly-efficiency-disclosure{border:1px solid var(--line);border-radius:var(--radius-sm,8px);padding:0 12px}
+.quarterly-efficiency-disclosure>summary,.quarterly-efficiency-posted>summary{padding:11px 0;min-height:44px;cursor:pointer}
+.quarterly-efficiency-disclosure>.quarterly-efficiency-results{padding-bottom:12px}
+.quarterly-efficiency-issue label{margin-top:5px}
+@media(max-width:560px){
+  .quarterly-efficiency-period{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .quarterly-efficiency-month{grid-column:1/-1}
+  .quarterly-efficiency-files,.quarterly-efficiency-template{grid-template-columns:1fr}
+  .quarterly-efficiency-dialog .modal-actions>button{width:100%}
+}

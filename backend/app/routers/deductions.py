@@ -52,7 +52,10 @@ from app.deduction_policy import (
     upgrade_type_codes,
 )
 from app.access_policy import (
+    FULL_DEDUCTION_PERMISSIONS,
+    HR_PERFORMANCE_REGISTER,
     MATERIAL_COLLABORATOR_CODES,
+    PERFORMANCE_DEDUCTION_PERMISSIONS,
     ensure_enabled_frontline_target,
     ensure_enabled_scored_target,
     ensure_operational_target_scope,
@@ -71,7 +74,7 @@ from app.idempotency import (
     submission_payload_digest,
 )
 from app.data_cache import invalidate_data_caches
-from app.material_policy import pending_material_conflict, raise_pending_material_conflict
+from app.material_policy import can_supplement_deduction_material, pending_material_conflict, raise_pending_material_conflict
 from app.organization_queries import search_employee_targets
 
 router = APIRouter()
@@ -236,12 +239,13 @@ def deduction_upgrade_payload(db: Session, row: DeductionUpgradeRequest, *, incl
 def resolve_deduction_target(db: Session, user: V2User, employee_id: int, occurred_on: str) -> tuple[Employee, Role, str]:
     """Validate the deduction target and return it with the permission scope label."""
     target, target_role = ensure_enabled_scored_target(db, employee_id, "扣分")
-    ensure_scoped_hr_employee(db, user, target)
+    if HR_PERFORMANCE_REGISTER not in user.permissions:
+        ensure_scoped_hr_employee(db, user, target)
     if scoring_category(target_role) == "supervisor":
         ensure_supervisor_target_allowed(db, user, target, occurred_on, "扣分")
         return target, target_role, ACTING_GSM_DEDUCTION_SCOPE if user.has_role("AM") else SUPERVISOR_DEDUCTION_SCOPE
     ensure_operational_target_scope(user, target)
-    if "DEDUCTION_ALL" in user.permissions:
+    if FULL_DEDUCTION_PERMISSIONS & user.permissions:
         return target, target_role, "所有CM/TR"
     if "DEDUCTION_DIRECT" in user.permissions:
         return target, target_role, "所有CM/TR（仅声明）"
@@ -343,9 +347,11 @@ async def create_deduction(
     if not level or not level.active or not deduction_type or not deduction_type.active:
         raise HTTPException(400, "扣分类型或等级无效")
     ensure_deduction_type_allowed(user, deduction_type, db, occurred_on)
-    if "DEDUCTION_DIRECT" in user.permissions and "DEDUCTION_ALL" not in user.permissions and level.code != "STATEMENT":
+    if direct_only_deduction_user(user) and level.code != "STATEMENT":
         raise HTTPException(403, "TA主管、主管只能登记声明1分")
-    uses_registration_date = level.code in DECISION_DATED_LEVEL_CODES and user.role.code in DECISION_DATED_ISSUER_CODES
+    uses_registration_date = level.code in DECISION_DATED_LEVEL_CODES and (
+        user.role.code in DECISION_DATED_ISSUER_CODES or HR_PERFORMANCE_REGISTER in user.permissions
+    )
     registered_at = datetime.now() if uses_registration_date else None
     effective_on = registered_at.date().isoformat() if registered_at else occurred_on
     deduction_month = effective_on[:7]
@@ -358,7 +364,7 @@ async def create_deduction(
         occurred_on=occurred_on,
     )
     if existing_pending_material:
-        raise_pending_material_conflict(existing_pending_material)
+        raise_pending_material_conflict(existing_pending_material, user)
     photo_mode = bool([item for item in (document_images or []) if item and item.filename])
     pdf_mode = bool(document and document.filename)
     repeat_context = {"has_repeat": False, "blocked": False, "requires_confirmation": False, "previous_records": []}
@@ -502,7 +508,7 @@ async def create_deduction(
 
 @router.get("/deduction-upgrades/preview")
 def deduction_upgrade_preview(employee_id: int, deduction_type_id: int, occurred_on: str, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    if not ({"DEDUCTION_DIRECT", "DEDUCTION_ALL"} & user.permissions):
+    if not (PERFORMANCE_DEDUCTION_PERMISSIONS & user.permissions):
         raise HTTPException(403, "没有声明升级登记权限")
     parse_iso_date(occurred_on, "事件日期")
     target, _role = ensure_enabled_frontline_target(db, employee_id, "扣分")
@@ -517,7 +523,7 @@ def deduction_upgrade_preview(employee_id: int, deduction_type_id: int, occurred
             occurred_on=occurred_on,
         )
         if existing_pending_material:
-            raise_pending_material_conflict(existing_pending_material)
+            raise_pending_material_conflict(existing_pending_material, user)
     if not deduction_type or not deduction_type.active or not scoring_config.repeats(db, deduction_type, occurred_on):
         return {"eligible": False}
     first = statement_upgrade_candidate(db, target.id, deduction_type.id, occurred_on)
@@ -548,14 +554,15 @@ async def create_deduction_upgrade(
     db: Session = Depends(get_db),
     user: V2User = Depends(current_user),
 ):
-    if not ({"DEDUCTION_DIRECT", "DEDUCTION_ALL"} & user.permissions):
+    if not (PERFORMANCE_DEDUCTION_PERMISSIONS & user.permissions):
         raise HTTPException(403, "没有声明升级登记权限")
     parse_iso_date(occurred_on, "事件日期")
     description = description.strip()
     if not description:
         raise HTTPException(400, "事件说明必填")
     target, target_role = ensure_enabled_frontline_target(db, employee_id, "扣分")
-    ensure_scoped_hr_employee(db, user, target)
+    if HR_PERFORMANCE_REGISTER not in user.permissions:
+        ensure_scoped_hr_employee(db, user, target)
     reject_original_reference(db, target.id, original_statement_id)
     different_event_reason = different_event_reason.strip()
     event_context = {"different_event_reason": different_event_reason} if different_event_reason else {}
@@ -576,7 +583,7 @@ async def create_deduction_upgrade(
         occurred_on=occurred_on,
     )
     if existing_pending_material:
-        raise_pending_material_conflict(existing_pending_material)
+        raise_pending_material_conflict(existing_pending_material, user)
     checked_upgrade_reviewer(db, reviewer_id)
     photo_mode = bool([item for item in (document_images or []) if item and item.filename])
     pdf_mode = bool(document and document.filename)
@@ -744,7 +751,7 @@ def dismiss_deduction_upgrade_notice(request_id: int, db: Session = Depends(get_
 @router.get("/deduction-upgrades/recovery")
 def upgrade_recovery_tasks(db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     items = []
-    if not ({"DEDUCTION_DIRECT","DEDUCTION_ALL","SYSTEM_ADMIN"} & user.permissions):
+    if not ((PERFORMANCE_DEDUCTION_PERMISSIONS | {"SYSTEM_ADMIN"}) & user.permissions):
         return {"items": [], "reviewers": []}
     query = db.query(DeductionUpgradeRequest).join(DeductionRecord, DeductionRecord.id == DeductionUpgradeRequest.second_deduction_id).filter(
         DeductionUpgradeRequest.status.in_({"pending","awaiting_material"}))
@@ -965,13 +972,13 @@ def deduction_material_status(record_id: int, db: Session = Depends(get_db), use
     row = db.get(DeductionRecord, record_id)
     if not row:
         raise HTTPException(404, "扣分记录不存在")
-    if row.submitter_id != user.id and "SYSTEM_ADMIN" not in user.permissions and user.role.code not in MATERIAL_COLLABORATOR_CODES:
+    if not can_supplement_deduction_material(user, row):
         raise HTTPException(403, "无权查看该材料状态")
     return {"ok": True, "record": deduction_payloads(db, [row])[0]}
 
 
 def require_material_retry_access(row: DeductionRecord, user: V2User) -> None:
-    if row.submitter_id != user.id and "SYSTEM_ADMIN" not in user.permissions and user.role.code not in MATERIAL_COLLABORATOR_CODES:
+    if not can_supplement_deduction_material(user, row):
         raise HTTPException(403, "仅原登记人、主管或管理员可以补充材料")
 
 

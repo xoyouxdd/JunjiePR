@@ -64,6 +64,8 @@ from app.recognition_policy import (
     SPECIAL_RECOGNITION_TYPES,
 )
 from app.access_policy import (
+    HR_PERFORMANCE_REGISTER,
+    PERFORMANCE_RECOGNITION_PERMISSIONS,
     SCOPED_HR_ROLE_CODE,
     ensure_enabled_frontline_target,
     ensure_enabled_scored_target,
@@ -81,6 +83,7 @@ from app.idempotency import (
     submission_payload_digest,
 )
 from app.data_cache import invalidate_data_caches
+from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 from app.search_utils import like_escaped_pattern
 from app.date_utils import parse_iso_date
 
@@ -246,7 +249,8 @@ def get_recognizers(attraction_id: int, recognition_date: str | None = None, db:
     circle = db.get(Attraction, attraction_id)
     if not circle or not circle.active or not circle.employee_circle:
         raise HTTPException(400, "请选择有效员工景点圈")
-    ensure_scoped_hr_attraction(db, user, attraction_id)
+    if HR_PERFORMANCE_REGISTER not in user.permissions:
+        ensure_scoped_hr_attraction(db, user, attraction_id)
     if recognition_date:
         parse_iso_date(recognition_date, "认可日期")
     rows = recognizer_options(db, attraction_id, recognition_date)
@@ -358,7 +362,9 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
         raise HTTPException(400, "认可内容必填且不能超过20字")
     target_id = int(employee_id or user.id)
     target, target_role = ensure_enabled_scored_target(db, target_id, "加分")
-    ensure_scoped_hr_employee(db, user, target)
+    cross_circle_performance = HR_PERFORMANCE_REGISTER in user.permissions
+    if not cross_circle_performance:
+        ensure_scoped_hr_employee(db, user, target)
     target_category = scoring_category(target_role)
     target_duty_code = duty_code_at(db, target.id, recognition_date)
     is_self = target.id == user.id
@@ -367,7 +373,7 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
     if not is_self:
         if target_category == "supervisor":
             ensure_supervisor_target_allowed(db, user, target, recognition_date, "加分")
-        elif "EMPLOYEE_ADD" not in user.permissions:
+        elif not (PERFORMANCE_RECOGNITION_PERMISSIONS & user.permissions):
             raise HTTPException(403, "没有员工加分权限")
     attraction = db.get(Attraction, int(occurred_attraction_id or 0))
     if not attraction or not attraction.active or not attraction.recognition_venue:
@@ -375,7 +381,8 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
     target_circle = db.get(Attraction, target.attraction_id) if target.attraction_id else None
     if not target_circle or not target_circle.active or not target_circle.employee_circle:
         raise HTTPException(400, "被加分员工未配置有效景点圈")
-    if user.role.code == SCOPED_HR_ROLE_CODE and LEGACY_CIRCLE_BY_VENUE.get(attraction.name, attraction.name) != target_circle.name:
+    if (user.role.code == SCOPED_HR_ROLE_CODE and not cross_circle_performance
+            and LEGACY_CIRCLE_BY_VENUE.get(attraction.name, attraction.name) != target_circle.name):
         raise HTTPException(403, "景点圈HR只能登记所属景点圈发生的认可")
     recognition_type = db.get(RecognitionType, int(recognition_type_id or 0))
     if not recognition_type or not recognition_type.active:
@@ -1015,6 +1022,8 @@ def withdraw_recognition(
     row = db.get(RecognitionRecord, record_id)
     if not row:
         raise HTTPException(404, "签卡记录不存在")
+    if row.source == EFFICIENCY_SOURCE:
+        raise HTTPException(409, "季度效率加分由对应的季度名单覆盖调整。")
     if user.id not in (row.employee_id, row.operator_employee_id) and "SYSTEM_ADMIN" not in user.permissions:
         raise HTTPException(403, "只有CM/TR本人、原代录人或管理员可以撤回")
     if row.status == "void":
@@ -1289,7 +1298,8 @@ def my_entries(
     db: Session = Depends(get_db),
     user: V2User = Depends(current_user),
 ):
-    can_view_entries = bool({"EMPLOYEE_ADD", "SICK_REGISTER", "DEDUCTION_DIRECT", "DEDUCTION_ALL", "SYSTEM_ADMIN"} & user.permissions)
+    can_view_entries = bool({"EMPLOYEE_ADD", "SICK_REGISTER", "DEDUCTION_DIRECT", "DEDUCTION_ALL",
+                             "SYSTEM_ADMIN", HR_PERFORMANCE_REGISTER} & user.permissions)
     poc_only = not can_view_entries and "POC_ISSUE" in user.permissions
     if not can_view_entries and not poc_only:
         raise HTTPException(403, "没有登记记录查询权限")

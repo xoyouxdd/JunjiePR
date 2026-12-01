@@ -888,10 +888,12 @@ def test_circle_hr_accounts_are_scoped_and_can_change_password() -> None:
             assert me["attraction_name"] == circle_name
             assert me["must_change_password"] is False
             permissions = set(me["permissions"])
-            assert {"HR_MANAGE", "DATA_VIEW", "DATA_EXPORT", "PASSWORD_RESET"} <= permissions
+            assert {"HR_MANAGE", "DATA_VIEW", "DATA_EXPORT", "PASSWORD_RESET", "HR_PERFORMANCE_REGISTER"} <= permissions
             assert not {"EMPLOYEE_ADD", "SICK_REGISTER", "DEDUCTION_ALL", "REVIEW_DIRECT", "MEMBER_RECORDS"} & permissions
             scoped_options = client.get("/api/options").json()
             assert {row["name"] for row in scoped_options["employee_circles"]} == {circle_name}
+            registration_circles = scoped_options["performance_registration"]["employee_circles"]
+            assert {row["id"] for row in registration_circles} == set(circle_ids.values())
             assert {row["code"] for row in scoped_options["roles"]} == {"CM", "TR", "TA_SUPERVISOR", "SUPERVISOR"}
             assert client.get("/api/hr/employees").status_code == 200
             own_stats = client.get("/api/statistics", params={"month": month, "attraction_id": circle_ids[circle_name]})
@@ -900,7 +902,9 @@ def test_circle_hr_accounts_are_scoped_and_can_change_password() -> None:
             assert client.get("/api/member-score-summary", params={"month": month}).status_code == 403
             assert client.get("/api/reviews").status_code == 403
             assert client.get("/api/sick-leaves", params={"month": month}).status_code == 403
-            assert client.get("/api/employee-targets", params={"usage": "recognition", "keyword": "CM"}).status_code == 403
+            for usage in ("recognition", "deduction"):
+                assert client.get("/api/employee-targets", params={"usage": usage, "keyword": "CM"}).status_code == 200
+                assert client.get("/api/employee-targets", params={"usage": usage, "scope": "supervisor"}).status_code == 403
             other_circle = next(name for name in circle_ids if name != circle_name)
             assert client.get("/api/statistics", params={"month": month, "attraction_id": circle_ids[other_circle]}).status_code == 403
 

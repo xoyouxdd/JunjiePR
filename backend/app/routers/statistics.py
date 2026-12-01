@@ -537,6 +537,7 @@ def statistics_export_preview(
     return {
         "employee_count": data["summary"]["employee_count"],
         "loa_count": len(data["loa_rows"]),
+        "archive_count": data["archive_count"],
         "has_supervisor_sheets": _statistics_export_has_supervisor_sheets(data["title"], keyword),
     }
 

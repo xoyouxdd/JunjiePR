@@ -1,6 +1,7 @@
 // Role-aware navigation, identity display and action badges. Pages are composed through context.render().
 import { api, json } from './api.js';
 import { setAnnouncementBadge, startAnnouncementNotifications } from './announcement-state.js';
+import { coalescedRefresh, subscribeRotationUpdates } from './rotation-updates.js';
 import { logout } from './auth.js';
 import { render } from './context.js';
 import { mountDailyWish } from './daily-wish.js';
@@ -23,7 +24,10 @@ function menuItems() {
   else if (['TA_GSM','GSM'].includes(r)) {items.push(['statistics',has('DATA_EXPORT')?'景点数据与导出':'景点数据查看'],['prRankings','PR排名数据'],['register','绩效登记'],['entries','我的登记记录']);}
   else if (['AM','OM'].includes(r)) {items.push(['statistics','景点数据与导出'],['prRankings','PR排名数据'],['register','POC特别贡献'],['entries','POC登记记录']);}
   else if (r==='SYSTEM_ADMIN') items.push(['hrEmployees','员工管理'],['monthClose','月结'],['circleHrAccounts','景点圈HR账号'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置']);
-  else if (r==='HR_CIRCLE') {items.push(['hrEmployees','员工管理'],['monthClose','月结'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置'],['prRankings','PR排名数据']);}
+  else if (r==='HR_CIRCLE') {
+    items.push(['hrEmployees','员工管理'],['monthClose','月结'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置'],['prRankings','PR排名数据']);
+    if(has('HR_PERFORMANCE_REGISTER'))items.push(['register','绩效登记'],['entries','我的登记记录']);
+  }
   else if (r==='HR_ADMIN') {items.push(['hrEmployees','员工管理'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置']);}
   else if (has('DATA_VIEW')) items.push(['statistics',has('DATA_EXPORT')?'景点数据与导出':'景点数据查看']);
   if (r==='TA_GSM'&&state.me.base_role_code==='SUPERVISOR'&&state.me.led_groups?.some(group=>group.leader_type==='formal')){
@@ -40,6 +44,7 @@ function menuItems() {
   if(has('REVIEW_SUPERVISOR'))items.splice(Math.min(items.length,1),0,['supervisorReview','主管复核']);
   if(has('LOA_REGISTER'))items.push(['loa','LOA登记']);
   if(has('SICK_LEAVE_IMPORT'))items.push(['sickLeaveImport','缺勤登记']);
+  if(['SUPERVISOR','GSM','TA_GSM'].includes(r))items.push(['quarterlyEfficiency','季度效率加分']);
   if(has('DECLARATION_STATS_VIEW'))items.push(['declarationStatistics','声明登记统计']);
   if(has('HR_MONTHLY_REPORT')&&['GSM','AM','OM','SYSTEM_ADMIN'].includes(r))items.push(['hrMonthlyReport','HR月报制作']);
   if(r==='SYSTEM_ADMIN')items.splice(5,0,['operations','系统运营']);
@@ -69,7 +74,7 @@ const MOBILE_PRIMARY_TABS={
   AM:['actionCenter','statistics','register','prRankings'],
   OM:['actionCenter','statistics','register','prRankings'],
   HR_ADMIN:['actionCenter','hrEmployees','logs','circleTransfers'],
-  HR_CIRCLE:['actionCenter','hrEmployees','monthClose','logs'],
+  HR_CIRCLE:['actionCenter','hrEmployees','register','monthClose','logs'],
   SYSTEM_ADMIN:['actionCenter','hrEmployees','monthClose','logs'],
 };
 
@@ -133,7 +138,7 @@ function mobileIdentityCard(){
 const NAV_FOOTER_IDS=['password'];
 
 const NAV_GROUP_DEFS=[
-  {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
+  {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','quarterlyEfficiency','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
   {id:'data',label:'数据',ids:['statistics','prRankings','declarationStatistics','sickLeaveImport','hrMonthlyReport']},
   {id:'people',label:'人事',ids:['hrEmployees','circleHrAccounts','hrGroups','circleTransfers','loa']},
   {id:'close',label:'结算',ids:['monthClose','hrScores']},
@@ -181,6 +186,8 @@ function navIcon(id){
     inbox:'<path d="m5 5-2 9v6h18v-6l-2-9H5Z"/><path d="M3 14h5l2 3h4l2-3h5"/>',
     bookmark:'<path d="M6 4h12v17l-6-4-6 4V4Z"/>',
     check:'<path d="m5 12 4 4L19 6"/>',
+    pencil:'<path d="m4 16 12-12 4 4-12 12H4zm10-10 4 4"/>',
+    arrowBack:'<path d="m11 5-7 7 7 7M4 12h16"/>',
     chevron:'<path d="m8 5 7 7-7 7"/>',
     grid:'<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
     circle:'<circle cx="12" cy="12" r="8"/>',
@@ -259,7 +266,7 @@ function setActionBadge(total,todoCount){
   syncAppBadge(state.actionBadgeTotal);
 }
 
-async function refreshActionBadge(){
+async function fetchActionBadge(){
   if(state.me?.rotation_temporary)return;
   if(!state.me||!menuItems().some(([id])=>id==='actionCenter'))return;
   const request=++actionBadgeRequest;
@@ -277,6 +284,18 @@ async function refreshActionBadge(){
     if(data.announcement_counts)setAnnouncementBadge(data.announcement_counts);
     return data;
   }catch(_){/* A badge refresh must never interrupt the existing page workflow. */}
+}
+
+const refreshActionBadge=coalescedRefresh(fetchActionBadge);
+let rotationBadgeIdentity=null,stopRotationBadge=null;
+
+function syncRotationBadge(){
+  const identity=state.me?.rotation_entry&&!state.me?.rotation_temporary?state.me.id:null;
+  if(identity===rotationBadgeIdentity)return;
+  stopRotationBadge?.();stopRotationBadge=null;rotationBadgeIdentity=identity;
+  if(identity!==null)stopRotationBadge=subscribeRotationUpdates(()=>{
+    if(state.me?.id===identity)void refreshActionBadge();
+  });
 }
 
 function showAboutSystem(trigger){
@@ -356,6 +375,7 @@ function showAboutSystem(trigger){
 
 function renderTabs() {
   startAnnouncementNotifications(refreshActionBadge);
+  syncRotationBadge();
   const items=menuItems(),landingTab=items[0]?.[0];
   if (!state.tab || (!items.some(i=>i[0]===state.tab) && !['statisticsDetail','changelog'].includes(state.tab))) state.tab=landingTab;
   const url=new URL(location.href);

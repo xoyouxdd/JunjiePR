@@ -178,7 +178,7 @@ async function renderHome(){
   }
   const organization=d.month_organization;
   const showScoreExplainer=!['CM','TR','TA_SUPERVISOR'].includes(state.me.base_role_code||state.me.role_code);
-  const cats=['安全','礼仪','包容','效率','演出'];
+  const cats=['安全','礼仪','包容','效率','演出',...['效率加分','TA主管效率加分'].filter(name=>Object.hasOwn(d.category_scores||{},name))];
   const homeReadOnly=isHistoricalMonth||Boolean(d.month_closed);
   const monthStatus=homeMonthOptions.find(option=>option.month===selectedMonth)?.status_label||(d.month_closed?'已月结':'待月结');
   const summary=d.recognition_summary||{

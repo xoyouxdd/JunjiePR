@@ -307,15 +307,38 @@ function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0,
 }
 
 function formBox(title, fields, run, { warn = false, okText = '确定', onOpen = null } = {}) {
+  let saving = false;
   openModal(`<h3>${title}</h3><form class="form-stack" data-form>${fields}<div class="modal-actions"><button type="button" class="secondary" data-close>取消</button><button type="submit" class="${warn ? 'danger' : 'primary'}">${esc(okText)}</button></div></form>`, host => {
     host.querySelector('[data-form]').onsubmit = async event => {
       event.preventDefault();
       const form = event.currentTarget;
+      if (saving || !form.isConnected) return;
       const values = Object.fromEntries(new FormData(form).entries());
-      if (await run(values, form) !== false) closeModal();
+      const controls = [...form.elements].map(element => [element, element.disabled]);
+      const button = form.querySelector('[type=submit]'), label = button.textContent;
+      saving = true;
+      try {
+        // Custom handlers inspect the submit button before their first await.
+        const pending = run(values, form);
+        if (form.isConnected) {
+          for (const [element] of controls) element.disabled = true;
+          button.textContent = '保存中…';
+          form.setAttribute('aria-busy', 'true');
+        }
+        if (await pending !== false && form.isConnected && RT.modalOpen) closeModal();
+      } catch (error) {
+        if (form.isConnected) toast(error.message || '保存失败，请重试', true);
+      } finally {
+        saving = false;
+        if (form.isConnected) {
+          for (const [element, disabled] of controls) element.disabled = disabled;
+          button.textContent = label;
+          form.removeAttribute('aria-busy');
+        }
+      }
     };
     if (onOpen) onOpen(host);
-  });
+  }, () => { if (!saving) closeModal(); });
 }
 
 async function act(path, body, okMessage) {

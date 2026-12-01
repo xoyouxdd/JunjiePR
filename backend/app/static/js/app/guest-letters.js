@@ -181,15 +181,23 @@ function renderLetterList(items) {
     ${item.is_read ? '' : '<span class="badge">未读</span>'}${navIcon('chevron')}</button>`).join('');
 }
 
-function renderLetter(item) {
+function renderLetter(item, { opening = false, justLiked = false } = {}) {
   return `<section class="guest-stack"><div class="actions"><button type="button" class="secondary" data-guest-letter-back>返回来信列表</button></div>
-    <article class="guest-paper" aria-label="游客来信原文">
+    <article class="guest-paper guest-letter-detail" aria-label="游客来信原文">
       ${item.teams?.length ? `<p class="guest-paper-meta">致谢团队　${esc(item.teams.join('、'))}</p>` : ''}
       <h3>${esc(item.title)}</h3><p class="guest-paper-body">${esc(item.body)}</p>
       <p class="guest-paper-meta">${esc(guestStamp(item.published_at).slice(0, 10))}${item.publisher_name ? `　${esc(item.publisher_name)} 发布` : ''}</p>
+      ${opening ? `<div class="guest-unseal" aria-hidden="true"><span class="guest-envelope"><i class="guest-envelope-sheet"></i><i class="guest-envelope-pocket"></i><i class="guest-envelope-flap"></i><i class="guest-envelope-seal"></i></span></div>` : ''}
     </article>
     <div class="actions" aria-label="来信互动">
-      <button type="button" class="secondary" data-guest-like aria-pressed="${item.liked ? 'true' : 'false'}">${item.liked ? '已点赞' : '点赞'} ${esc(item.like_count || 0)}</button>
+      <button type="button" class="secondary guest-letter-like${justLiked ? ' guest-like-celebrate' : ''}" data-guest-like aria-pressed="${item.liked ? 'true' : 'false'}">
+        <svg class="guest-mickey" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+          <path class="guest-mickey-outline" d="M9.8 30.5C6.3 27.7 5.9 22.2 8.1 18.4 2.7 17.1 1.8 11.5 4.9 8.7 8.2 5.6 13.7 6.9 14.7 13.2 16.7 12.5 19.2 12.6 21.3 13.1 22 7.5 27.2 5.7 30.3 8.7 33.2 11.5 32.9 16.5 27.8 18.3 30.1 22.4 29.4 27.4 26.2 30.1 22.4 33.4 14.1 33.9 9.8 30.5Z"/>
+          <path class="guest-mickey-pencil" d="M12.1 30.3Q17.3 32.8 23.4 30"/>
+          <path class="guest-mickey-spark" d="m16.3 7-1.1-3m5.1 3 1.4-3"/>
+        </svg>
+        <span>${item.liked ? '已点赞' : '点赞'} ${esc(item.like_count || 0)}</span>
+      </button>
       <button type="button" class="secondary" data-guest-save aria-pressed="${item.saved ? 'true' : 'false'}">${item.saved ? '已收藏' : '收藏'}</button>
     </div></section>`;
 }
@@ -241,7 +249,7 @@ export async function renderGuestLetters() {
         const item = await api(path);
         if (!alive(serial)) return;
         activeItem = item;
-        currentHost.innerHTML = renderLetter(item);
+        currentHost.innerHTML = renderLetter(item, { opening: !item.is_read });
         if (!item.is_read) await api(`${path}/read`, { method: 'POST' });
         return;
       }
@@ -276,7 +284,7 @@ export async function renderGuestLetters() {
         const result = await api(`${guestLetterApi}/${encodeURIComponent(activeItem.id)}/${flag}`, json('PUT', { active: !(flag === 'like' ? activeItem.liked : activeItem.saved) }));
         if (alive(serial)) {
           activeItem = result;
-          target.innerHTML = renderLetter(result);
+          target.innerHTML = renderLetter(result, { justLiked: flag === 'like' && result.liked });
           target.querySelector(`[data-guest-${flag}]`)?.focus({ preventScroll: true });
         }
       } catch (error) {

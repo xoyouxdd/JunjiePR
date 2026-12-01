@@ -8,6 +8,7 @@ import { opt } from './records.js';
 import { app, state } from './state.js';
 import { toast } from './toast.js';
 import { avatarMarkup, bindDirectoryAvatars } from './avatars.js';
+import { bindEmployeeAccountChanges, employeeAccountChangesPanel, reviewNewEmployee } from './hr-account-changes.js';
 
 const HR_DUTY_ROLE_CODES=['TA_SUPERVISOR','TA_GSM'];
 
@@ -327,7 +328,7 @@ function bindTemporaryRecognizers(){
   panel.addEventListener('toggle',()=>{if(panel.open&&!loaded)load();});
 }
 
-async function renderHrEmployees(){
+async function renderHrEmployees(showChanges = false){
   const request=beginViewRequest();
   const organization=await api('/api/hr/organization');
   if(!request.isCurrent())return;
@@ -352,7 +353,38 @@ async function renderHrEmployees(){
     }catch(error){toast(error.message,true)}finally{button.disabled=false}
   };
   const createForm=document.getElementById('newEmployee');bindHrTypeFields(createForm);
-  createForm.onsubmit=async event=>{event.preventDefault();const button=createForm.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;try{if(expiredInternForm(createForm)&&!await confirmModal('实习结束日期已过','该员工创建后将为停用状态，历史记录仍会保留。'))return;const out=await api('/api/hr/employees',json('POST',Object.fromEntries(new FormData(createForm))));toast(out.rehired?'员工已重新注册，历史记录已保留':'员工已创建');request.refresh(renderHrEmployees)}catch(error){toast(error.message,true)}finally{button.disabled=false}};
+  document.getElementById('employeeNumberChangeForm').closest('details').insertAdjacentHTML('afterend', employeeAccountChangesPanel());
+  const restorePanel = () => request.refresh(() => renderHrEmployees(true));
+  bindEmployeeAccountChanges({ isCurrent: request.isCurrent, reload: restorePanel });
+  if (showChanges === true) document.getElementById('hrAccountChanges').open = true;
+  createForm.onsubmit = async event => {
+    event.preventDefault();
+    const button = createForm.querySelector('[type=submit]');
+    if (button.disabled) return;
+    const payload = Object.fromEntries(new FormData(createForm));
+    const expired = expiredInternForm(createForm);
+    const controls = [...createForm.querySelectorAll('button,input,select')].filter(item => !item.disabled);
+    controls.forEach(item => { item.disabled = true; });
+    try {
+      const choice = await reviewNewEmployee(payload, request.isCurrent);
+      if (!choice || !request.isCurrent()) return;
+      if (choice.action === 'converted') {
+        toast('已完成实习转正');
+        restorePanel();
+        return;
+      }
+      if (expired && !await confirmModal('实习结束日期已过', '该员工创建后将为停用状态，历史记录仍会保留。')) return;
+      if (!request.isCurrent()) return;
+      const out = await api('/api/hr/employees', json('POST', { ...payload, identity_review: choice.digest }));
+      toast(out.rehired ? '员工已重新注册，历史记录已保留'
+        : out.account_change_id ? '员工已创建，可在开户与转正操作记录撤销' : '员工已创建');
+      request.refresh(renderHrEmployees);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      controls.forEach(item => { item.disabled = false; });
+    }
+  };
   bindHrOrganization(organization);
   bindAccountStatusPanel();
   bindEmployeeNumberChange();

@@ -12,6 +12,9 @@ FZ团队工作台（原 FZPR登记），覆盖认可签卡、PR积分、公告�
 |---|---|
 | [docs/attendance-medals.md](docs/attendance-medals.md) | 全勤勋章、请假核对、试用与正式展示边界 |
 | [docs/rotation-forecast-v2.md](docs/rotation-forecast-v2.md) | 动态轮岗预排、访问范围与跨夜规则 |
+| [docs/rotation-change-checklist.md](docs/rotation-change-checklist.md) | 轮岗变更入口、同步边界及回归清单 |
+| [docs/rotation-code-standard.md](docs/rotation-code-standard.md) | 轮岗代码结构与性能验证标准 |
+| [docs/rotation-refactor-20261130.md](docs/rotation-refactor-20261130.md) | 轮岗重构范围和隔离验收记录 |
 | [docs/rotation-early-post-shifts.md](docs/rotation-early-post-shifts.md) | 7点岗位跨班次预排与接替关系 |
 | [docs/rotation-prearranged-lines.md](docs/rotation-prearranged-lines.md) | 每日预排线路启停与权限 |
 | [docs/rotation-display-consistency.md](docs/rotation-display-consistency.md) | 轮岗大屏、手机和个人页显示统一 |

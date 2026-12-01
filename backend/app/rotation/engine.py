@@ -743,6 +743,9 @@ class Engine:
         plan[kind][key] = pid
         if target and source:
             plan[source_kind][source] = target
+        daily.restore_planned_person(self.d, pid)
+        if target and source:
+            daily.restore_planned_person(self.d, target)
         daily.normalize_seven_assignments(self.d, previous)
         daily.validate_plan(self.d)
         assigned = set(plan['crew'].values()) | set(plan['seven'].values())

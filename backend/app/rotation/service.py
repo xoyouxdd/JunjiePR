@@ -1194,6 +1194,8 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                     if kk==key or pid and plan[k][kk] == pid:
                         del plan[k][kk]
             if pid:
+                from app.rotation.daily import restore_planned_person
+                restore_planned_person(state, pid)
                 plan[kind][key] = pid
                 if pid in plan["push7"]:
                     plan["push7"].remove(pid)

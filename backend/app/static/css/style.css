@@ -942,6 +942,10 @@ body[data-runtime-environment] .material-pdf-overlay { top: 32px; --material-pdf
 .statistics-score-link:hover,
 .statistics-score-link[aria-expanded="true"] { background: var(--info-bg-strong); border-radius: var(--radius-sm); }
 .statistics-score-row.is-selected { background: var(--info-bg-strong); }
+.statistics-hierarchy-table .statistics-archived-row,
+.statistics-hierarchy-table .statistics-archived-row th:first-child { background: var(--readonly-bg); color: var(--readonly-text); }
+.statistics-hierarchy-table .statistics-archived-row th:first-child { border-left-color: var(--muted); }
+.statistics-archived-row .statistics-score-link { color: var(--readonly-text); }
 .statistics-supervisor-row .statistics-score-link { font-weight: 800; }
 .statistics-page-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .statistics-page-heading h2 { margin: 0; }

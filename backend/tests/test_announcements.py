@@ -276,6 +276,66 @@ def test_update_binds_receipt_to_new_version_and_yellows_only_changed_lines(clie
     assert all(n["read_at"] for n in ok(client.get("/api/announcements/notifications"))["items"])
 
 
+def test_edit_marks_changed_content_and_keeps_the_original_announcement(client):
+    login(client)
+    png = base64.b64decode(signature().split(",")[1])
+
+    def image(name):
+        result = ok(client.post("/api/announcement-media/images",
+            data={"title": name, "source": "photo", "request_key": uuid4().hex},
+            files={"image": (name + ".png", png, "image/png")}))
+        return result["item"]["file_id"]
+
+    retained, removed, added = [image(name) for name in ("示意", "旧图", "新图")]
+    first = form(client, attachments=[{"file_id": retained, "kind": "cover", "caption": "原图注"},
+                                      {"file_id": removed, "kind": "image"}])
+    original = ok(client.post("/api/announcements", json=first))
+    url = f"/api/announcements/{original['id']}"
+    revision = {**first, "title": "管理层检查要求", "summary": "重点已调整", "body": "保留行\n发现异常及时报告",
+                "tiers": ["gsm"], "expected_version": 1, "request_key": uuid4().hex,
+                "change_summary": "调整标题、内容、配图和签收人员",
+                "attachments": [{"file_id": retained, "kind": "cover", "caption": "新图注"},
+                                {"file_id": added, "kind": "image"}]}
+
+    login(client, "CMTEST01")
+    ok(receipt(client, original, action="confirm", acknowledged=True))
+    assert client.post(url + "/versions/preview", json=revision).status_code == 403
+    assert client.post(url + "/versions", json=revision).status_code == 403
+    login(client)
+    before = ok(client.get(url + "/records"))["counts"]
+    preview = ok(client.post(url + "/versions/preview", json=revision))
+    assert preview["version"] == 2
+    assert ok(client.get(url))["current_version"] == 1
+    assert ok(client.get(url + "/records"))["counts"] == before
+    updated = ok(client.post(url + "/versions", json=revision))
+    assert {key: updated[key] for key in preview} == preview
+    assert client.post(url + "/versions/preview", json=revision).status_code == 409
+    assert updated["id"] == original["id"] and updated["published_at"] == original["published_at"]
+    assert updated["publisher_id"] == original["publisher_id"] and updated["publisher_name"]
+    assert set(updated["changed_fields"]) == {"title", "summary", "body", "tiers", "images"}
+    assert updated["removed_body_lines"] == 1 and updated["removed_assets"]["images"] == 1
+    assert [a["change"] for a in updated["attachments"]] == ["modified", "added"]
+    assert updated["receipt"]["status"] == "pending"
+    listed = ok(client.get("/api/announcements?view=manage"))["items"]
+    assert len(listed) == 1 and listed[0]["version"] == 2 and listed[0]["can_edit"]
+    with SessionLocal() as db:
+        assert db.query(Announcement).count() == 1
+
+    login(client, "CMTEST01")
+    assert client.get(url + "?version=2").status_code == 404
+    history = ok(client.get(url + "?version=1"))
+    assert history["receipt"]["confirmed_at"] and history["body"] == first["body"]
+    assert {a["file_id"] for a in history["attachments"]} == {retained, removed}
+    assert [v["number"] for v in history["versions"]] == [1]
+    notice = next(n for n in ok(client.get("/api/announcements/notifications"))["items"] if n["kind"] == "updated")
+    assert original["title"] in notice["message"] and updated["title"] not in notice["message"]
+    login(client)
+    ok(client.post(url + "/withdraw", json={"reason": "终止该公告", "expected_version": 2}))
+    login(client, "CMTEST01")
+    notice = next(n for n in ok(client.get("/api/announcements/notifications"))["items"] if n["kind"] == "withdrawn")
+    assert original["title"] in notice["message"] and updated["title"] not in notice["message"]
+
+
 def test_idempotent_publication_rejects_changed_payload(client):
     login(client)
     values = form(client)

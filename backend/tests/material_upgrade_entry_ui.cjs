@@ -12,7 +12,7 @@ window.minimum=()=>{app.innerHTML=upgradeReviewCards([{id:78,employee_name:'原�
 window.actionCenter=async(role='SUPERVISOR')=>{state.me.id=1;state.me.role_code=role;state.me.permissions=role==='SUPERVISOR'?['DEDUCTION_DIRECT']:['DEDUCTION_ALL'];await renderActionCenter();};
 window.openRetry=()=>openDeductionMaterialRetry(33,()=>window.finished=true);
 window.newSupervisorEntry=()=>{state.me.role_code='GSM';state.me.permissions=['DEDUCTION_ALL','SUPERVISOR_SCORE'];app.innerHTML=deductionForm('supervisor');app.querySelector('[name=employee_id]').value='6';bindDeductionV2244();};
-window.newEntry=()=>{app.innerHTML='<form id="deductionForm"><input name="employee_id" value="5"><input name="deduction_type_id" value="1"><input name="deduction_level_id" value="1"><input name="occurred_on" value="2026-11-01"><textarea name="description">原登记内容</textarea>'+deductionMaterialPickerMarkup()+'<button type="submit" id="deductionSubmit">提交</button></form><div id="deductionMaterialState"></div>';bindDeductionV2244();};window.ready=true;`;
+window.newEntry=(asHr=false)=>{if(asHr){state.me.role_code='HR_CIRCLE';state.me.permissions=['HR_PERFORMANCE_REGISTER'];}app.innerHTML='<form id="deductionForm"><input name="employee_id" value="5"><input name="deduction_type_id" value="1"><input name="deduction_level_id" value="1"><input name="occurred_on" value="2026-11-01"><textarea name="description">原登记内容</textarea>'+deductionMaterialPickerMarkup()+'<button type="submit" id="deductionSubmit">提交</button></form><div id="deductionMaterialState"></div>';bindDeductionV2244();};window.ready=true;`;
 const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://x');if(url.pathname==='/fixture.js'){res.setHeader('Content-Type','text/javascript');return res.end(startup)}if(url.pathname==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');return res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/css/style.css"><main id="app"></main><div id="tabs"></div><div id="toast"></div><script type="module" src="/fixture.js"></script>')}const file=path.resolve(root,'.'+url.pathname.replace('/static',''));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.statusCode=404;return res.end()}res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream');res.end(fs.readFileSync(file))});
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));try{for(const [name,type,opts] of [['edge',chromium,{channel:'msedge'}],['webkit',webkit,{}]]){const browser=await type.launch({...opts,headless:true});try{for(const width of [1280,390,320]){const page=await browser.newPage({viewport:{width,height:900}}),errors=[],posts=[];let first=70,workspaceRole='SUPERVISOR',noticeDismissed=false,assistingDone=false,pendingReads=0,taRecoveryAvailable=false,supervisorPreviews=0;page.on('pageerror',e=>errors.push(e.message));
 await page.route('**/api/**',route=>{const req=route.request(),url=new URL(req.url());
@@ -100,5 +100,34 @@ const [ordinary]=await Promise.all([
 assert.equal(supervisorPreviews,0);
 assert.match(ordinary.postData(),/name="employee_id"\r\n\r\n6/);
 assert.match(ordinary.postData(),/filename="supervisor\.pdf"/);
+await page.getByRole('button',{name:'继续登记'}).click();
+await page.waitForFunction(()=>!document.getElementById('deductionSubmit').disabled);
+let canSupplement=false;
+await page.route('**/api/deductions',route=>route.fulfill({status:409,json:{detail:{
+  code:'PENDING_MATERIAL_EXISTS',can_supplement_material:canSupplement,
+  message:canSupplement?'请先补齐原记录材料。':'请联系原登记人补齐材料。',
+  record:{id:33,employee_name:'跨圈员工',occurred_on:'2026-11-01',deduction_type:'违规病假',deduction_level:'声明',submitter_name:'原登记人甲'},
+}}}));
+await page.evaluate(()=>newEntry(true));
+const conflict=page.getByRole('dialog',{name:'已有待补材料记录'});
+async function submitConflictingDeduction(){
+  await page.locator('#deductionSubmit').click();
+  await page.getByRole('dialog',{name:'确认提交声明'}).getByRole('button',{name:'确认提交',exact:true}).click();
+  await conflict.waitFor();
+}
+await submitConflictingDeduction();
+await conflict.getByText('请联系原登记人补齐材料。',{exact:true}).waitFor();
+await conflict.getByText('原登记人：原登记人甲',{exact:true}).waitFor();
+assert.equal(await conflict.getByRole('button',{name:'去补充材料'}).count(),0);
+await conflict.getByRole('button',{name:'知道了'}).click();
+assert.equal(await page.locator('#deductionForm textarea').inputValue(),'原登记内容');
+assert.equal(await page.locator('.deduction-material-retry').count(),0);
+canSupplement=true;
+await submitConflictingDeduction();
+await conflict.getByRole('button',{name:'去补充材料'}).click();
+const supplement=page.getByRole('dialog',{name:'补充声明材料'});
+await supplement.locator('[data-material-upgrade-reviewer]').waitFor();
+await supplement.getByRole('button',{name:'取消'}).click();
+assert.equal(await page.locator('#deductionForm textarea').inputValue(),'原登记内容');
 assert.deepEqual(errors,[]);await page.close();
 }console.log(name+': supplement reuses ID, source-change confirmation, manager upgrade, supervisor PDF entry and 1280/390/320 passed');}finally{await browser.close()}}}finally{server.closeAllConnections();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);process.exitCode=1});

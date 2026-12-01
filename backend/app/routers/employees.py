@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from io import BytesIO
 import json
 from uuid import uuid4
-from app.database.connection import reserve_writer, write_transaction
+from app.database.connection import read_transaction, reserve_writer, write_transaction
 from app.employee_numbers import employee_number, employee_number_aliases
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -17,7 +17,7 @@ from app.v2_auth import V2User, current_user, require_permissions
 from app.v2_crypto import default_initial_password, hash_password
 from app.database.connection import get_db
 from app.services.management_scopes import synchronize_gsm_management_scope
-from app.v2_models import Attraction, Employee, EmployeeNumberHistory, EmployeeLOAPeriod, EmployeeRoleAssignment, Role, UserAccount, UserSession
+from app.v2_models import Attraction, Employee, EmployeeAccountChange, EmployeeNumberHistory, EmployeeLOAPeriod, EmployeeRoleAssignment, Role, UserAccount, UserSession
 from app.role_constants import FRONTLINE_CODES, LEADER_CODES
 from app.services.audit import write_audit
 from app.services.identity import base_role_at, duties_at_bulk, role_at
@@ -26,10 +26,11 @@ from app.services.employee_status import employee_circle_id
 from app.services.employment import restart_employment
 from app.v2_watermark import watermark_workbook
 from app.excel_export import build_employee_import_template
-from app.services import loa_commands
+from app.services import employee_conversions, loa_commands
 from app.access_policy import (
     CIRCLE_HR_MANAGED_ROLE_CODES,
     EMPLOYEE_TARGET_PERMISSIONS,
+    HR_PERFORMANCE_REGISTER,
     SCOPED_HR_ROLE_CODE,
     ensure_scoped_hr_attraction,
     ensure_scoped_hr_employee,
@@ -189,7 +190,10 @@ def employee_targets(
     # Deduction/absence target searches are intentionally keyword-only for
     # cross-circle managers.  TA主管 retains its home-circle boundary, while
     # 主管、TA GSM、GSM may locate active CM/TR across all circles.
-    global_target_search = usage in {"deduction", "attendance"} and user.role.code in {"SUPERVISOR", "TA_GSM", "GSM"}
+    cross_circle_performance = usage in {"recognition", "deduction"} and HR_PERFORMANCE_REGISTER in user.permissions
+    global_target_search = cross_circle_performance or (
+        usage in {"deduction", "attendance"} and user.role.code in {"SUPERVISOR", "TA_GSM", "GSM"}
+    )
     if global_target_search and not keyword.strip():
         return {"items": [], "total": 0, "limit": max(1, min(limit, 50)), "search_scope": "全部景点圈在职CM/TR（请输入姓名或员工号）"}
     if user.role.code == "TA_SUPERVISOR" and usage in {"deduction", "attendance"}:
@@ -209,6 +213,7 @@ def employee_targets(
         attraction_id=attraction_id,
         limit=max(1, min(limit, 50)),
         include_intern=usage == "deduction",
+        require_active_circle=cross_circle_performance,
     )
     result["search_scope"] = "全部景点圈在职CM/TR（请输入姓名或员工号）" if global_target_search else "本景点圈在职CM/TR"
     return result
@@ -461,8 +466,13 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
     attraction_id = employee_circle_id(db, payload.get("attraction_id"))
     ensure_scoped_hr_attraction(db, user, attraction_id)
     from app.rotation.temporary import pending, adopt
-    pending(db,employee_no,name,attraction_id)
+    temporary = pending(db,employee_no,name,attraction_id)
     rehire = bool(existing)
+    reviewed = payload.get("identity_review")
+    if not rehire:
+        review = employee_conversions.creation_review(db, user, payload)
+        if (review["candidates"] or reviewed is not None) and reviewed != review["digest"]:
+            raise HTTPException(409, {"message": "请先核对同名员工，确认是不同人员后再创建", "code": "employee_identity_review"})
     previous_deleted_at = None
     if existing:
         ensure_scoped_hr_employee(db, user, existing)
@@ -517,16 +527,15 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
     # change it on the first successful login; HR may still explicitly provide
     # a different initial password when needed.
     temporary_password = requested_password or default_initial_password(employee_no)
-    db.add(
-        UserAccount(
+    account = UserAccount(
             employee_id=employee.id,
             login_account=employee_no,
             password_hash=hash_password(temporary_password),
             enabled=True,
             must_change_password=True,
             credential_initialized=True,
-        )
     )
+    db.add(account)
     db.flush()
     expire_accounts(db, employee.id)
     write_audit(db, user.employee, "重新入职注册" if rehire else "新建员工", "employee", employee.id,
@@ -534,6 +543,9 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
                 after={"employee_no": employee_no, "role": role.name, "rehired": rehire, "history_retained": True,
                        'employee_type': employee_type, 'internship_ends_on': internship_ends_on,
                        **({'cancelled_temporary_recognizer_dates': cancelled_qualifications} if rehire else {})}, ip_address=client_ip(request))
+    change = None
+    if not rehire and not temporary and employee_conversions.allowed_target(db, user, employee):
+        change = employee_conversions.save_change(db, employee, account, kind="creation", old_no=None)
     db.commit()
     invalidate_data_caches()
     return {
@@ -542,7 +554,74 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
         "temporary_password": temporary_password,
         "must_change_password": True,
         "rehired": rehire,
+        "account_change_id": change.id if change else None,
     }
+
+
+@router.post("/hr/employee-account-changes/review")
+def review_employee_account_change(payload: dict, db: Session = Depends(get_db),
+                                   user: V2User = Depends(require_permissions("HR_MANAGE"))):
+    with read_transaction(db):
+        if payload.get("employee_id") is None:
+            return employee_conversions.creation_review(db, user, payload)
+        return employee_conversions.conversion_review(db, user, payload)[0]
+
+
+@router.post("/hr/employee-account-changes")
+def convert_intern(payload: dict, request: Request, db: Session = Depends(get_db),
+                   user: V2User = Depends(require_permissions("HR_MANAGE"))):
+    try:
+        with write_transaction(db):
+            change = employee_conversions.commit_conversion(db, user, payload, client_ip(request))
+            result = employee_conversions.change_payload(change)
+            db.commit()
+    except IntegrityError as exc:
+        raise HTTPException(409, "员工号或档案已发生变化，请重新核对") from exc
+    invalidate_data_caches()
+    return result
+
+
+@router.get("/hr/employee-account-changes")
+def list_employee_account_changes(before_id: int | None = None, db: Session = Depends(get_db),
+                                  user: V2User = Depends(require_permissions("HR_MANAGE"))):
+    model = EmployeeAccountChange
+    query = db.query(model)
+    allowed = scoped_hr_attraction_ids(db, user)
+    if allowed is not None:
+        query = query.filter(model.attraction_id.in_(allowed))
+    elif user.role.code not in {"HR_ADMIN", "SYSTEM_ADMIN"}:
+        return {"items": []}
+    if user.role.code == "HR_ADMIN":
+        query = query.filter(model.kind == "creation")
+    if before_id is not None:
+        query = query.filter(model.id < before_id)
+    rows = query.order_by(model.id.desc()).limit(51).all()
+    items = []
+    for row in rows[:50]:
+        employee = db.get(Employee, row.employee_id)
+        if employee and employee_conversions.allowed_target(db, user, employee):
+            items.append(employee_conversions.change_payload(row))
+    return {"items": items, "next_before_id": rows[49].id if len(rows) > 50 else None}
+
+
+@router.post("/hr/employee-account-changes/{change_id}/undo")
+def undo_employee_account_change(change_id: int, payload: dict, request: Request, db: Session = Depends(get_db),
+                                  user: V2User = Depends(require_permissions("HR_MANAGE"))):
+    reason = str(payload.get("reason") or "").strip()
+    if not reason or len(reason) > 300:
+        raise HTTPException(400, "请填写300字以内的撤销原因")
+    try:
+        with write_transaction(db):
+            change = db.get(EmployeeAccountChange, change_id)
+            if not change:
+                raise HTTPException(404, "找不到可撤销的操作")
+            employee_conversions.undo_change(db, user, change, reason, client_ip(request))
+            result = employee_conversions.change_payload(change)
+            db.commit()
+    except IntegrityError as exc:
+        raise HTTPException(409, "工号已被其他档案占用，撤销未生效") from exc
+    invalidate_data_caches()
+    return result
 
 
 @router.get("/hr/employee-number-targets")
@@ -645,18 +724,8 @@ def change_employee_number(
         account.must_change_password = True
         account.credential_initialized = True
         account.password_changed_at = None
-    db.add(
-        EmployeeNumberHistory(
-            employee_id=employee.id,
-            old_employee_no=old_employee_no,
-            new_employee_no=new_employee_no,
-            effective_on=date.today().isoformat(),
-            reason=reason,
-            changed_by=user.id,
-            changed_by_name=user.name,
-        )
-    )
-    revoked_sessions = db.query(UserSession).filter(UserSession.account_id == account.id).delete(synchronize_session=False)
+    employee_conversions.number_history(db, employee, old_employee_no, new_employee_no, user, reason, effective_on=date.today().isoformat())
+    revoked_sessions = employee_conversions.revoke_sessions(db, account)
     write_audit(
         db,
         user.employee,

@@ -9,6 +9,12 @@ from sqlalchemy import text
 ACTING_DUTY_BASE_CODES = {"TA_SUPERVISOR": {"CM", "TR"}, "TA_GSM": {"SUPERVISOR"}}
 
 
+def ensure_archive_statistics_close_policy(db) -> None:
+    columns = {row[1] for row in db.execute(text("PRAGMA table_info(month_closures)"))}
+    if "uses_archive_statistics" not in columns:
+        db.execute(text("ALTER TABLE month_closures ADD COLUMN uses_archive_statistics BOOLEAN NOT NULL DEFAULT 0"))
+
+
 def ensure_acting_duty_columns_and_migrate(db) -> None:
     required_columns = {
         "recognition_records": {

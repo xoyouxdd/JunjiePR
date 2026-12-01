@@ -34,7 +34,9 @@
     for(const post of openings)notices.push(`加岗 · ${post.name}`);
     for(const post of task.beforePosts||[])if(!(task.afterPosts||[]).some(p=>p.key===post.key))notices.push(`撤岗 · ${post.name}`);
     if(task.kind==='push7'&&!rows.some(r=>r.kind==='push7'))notices.push('接替7点班 · 按指定岗位执行');
-    if((task.beforePosts||[]).some(p=>p.mode101))notices.push('101 模式 · 置灰岗位按指定路线跳过');
+    if(task.kind==='mode101_exit'||(task.beforePosts||[]).some(p=>p.mode101?.phase==='return'&&p.mode101.target===null&&rows.some(r=>r.pid===p.occ&&r.outcome!=='post')))notices.push('101 待下线 · 优先接替，表头不变');
+    else if((task.beforePosts||[]).some(p=>p.mode101?.phase==='fixed'))notices.push('101 模式 · 置灰岗位按指定路线跳过');
+    else if((task.beforePosts||[]).some(p=>p.mode101))notices.push('101 待恢复 · 按指定路线接替');
     // Preserve any special instructions not covered by a known movement type.
     if(!notices.length)for(const part of task.instructionParts||[])if(part.emphasis)notices.push(part.text);
     return notices.length?`<aside class="rt-task-special" role="note"><strong>特别注意</strong>${[...new Set(notices)].map(text=>`<div>${esc(text)}</div>`).join('')}</aside>`:'';

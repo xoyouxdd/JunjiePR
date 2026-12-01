@@ -7,6 +7,7 @@ from app.json_digest import json_digest
 from app.activity_points_models import ActivityPointsEntry, RecognitionPointsState
 from app.database.reference_data import EMPLOYEE_CIRCLES, LEGACY_CIRCLE_BY_VENUE
 from app.recognition_policy import SPECIAL_RECOGNITION_TYPES
+from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 from app.services.identity import base_role_at, role_at, TEMPORARY_RECOGNIZER_LABEL
 from app.v2_models import Attraction, RecognitionRecord, RecognitionType
 
@@ -134,7 +135,7 @@ def backfill_preview(db):
     states = {s.recognition_id: s for s in db.query(RecognitionPointsState)}
     people, reasons, pending, basis = Counter(), Counter(), [], []
     changed = 0
-    for row in db.query(RecognitionRecord).order_by(RecognitionRecord.id):
+    for row in db.query(RecognitionRecord).filter(RecognitionRecord.source != EFFICIENCY_SOURCE).order_by(RecognitionRecord.id):
         state = states.get(row.id)
         desired = plan(db, row, state)
         old = state.applied_points if state else 0
@@ -160,7 +161,7 @@ def backfill_apply(db, fingerprint):
         from fastapi import HTTPException
         raise HTTPException(409, "认可或积点已变化，请重新预览历史补计")
     delta = 0
-    for row in db.query(RecognitionRecord).order_by(RecognitionRecord.id):
+    for row in db.query(RecognitionRecord).filter(RecognitionRecord.source != EFFICIENCY_SOURCE).order_by(RecognitionRecord.id):
         delta += sync_recognition(db, row, origin="historical_backfill")
     return {**preview, "added_points": delta}
 

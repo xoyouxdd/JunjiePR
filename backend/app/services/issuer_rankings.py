@@ -13,6 +13,7 @@ from app.employee_numbers import employee_number
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, LEADER_CODES
 from app.services.identity import base_roles_at, roles_at, TEMPORARY_RECOGNIZER_LABEL
 from app.v2_models import Attraction, Employee, RecognitionRecord, RecognitionType, Role
+from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 
 
 def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
@@ -27,7 +28,7 @@ def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
     query = (db.query(RecognitionRecord)
              .join(Employee, Employee.id == RecognitionRecord.recognizer_employee_id)
              .join(RecognitionType, RecognitionType.id == RecognitionRecord.recognition_type_id)
-             .filter(RecognitionRecord.status == "confirmed",
+             .filter(RecognitionRecord.status == "confirmed", RecognitionRecord.source != EFFICIENCY_SOURCE,
                      RecognitionRecord.recognition_date >= start_value,
                      RecognitionRecord.recognition_date <= end_value,
                      RecognitionRecord.recognizer_employee_id != RecognitionRecord.employee_id,

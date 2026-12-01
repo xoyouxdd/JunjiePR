@@ -27,7 +27,9 @@ def transfer(eng, body, now, actor):
     original = source['posts'].index(post)
     mappings = {}
     for kind in ('crew', 'seven'):
-        plan = eng.d.get('plan', {}).get(kind, {})
+        plan = eng.d.setdefault('plan', {}).setdefault(kind, {})
+        if not plan:
+            continue
         mappings[kind] = {p['key']: plan.get(f"{line['id']}#{i}")
                           for line in (source, target) for i, p in enumerate(line['posts'])}
         for key in list(plan):

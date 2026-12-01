@@ -11,9 +11,13 @@ from fastapi import HTTPException
 from sqlalchemy import case, func
 from app.activities_models import Activity, ActivityLot, ActivityPrize, ActivityAward, ActivityBid, ActivityPrizePhoto
 from app.activity_points_models import ActivityPointsEntry
+from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 from app.services.activity_points import LEVELS, digest
 from app.v2_models import AuditLog, Employee, Attraction
 from app.employee_numbers import employee_number
+
+
+EARNED_POINT_KINDS = ("recognition", "legacy_import", EFFICIENCY_SOURCE)
 
 
 def now():
@@ -75,10 +79,22 @@ def balances(db, employee_id):
         ActivityLot.highest_employee_id == employee_id, ActivityLot.state == 'open').scalar_subquery()
     balance, earned, frozen = db.query(
         func.coalesce(func.sum(ActivityPointsEntry.delta), 0),
-        func.coalesce(func.sum(case((ActivityPointsEntry.kind.in_(['recognition', 'legacy_import']), ActivityPointsEntry.delta), else_=0)), 0),
+        func.coalesce(func.sum(case((ActivityPointsEntry.kind.in_(EARNED_POINT_KINDS), ActivityPointsEntry.delta), else_=0)), 0),
         holds,
     ).filter(ActivityPointsEntry.employee_id == employee_id).one()
     return {'balance': int(balance), 'earned': int(earned), 'frozen': int(frozen), 'available': int(balance - frozen)}
+
+
+def available_points_for_employees(db, employee_ids):
+    if not employee_ids:
+        return {}
+    ledger = db.query(ActivityPointsEntry.employee_id.label("employee_id"), func.sum(ActivityPointsEntry.delta).label("total")).filter(
+        ActivityPointsEntry.employee_id.in_(employee_ids)).group_by(ActivityPointsEntry.employee_id).subquery()
+    holds = db.query(ActivityLot.highest_employee_id.label("employee_id"), func.sum(ActivityLot.highest_price).label("total")).filter(
+        ActivityLot.highest_employee_id.in_(employee_ids), ActivityLot.state == "open").group_by(ActivityLot.highest_employee_id).subquery()
+    rows = db.query(Employee.id, func.coalesce(ledger.c.total, 0) - func.coalesce(holds.c.total, 0)).outerjoin(
+        ledger, ledger.c.employee_id == Employee.id).outerjoin(holds, holds.c.employee_id == Employee.id).filter(Employee.id.in_(employee_ids))
+    return dict(rows.all())
 
 
 def audit(db, user, event, action, detail):

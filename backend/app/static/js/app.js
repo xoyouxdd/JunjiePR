@@ -55,6 +55,7 @@ configureViews({
   warehouse: openWarehouse,
   operations: renderOperations,
   register: renderRegister,
+  quarterlyEfficiency: async()=> (await import('./app/quarterly-efficiency.js')).renderQuarterlyEfficiency(),
   absence: renderAbsence,
   entries: renderEntries,
   review: renderFrontlineReview,

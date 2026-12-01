@@ -21,6 +21,7 @@ from sqlalchemy.pool import StaticPool
 from app.database.connection import Base, get_db
 from app.database.reference_data import seed_reference_data
 from app.routers import governance, statistics
+from app.services.employment import retain_deleted_employment
 from app.services.monthly_ranks import (
     backfill_closed_rankings, build_month_comment, capture_month_ranks, member_month_query_context, member_month_rank, rank_band,
     sealed_self_score,
@@ -109,6 +110,32 @@ def close(client, circle_id, month=MONTH):
     response = client.post(f"/api/month-closes/{month}/close",
                            json={"attraction_id": circle_id, "reason": "段位隔离验证"})
     assert response.status_code == 200, response.text
+
+
+def test_only_archived_supervisor_does_not_delay_other_circles(system):
+    db, client, circles, _, make, _, _, _ = system
+    active = make("active-supervisor", "SUPERVISOR", points=8)
+    archived = make("archived-supervisor", "SUPERVISOR", circle=1, points=14)
+    close(client, circles[1].id)
+    archived.account_deleted_at = datetime.now()
+    archived.terminated_on = archived.account_deleted_at.date().isoformat()
+    archived.is_active = False
+    retain_deleted_employment(archived, disabled_at=datetime(2026, 10, 28))
+    db.commit()
+    assert sealed_self_score(db, MONTH, archived.id).status == "waiting_global"
+
+    reopened = client.post(f"/api/month-closes/{MONTH}/reopen",
+                           json={"attraction_id": circles[1].id, "reason": "归档口径复核"})
+    assert reopened.status_code == 200, reopened.text
+    close(client, circles[0].id)
+    assert sealed_self_score(db, MONTH, active.id).cohort_size == 1
+
+    close(client, circles[1].id)
+    snapshot = sealed_self_score(db, MONTH, archived.id)
+    assert (snapshot.status, snapshot.total_score, snapshot.tier) == ("archived", 14, None)
+    assert sealed_self_score(db, MONTH, active.id).cohort_size == 1
+    rank = member_month_rank(db, MONTH, archived)
+    assert rank["status"] == "excluded" and "停用后已删除" in rank["message"]
 
 
 def test_close_freezes_separate_populations_and_self_only_api(system):

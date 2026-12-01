@@ -271,7 +271,7 @@ def export_report(data, theme, sections, excellent_ids, notes, birthday, photos,
     put(root, "scope", "\n".join(wrap(scope, 535, 24)))
     put(root, "status", status)
     if "overview" in sections:
-        root, rels = report.add("overview", f'本月确认认可{summary["recognition_count"]}条' if theme == 'forest' else '月度数据概览', f'{scope}  实际加分{summary["recognition_score"]}，实际扣分{summary["deduction_score"]}，LOA排除{data["loa_count"]}人', "认可率按记录数计算，可超过100%，不代表人员覆盖率。")
+        root, rels = report.add("overview", f'本月确认认可{summary["recognition_count"]}条' if theme == 'forest' else '月度数据概览', f'{scope}  实际加分{summary["recognition_score"]}，实际扣分{summary["deduction_score"]}，LOA排除{data["loa_count"]}人', "认可率按计分人员的确认认可次数计算，可超过100%。")
         put(root, "hero", summary["recognition_count"])
         put(root, "metrics", f'{summary["employee_count"]} 人\n{summary["deduction_count"]} 条有效减分\n认可率 ' + (f'{summary["recognition_rate"]}%' if summary["recognition_rate"] is not None else "不适用"))
         totals = Counter()
@@ -312,7 +312,7 @@ def export_report(data, theme, sections, excellent_ids, notes, birthday, photos,
             root, rels = report.add('stats-trend', '认可统计与趋势', scope, '认可率可超过100%；缺失月份留空，未月结月份标为草稿。')
             report.fill_table(root, headers, pages[0], [330,230,360,232])
         else:
-            report.tables(headers, rows, "认可统计", "非LOA统计人数；认可率可超过100%")
+            report.tables(headers, rows, "认可统计", "认可率按计分人员的确认认可次数计算")
         if trend:
             if not combined:
                 _, rels = report.add("trend", "认可率趋势", scope, "同一报告范围，缺失值留空，未月结月份为草稿。")

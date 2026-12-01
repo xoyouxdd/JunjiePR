@@ -139,6 +139,24 @@ class EmployeeNumberHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
 
 
+class EmployeeAccountChange(Base):
+    """Reversible HR openings and internship conversions without storing credentials."""
+
+    __tablename__ = "hr_employee_account_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
+    duplicate_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"))
+    kind: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(100))
+    old_no: Mapped[str | None] = mapped_column(String(50))
+    new_no: Mapped[str] = mapped_column(String(50))
+    attraction_id: Mapped[int | None] = mapped_column(ForeignKey("attractions.id"), index=True)
+    snapshot_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class EmployeeLOAPeriod(Base):
     __tablename__ = "employee_loa_periods"
     __table_args__ = (Index("ix_employee_loa_lookup", "employee_id", "starts_on", "ends_on", "status"),)
@@ -885,6 +903,7 @@ class MonthClosure(Base):
     closed_by_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     close_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    uses_archive_statistics: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     reopened_by: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
     reopened_by_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     reopened_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -61,12 +61,22 @@ def report_data(db, month, attraction_id=None, *, with_trend=True):
         return [{"attraction_name": names[c], "category": role, "type": type_name, "count": count} for (c, role, type_name), count in sorted(counts.items())]
     issuers = Counter((r.recognizer_employee_id, r.recognizer_name) for r in recs)
     issuer_rows = [{"employee_id": eid, "name": name, "count": n} for (eid, name), n in sorted(issuers.items(), key=lambda x: (-x[1], x[0][0]))]
+    score_circle_by_employee = {row["employee_id"]: row["attraction_id"] for row in scores}
+    population_by_circle = Counter(score_circle_by_employee.values())
+    recognition_by_circle = Counter(row.home_attraction_id for row in recs)
+    scoring_recognition_by_circle = Counter(
+        row.home_attraction_id for row in recs
+        if score_circle_by_employee.get(row.employee_id) == row.home_attraction_id
+    )
     circle_rows = []
     for cid in sorted(ids):
-        n = sum(r["attraction_id"] == cid for r in scores)
-        count = sum(r.home_attraction_id == cid for r in recs)
+        n = population_by_circle[cid]
+        count = scoring_recognition_by_circle[cid]
         closure = month_closure_scope(db, month, cid)
-        circle_rows.append({"id": cid, "name": names[cid], "employee_count": n, "recognition_count": count, "recognition_rate": round(count / n * 100, 2) if n else None, "closed": bool(closure and closure.status == "closed")})
+        circle_rows.append({"id": cid, "name": names[cid], "employee_count": n,
+                            "recognition_count": recognition_by_circle[cid], "scoring_recognition_count": count,
+                            "recognition_rate": round(count / n * 100, 2) if n else None,
+                            "closed": bool(closure and closure.status == "closed")})
     snapshots = {r.employee_id: r for r in db.query(EmployeeMonthOrganizationSnapshot).filter(EmployeeMonthOrganizationSnapshot.score_month == month).all()}
     memberships = {r.employee_id: r.group_id for r in db.query(GroupMembership).filter(GroupMembership.starts_on <= end, or_(GroupMembership.ends_on.is_(None), GroupMembership.ends_on >= end), GroupMembership.status == "active").order_by(GroupMembership.starts_on, GroupMembership.id).all()}
     groups = {r.id: r for r in db.query(WorkGroup).all()}
@@ -91,9 +101,17 @@ def report_data(db, month, attraction_id=None, *, with_trend=True):
             rows.sort(key=lambda r: (-r["total_score"], r["employee_no"]))
             rankings.append({"attraction_id": cid, "attraction_name": names[cid], "category": category, "rows": [{**r, "rank": i + 1} for i, r in enumerate(rows)]})
     candidates = [{**r, "recommendation": "月度PR排名候选"} for ranking in rankings for r in ranking["rows"][:3]]
-    count = len(recs)
-    population = len(scores)
-    data = {"month": month, "attraction_id": attraction_id, "scope_name": names.get(attraction_id, "全部景点圈"), "generated_at": datetime.now().isoformat(timespec="seconds"), "draft": not all(r["closed"] for r in circle_rows), "organization_basis": stats["organization_basis"], "summary": {**stats["summary"], "employee_count": population, "recognition_count": count, "deduction_count": len(deductions), "recognition_rate": round(count / population * 100, 2) if population else None}, "circles": circle_rows, "recognitions": classification(recs, "recognition"), "deductions": classification(deduction_objects, "deduction"), "deduction_statuses": dict(Counter(r["business_status"] for r in deduction_rows)), "issuers": issuer_rows, "groups": group_rows, "rankings": rankings, "candidates": candidates, "loa_count": len([r for r in [*stats["loa_rows"], *supervisor_stats["loa_rows"]] if r["attraction_id"] in ids]), "warnings": ["未月结标为草稿；无封存快照的员工使用当前归属。", "分类图为有效记录次数，不代表实际计分。", "认可率=确认认可数÷非LOA统计人数×100%，可超过100%。", "发放排名按签卡人归属，不重复累计代录人。"]}
+    count = sum(scoring_recognition_by_circle.values())
+    population = sum(population_by_circle.values())
+    summary = {
+        **stats["summary"],
+        "employee_count": population,
+        "recognition_count": len(recs),
+        "scoring_recognition_count": count,
+        "deduction_count": len(deductions),
+        "recognition_rate": round(count / population * 100, 2) if population else None,
+    }
+    data = {"month": month, "attraction_id": attraction_id, "scope_name": names.get(attraction_id, "全部景点圈"), "generated_at": datetime.now().isoformat(timespec="seconds"), "draft": not all(r["closed"] for r in circle_rows), "organization_basis": stats["organization_basis"], "summary": summary, "circles": circle_rows, "recognitions": classification(recs, "recognition"), "deductions": classification(deduction_objects, "deduction"), "deduction_statuses": dict(Counter(r["business_status"] for r in deduction_rows)), "issuers": issuer_rows, "groups": group_rows, "rankings": rankings, "candidates": candidates, "loa_count": len([r for r in [*stats["loa_rows"], *supervisor_stats["loa_rows"]] if r["attraction_id"] in ids]), "warnings": ["未月结标为草稿；无封存快照的员工使用当前归属。", "分类图为有效记录次数，不代表实际计分。", "认可率=计分人员的确认认可次数÷计分人数×100%，可超过100%。", "发放排名按签卡人归属，不重复累计代录人。"]}
     # Restrict score totals to real employee circles, as with the trend endpoint.
     for field in ("recognition_score", "attendance_score", "deduction_score", "total_score"):
         data["summary"][field] = round(sum(r[field] for r in scores), 2)

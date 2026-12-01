@@ -14,7 +14,9 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.v2_models import AttendanceMonthlyScore, Employee, EmployeeLOAPeriod, EmployeeMonthOrganizationSnapshot
+from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
+from app.services.quarterly_efficiency_points import reconcile_loa_change
+from app.v2_models import AttendanceMonthlyScore, Employee, EmployeeLOAPeriod, EmployeeMonthOrganizationSnapshot, RecognitionRecord
 from app.services.attendance import recalculate_attendance
 
 
@@ -50,8 +52,12 @@ def open_horizon(db: Session, employee_id: int, starts_on: date, today: date, *e
         .scalar()
     )
     candidates = [starts_on, today, *extra_dates]
-    if latest_month:
-        candidates.append(date.fromisoformat(f"{latest_month}-01"))
+    latest_efficiency_month = db.query(func.max(RecognitionRecord.recognition_month)).filter(
+        RecognitionRecord.employee_id == employee_id, RecognitionRecord.source == EFFICIENCY_SOURCE,
+        RecognitionRecord.status == "confirmed").scalar()
+    for month in (latest_month, latest_efficiency_month):
+        if month:
+            candidates.append(date.fromisoformat(f"{month}-01"))
     return max(candidates).replace(day=1)
 
 
@@ -115,10 +121,16 @@ def _check_months(db: Session, employee: Employee, months: tuple[str, ...], oper
             EmployeeMonthOrganizationSnapshot.score_month.in_(months),
         ).all()
     } if months else {}
+    efficiency_scopes = db.query(RecognitionRecord.recognition_month, RecognitionRecord.home_attraction_id).filter(
+        RecognitionRecord.employee_id == employee.id, RecognitionRecord.recognition_month.in_(months),
+        RecognitionRecord.source == EFFICIENCY_SOURCE, RecognitionRecord.status == "confirmed").distinct().all() if months else []
     for month in months:
         gate(db, month, employee.attraction_id, operation)
         if month in snapshot_scopes and snapshot_scopes[month] != employee.attraction_id:
             gate(db, month, snapshot_scopes[month], operation)
+    for month, attraction in efficiency_scopes:
+        if attraction not in (employee.attraction_id, snapshot_scopes.get(month, employee.attraction_id)):
+            gate(db, month, attraction, operation)
 
 
 def create_period(
@@ -186,3 +198,4 @@ def recalculate_changed_months(db: Session, employee: Employee, months: tuple[st
     db.flush()
     for month in sorted(months):
         recalculate_attendance(db, employee, month)
+    reconcile_loa_change(db, employee.id, months)

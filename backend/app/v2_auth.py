@@ -99,7 +99,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> V2User:
     return session_user(db, raw_token, request.url.path)
 
 
-def session_user(db: Session, raw_token: str, path: str) -> V2User:
+def session_user(db: Session, raw_token: str, path: str, *, maintain: bool = True) -> V2User:
     """Resolve a regular login without depending on a request or ASGI scope."""
     if not raw_token:
         raise HTTPException(401, "请先登录")
@@ -107,7 +107,7 @@ def session_user(db: Session, raw_token: str, path: str) -> V2User:
     if not session or session.expires_at <= datetime.now():
         raise HTTPException(401, "登录已过期，请重新登录")
     account = db.get(UserAccount, session.account_id)
-    if account and account.enabled:
+    if maintain and account and account.enabled:
         from app.services.employee_types import enforce_account_expiry
         if enforce_account_expiry(db, account.employee_id):
             raise HTTPException(401, '实习已到期，账号已停用')
@@ -116,7 +116,8 @@ def session_user(db: Session, raw_token: str, path: str) -> V2User:
     employee = db.get(Employee, account.employee_id)
     if not employee or not employee.is_active:
         raise HTTPException(401, "员工账号已停用")
-    maybe_process_role_expirations(db)
+    if maintain:
+        maybe_process_role_expirations(db)
     user = load_user_identity(db, employee, account)
     if account.must_change_password and path not in {"/api/me", "/api/password", "/api/logout"}:
         raise HTTPException(
@@ -124,10 +125,15 @@ def session_user(db: Session, raw_token: str, path: str) -> V2User:
             detail={"code": "PASSWORD_CHANGE_REQUIRED", "message": "请先修改密码后再使用系统功能"},
         )
     now = datetime.now()
-    if not session.last_seen_at or session.last_seen_at <= now - SESSION_TOUCH_INTERVAL:
+    if maintain and (not session.last_seen_at or session.last_seen_at <= now - SESSION_TOUCH_INTERVAL):
         session.last_seen_at = now
         db.commit()
     return user
+
+
+def revalidate_user(db: Session, request: Request) -> V2User:
+    """Recheck a regular login inside a write transaction without committing it."""
+    return session_user(db, request.cookies.get("rc_v2_session", ""), request.url.path, maintain=False)
 
 
 def require_permissions(*permission_codes: str):

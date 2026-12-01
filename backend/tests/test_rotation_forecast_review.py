@@ -276,9 +276,14 @@ def test_overnight_post_schedule_keeps_date_and_closes_at_the_exact_workday_time
     S.tick_attraction(r.attraction_id)
     assert board(r)['lines'][0]['posts'][1]['open']
     act(r, {'action': 'post', 'line': 'A', 'i': 1, 'open': False, 'closeAt': '00:20:00', 'day_offset': 1})
+    scheduled = board(r)['lines'][0]
+    assert scheduled['posts'][1]['occ'] is None
+    clocks = (scheduled['sortAt'], scheduled.get('previousSortAt'))
     with r.factory() as db, S.transaction(db):
         S.set_sim_clock(S.load_config(db, r.attraction_id), '2026-10-05', 20, paused=True)
     S.tick_attraction(r.attraction_id)
-    assert not board(r)['lines'][0]['posts'][1]['open'] and board(r)['lines'][0]['sortAt'] == 1460
+    closed = board(r)['lines'][0]
+    assert not closed['posts'][1]['open']
+    assert (closed['sortAt'], closed.get('previousSortAt')) == clocks
     with pytest.raises(S.ActionError, match='轮岗结束'):
         act(r, {'action': 'post', 'line': 'A', 'i': 1, 'open': True, 'openAt': '03:00:00', 'day_offset': 1})

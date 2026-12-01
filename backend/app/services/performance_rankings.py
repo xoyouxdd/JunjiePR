@@ -15,6 +15,7 @@ from app.date_utils import months_between, parse_iso_date
 from app.organization_queries import group_display_metadata_bulk
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, LEADER_CODES
 from app.score_policy import loa_month_exclusion
+from app.services.activities import EARNED_POINT_KINDS
 from app.v2_models import Attraction, AttendanceMonthlyScore, DeductionRecord, DeductionType, Employee, GroupMembership, RecognitionRecord, RecognitionType, Role, SickLeaveRecord
 from app.services.attendance import ensure_month_attendance
 from app.services.issuer_rankings import issuer_ranking_payload
@@ -156,7 +157,7 @@ def pr_ranking_payload(
         entry = ActivityPointsEntry
         rows = db.query(entry.employee_id, func.sum(entry.delta), func.count(entry.id)).filter(
             entry.employee_id.in_(employee_ids),
-            entry.kind.in_(("recognition", "legacy_import")),
+            entry.kind.in_(EARNED_POINT_KINDS),
             entry.business_date.between(start.isoformat(), end_iso),
         ).group_by(entry.employee_id)
         for employee_id, score, count in rows:

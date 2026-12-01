@@ -28,6 +28,7 @@ def _init_db_unlocked() -> None:
     ensure_directories()
     from app import v2_models  # noqa: F401
     from app import activity_points_models  # noqa: F401
+    from app import quarterly_efficiency_models  # noqa: F401
     from app import activities_models  # noqa: F401
     from app import video_models  # noqa: F401
     from app import learning_models  # noqa: F401

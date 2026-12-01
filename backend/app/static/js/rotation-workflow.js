@@ -117,7 +117,7 @@ async function workflowToggle101(){
   }
   const on=!day.mode101Active,date=day.date,snapshot=day.forecastSnapshot;
   const names=day.lines.flatMap(line=>line.posts.filter(post=>post.mode101||['塔台','塔协','塔台协助'].includes(post.name.replace(/\s/g,''))).map(post=>`${line.id} · ${post.name}`));
-  confirmBox(on?'开启 101 模式？':'结束 101 模式？',`<p>${on?'塔台、塔协将暂停参与顺推，岗位人员置灰。':'置灰人员进入待恢复状态，等待后续推岗恢复。'}</p><p>${names.map(esc).join('、')}</p>`,on?'确认开启':'确认结束',async()=>{
+  confirmBox(on?'开启 101 模式？':'结束 101 模式？',`<p>${on?'塔台、塔协将暂停参与顺推，岗位人员置灰。':'待下线优先接替，表头不变；其余按标记恢复。'}</p><p>${names.map(esc).join('、')}</p>`,on?'确认开启':'确认结束',async()=>{
     if(RT.mode101SwitchPending)return false;
     if(RT.data?.day?.date!==date||RT.data.day.forecastSnapshot!==snapshot){toast('站位已变化，请重新核对 101 模式',true);return true;}
     RT.mode101SwitchPending=true;RT.render();

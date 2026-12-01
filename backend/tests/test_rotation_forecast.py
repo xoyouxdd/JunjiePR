@@ -1,4 +1,6 @@
 """Version 2 semantics; no application startup, config edits or service restart."""
+
+from app.rotation.commands import configure_mode101
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -104,14 +106,14 @@ def test_101_target_can_be_edited_and_replacement_starts_at_tower():
     tower, first, second, tail = line['posts']
     tower['name'] = '塔台'
     mode101.toggle(e, True, 600, 'test')
-    mode101.configure(e, {'action': 'mode101_target', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_target', 'post_key': tower['key'],
                           'target_post_key': second['key']}, 600, 'test')
     assert tower['mode101']['target'] == second['key']
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': tower['key'], 'pid': 'A1'}, 600, 'test')
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': tower['key'], 'pid': 'A1'}, 600, 'test')
     assert occupants(e) == ['A1', 'A0', 'A2', 'A3']
     assert tower['mode101']['target'] == tower['key']
     assert line['sortAt'] == 435
-    mode101.configure(e, {'action': 'mode101_target', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_target', 'post_key': tower['key'],
                           'target_post_key': tail['key']}, 600, 'test')
     mode101.toggle(e, False, 601, 'test')
     push = {'owner': 'new0', 'line': 'A', 'kind': 'push'}
@@ -130,21 +132,21 @@ def test_101_drag_from_fixed_post_keeps_the_marker_with_the_post():
     e.P['A0']['entrySortAt'] = 480
     e.P['B1']['entrySortAt'] = 500
     mode101.toggle(e, True, 600, 'test')
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': tower['key'],
                           'destination_post_key': normal['key'], 'pid': 'A0'}, 601, 'test')
     assert tower['occ'] == 'B1' and normal['occ'] == 'A0'
     assert e.held('B1') and not e.held('A0')
     assert e.P['A0']['line'] == 'B' and e.P['B1']['line'] == 'A'
     assert e.P['B1']['entrySortAt'] == 480 and e.P['A0']['entrySortAt'] == 500
 
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': tower['key'],
                           'destination_post_key': assist['key'], 'pid': 'B1'}, 602, 'test')
     assert tower['occ'] == 'B0' and assist['occ'] == 'B1'
     assert e.held('B0') and e.held('B1')
     assert tower['mode101']['target'] == tower['key'] and assist['mode101']['target'] == assist['key']
 
     F.remove(e, e.P['B2'], 603)
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': assist['key'],
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': assist['key'],
                           'destination_post_key': vacant['key'], 'pid': 'B1'}, 603, 'test')
     assert assist['occ'] is None and mode101.fixed(assist)
     assert vacant['occ'] == 'B1' and not e.held('B1')
@@ -152,10 +154,10 @@ def test_101_drag_from_fixed_post_keeps_the_marker_with_the_post():
 
 
 @pytest.mark.parametrize('mode,exit_pid,expected,sort_time', [
-    ('push_off', 'A2', [None, 'A0', 'A1', 'A3'], 435),
+    ('push_off', 'A3', [None, 'A0', 'A1', 'A2'], 600),
     ('push', 'A3', [None, 'A0', 'A1', 'A2'], 600),
 ])
-def test_withdrawal_can_push_the_longest_standing_off_duty_worker(mode, exit_pid, expected, sort_time):
+def test_withdrawal_pushes_the_earliest_finishing_worker(mode, exit_pid, expected, sort_time):
     e = fixture((4,))
     e.S['lateShiftsByDay'] = {e.d['date']: []}
     e.P['A2'].update(end=625, continuousStart=None, lineStart=450)

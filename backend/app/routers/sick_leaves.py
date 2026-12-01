@@ -213,7 +213,7 @@ async def create_sick_leave(
             occurred_on=leave_start_date,
         )
         if existing_pending_material:
-            raise_pending_material_conflict(existing_pending_material)
+            raise_pending_material_conflict(existing_pending_material, user)
         first_statement = statement_upgrade_candidate(db, target.id, violation_type.id, leave_start_date)
         if first_statement:
             checked_upgrade_reviewer(db, violation_reviewer_id)

@@ -64,6 +64,7 @@ def search_employee_targets(
     limit: int = 30,
     role_codes: tuple[str, ...] = ("CM", "TR"),
     include_intern: bool = False,
+    require_active_circle: bool = False,
 ) -> dict:
     """Return active, enabled targets of the given base roles in one bounded SQLite query."""
     if not role_codes or not set(role_codes) <= SCORED_BASE_CODES:
@@ -78,6 +79,7 @@ def search_employee_targets(
         "pattern": f"%{escaped}%",
         "prefix": f"{escaped}%",
         "attraction_id": attraction_id,
+        "require_active_circle": require_active_circle,
         "limit": max(1, min(int(limit or 30), 500)),
     }
     rows = db.execute(
@@ -118,6 +120,7 @@ def search_employee_targets(
             LEFT JOIN work_groups wg ON wg.id = rm.group_id
             WHERE e.is_active = 1
               AND (:attraction_id IS NULL OR e.attraction_id = :attraction_id)
+              AND (:require_active_circle = 0 OR (a.active = 1 AND a.employee_circle = 1))
               AND (
                   :keyword = ''
                   OR e.name LIKE :pattern ESCAPE '!'

@@ -445,11 +445,18 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         if 'roster_sick' in body:
             restore_roster_sick(db, eng, pid, body['roster_sick'], now, actor)
         elif body.get('person_context') is not None:
+            if not isinstance(body['person_context'], dict):
+                raise ActionError('人员状态信息无效，请重新选择')
             p = eng.person(pid)
             L, i = eng.find_post(pid) if p['state'] == 'onpost' else (None, None)
             context = {'state': p['state'], 'readyAt': p.get('readyAt'),
                        'sequence': p.get('confirmationSequence', 0), 'line': L['id'] if L else None,
                        'postIndex': i}
+            if 'date' in body['person_context']:
+                context['date'] = eng.d['date']
+            for key in ('requestedExit', 'role', 'start', 'end', 'initialPool', 'manualPaused'):
+                if key in body['person_context']:
+                    context[key] = bool(p.get(key)) if key == 'manualPaused' else p.get(key)
             if context != body['person_context']:
                 raise S.ConfirmationConflict('人员状态或岗位已变化，请重新拖拽')
         F.pool(eng, pid, body.get('pool'), now, actor, repeat_meal=body.get('repeat_meal') is True)
@@ -669,7 +676,8 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act == 'mode101':
         mode101.toggle(eng, S.action_boolean(body, 'on'), now, actor)
     elif act in {'mode101_target', 'mode101_swap'}:
-        mode101.configure(eng, body, now, actor)
+        from app.rotation.commands import configure_mode101
+        configure_mode101(eng, body, now, actor)
     elif act == 'set_close':
         clock_value(body.get('close'))
         eng.act_set_close(body['close'], now, actor)
