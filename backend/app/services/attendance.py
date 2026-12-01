@@ -11,6 +11,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import HTTPException
 from sqlalchemy import or_, text
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from app.date_utils import month_bounds
@@ -173,14 +174,8 @@ def recalculate_attendance(db: Session, employee: Employee, month: str) -> Atten
     final, total_deduction = calculate_attendance_score(
         eligible, charged_days, base=base, bonus=bonus, daily=daily, threshold=threshold,
     )
-    row = (
-        db.query(AttendanceMonthlyScore)
-        .filter(AttendanceMonthlyScore.employee_id == employee.id, AttendanceMonthlyScore.attendance_month == month)
-        .first()
-    )
-    if not row:
-        row = AttendanceMonthlyScore(employee_id=employee.id, attendance_month=month)
-        db.add(row)
+    monthly_score = db.query(AttendanceMonthlyScore).filter_by(employee_id=employee.id, attendance_month=month)
+    row = monthly_score.first()
     next_values = {
         "month_end_role_id": end_role.id if end_role else None,
         "eligible": eligible,
@@ -195,7 +190,16 @@ def recalculate_attendance(db: Session, employee: Employee, month: str) -> Atten
     }
     # Skip the write (and flush) when nothing changed so read paths such as
     # the dashboard do not turn repeated refreshes into database writes.
-    if row.id is None or any(getattr(row, name) != value for name, value in next_values.items()):
+    if row is None:
+        # Concurrent first reads of the same month may both find no row. Keep
+        # the row the winning transaction saved instead of failing or replacing it.
+        create = insert(AttendanceMonthlyScore).values(
+            employee_id=employee.id, attendance_month=month, calculated_at=datetime.now(), **next_values,
+        )
+        db.flush()
+        db.execute(create.on_conflict_do_nothing(index_elements=["employee_id", "attendance_month"]))
+        return monthly_score.one()
+    if any(getattr(row, name) != value for name, value in next_values.items()):
         for name, value in next_values.items():
             setattr(row, name, value)
         row.calculated_at = datetime.now()

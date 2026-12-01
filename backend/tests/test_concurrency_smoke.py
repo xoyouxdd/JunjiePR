@@ -7,9 +7,10 @@ from PIL import Image
 import os
 from pathlib import Path
 import tempfile
-from threading import Barrier
+from threading import Barrier, Lock
 
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 
 TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="recognition-concurrency-test-"))
@@ -19,9 +20,9 @@ os.environ["RECOGNITION_TEST_DEFAULT_PASSWORD"] = "1234"
 os.environ["RECOGNITION_TEST_ADMIN_PASSWORD"] = "HR123"
 
 from app.main import app  # noqa: E402
-from app.database.connection import SessionLocal
+from app.database.connection import SessionLocal, engine
 from app.v2_crypto import hash_password  # noqa: E402
-from app.v2_models import Employee, RecognitionRecord, UserAccount  # noqa: E402
+from app.v2_models import AttendanceMonthlyScore, Employee, RecognitionRecord, UserAccount  # noqa: E402
 
 
 def login(client: TestClient, account: str) -> None:
@@ -97,6 +98,42 @@ def create_pending_self_recognition() -> int:
         assert response.status_code == 200, response.text
         assert response.json()["record"]["status"] == "pending"
         return response.json()["record"]["id"]
+
+
+def test_concurrent_dashboard_requests_share_the_first_attendance_row() -> None:
+    month = "2026-01"
+    barrier = Barrier(2)
+    guard = Lock()
+    reads = 0
+
+    def align_initial_queries(_connection, _cursor, statement, parameters, *_):
+        nonlocal reads
+        if ("FROM attendance_monthly_scores" not in statement
+                or "WHERE attendance_monthly_scores.employee_id = ?" not in statement
+                or month not in parameters):
+            return
+        with guard:
+            reads += 1
+            should_wait = reads <= 2
+        if should_wait:
+            barrier.wait(timeout=10)
+
+    with TestClient(app) as client:
+        login(client, "CMTEST01")
+        employee_id = client.get("/api/me").json()["id"]
+        with SessionLocal() as db:
+            assert db.query(AttendanceMonthlyScore).filter_by(employee_id=employee_id, attendance_month=month).count() == 0
+        event.listen(engine, "after_cursor_execute", align_initial_queries)
+        try:
+            responses = concurrent_calls(2, lambda: client.get("/api/dashboard", params={"month": month}))
+        finally:
+            event.remove(engine, "after_cursor_execute", align_initial_queries)
+
+    assert reads >= 2
+    assert [response.status_code for response in responses] == [200, 200]
+    assert responses[0].json() == responses[1].json()
+    with SessionLocal() as db:
+        assert db.query(AttendanceMonthlyScore).filter_by(employee_id=employee_id, attendance_month=month).count() == 1
 
 
 def test_concurrent_recognition_submission_is_idempotent() -> None:
