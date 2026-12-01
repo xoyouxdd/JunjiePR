@@ -2,7 +2,9 @@
   {"version": "2026.12.01.1", "date": "2026-12-01", "status": "candidate", "items": [
     {"summary": "轮岗待办与看板同步", "detail": "统一员工待办、轮岗看板和休息室大屏的刷新，完善断线恢复、跨端预排和并发操作核对。", "audiences": ["CM", "TR", "SUPERVISOR", "TA_SUPERVISOR", "GSM", "TA_GSM"]},
     {"summary": "季度效率加分", "detail": "主管可处理一线入口的共享文件。具备权限的 GSM 可核对适用人员和分值，并确认入账。", "audiences": ["SUPERVISOR", "GSM", "TA_GSM"]},
-    {"summary": "员工工号与账号变更核对", "detail": "在权限范围内预览和办理员工工号转换，查询变更记录，并撤销符合条件的变更。", "audiences": ["HR_CIRCLE", "SYSTEM_ADMIN"], "permissions": ["HR_MANAGE"]}
+    {"summary": "员工工号与账号变更核对", "detail": "在权限范围内预览和办理员工工号转换，查询变更记录，并撤销符合条件的变更。", "audiences": ["HR_CIRCLE", "SYSTEM_ADMIN"], "permissions": ["HR_MANAGE"]},
+    {"summary": "景点数据归档统计", "detail": "按停用及归档时间标记员工，当月归档人员可查明细。月结保留当时适用的统计口径。", "audiences": ["TA_GSM", "GSM", "AM", "OM", "HR_CIRCLE", "SYSTEM_ADMIN"], "permissions": ["DATA_VIEW"]},
+    {"summary": "公告修订提示", "detail": "查看有权阅读的更新版本时，可核对变动的内容、图片和附件。", "audiences": ["all"]}
   ]},
   {"version": "2026.11.30.1", "date": "2026-11-30", "status": "candidate", "items": [
     {"summary": "游客来信与奖励", "detail": "在职演职人员可阅读、点赞和收藏游客来信。符合条件的获奖人员可从待办抽取奖励并查看领取记录。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
