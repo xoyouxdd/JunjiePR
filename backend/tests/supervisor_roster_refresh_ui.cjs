@@ -206,6 +206,7 @@ async function checkReviewDetailsPagination(browser,base){
     const next=detail.getByRole('button',{name:'下一页',exact:true});
     const previous=detail.getByRole('button',{name:'上一页',exact:true});
     const names=detail.locator('tbody td:first-child strong');
+    const waitForRow=id=>names.filter({hasText:new RegExp('^签卡 '+id+'$')}).waitFor();
     const collected=[];
     await detail.getByText('本页 50 条 · 共 501 条',{exact:true}).waitFor();
     assert(await previous.isDisabled());
@@ -213,7 +214,7 @@ async function checkReviewDetailsPagination(browser,base){
     pending=rows.filter(row=>row.id!==1&&row.id!==50);
     for(let number=1;number<=10;number++){
       await next.click();
-      await detail.getByText('签卡 '+(number*50+1),{exact:true}).waitFor();
+      await waitForRow(number*50+1);
       collected.push(...await names.allTextContents());
     }
     assert.deepEqual(collected,rows.map(row=>row.employee_name));
@@ -221,16 +222,16 @@ async function checkReviewDetailsPagination(browser,base){
     assert.deepEqual(await names.allTextContents(),['签卡 501']);
     assert.equal(await page.locator('.action-count b').textContent(),'499');
     await previous.click();
-    await detail.getByText('签卡 451',{exact:true}).waitFor();
+    await waitForRow(451);
     assert.deepEqual(await names.allTextContents(),rows.slice(450,500).map(row=>row.employee_name));
     pending=pending.filter(row=>row.id!==501);
     await next.click();
     await detail.getByText('此方向已无待复核签卡',{exact:true}).waitFor();
     await detail.getByRole('button',{name:'从头查看',exact:true}).click();
-    await detail.getByText('签卡 2',{exact:true}).waitFor();
+    await waitForRow(2);
     await detail.getByRole('button',{name:'关闭',exact:true}).click();
     await opener.click();
-    await detail.getByText('签卡 2',{exact:true}).waitFor();
+    await waitForRow(2);
   }finally{
     await page.close();
   }

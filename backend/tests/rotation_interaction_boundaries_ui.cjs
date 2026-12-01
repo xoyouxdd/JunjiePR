@@ -43,7 +43,7 @@ async function ok(response){response=await response;assert(response.ok(),respons
   await place();const rejected=page.waitForResponse(response=>response.url().endsWith('/api/rotation-board/act')&&response.request().postDataJSON()?.action==='pool');
   await drop('[data-f-pool=rest]');assert.equal((await rejected).status(),409);
   assert.equal((await board()).persons.find(person=>person.pid===pid).state,'onpost');
-  releaseRead();await page.unroute('**/api/rotation-board/board');await page.evaluate(()=>RT.load());results.staleDragRejectedByServer=true;
+  releaseRead();await page.unrouteAll({behavior:'wait'});await page.evaluate(()=>RT.load());results.staleDragRejectedByServer=true;
   // Serialized metadata permits an actual current gesture without relying on a local variable.
   await begin();await page.evaluate(()=>{forecastDrag=null;});
   const moved=page.waitForResponse(response=>response.url().endsWith('/api/rotation-board/act')&&response.request().postDataJSON()?.action==='pool');

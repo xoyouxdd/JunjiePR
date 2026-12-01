@@ -1,7 +1,13 @@
 'use strict';
 // Shared real-data presentation; screen devices never receive management controls.
 const workflowExpandedShifts = new Set();
+function rememberWorkflowShift(group){
+  if(group.open)workflowExpandedShifts.add(group.dataset.workflowShift);
+  else workflowExpandedShifts.delete(group.dataset.workflowShift);
+}
 function workflowShiftGroups(list,chip,day,view){
+  // A refresh can replace the details element before its queued toggle event.
+  document.querySelectorAll('#rtApp [data-workflow-shift]').forEach(rememberWorkflowShift);
   const groups=new Map();
   for(const p of list){const key=JSON.stringify([p.start,p.end]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(p);}
   return `<div class="rt-shift-groups">${[...groups.values()].sort((a,b)=>a[0].start-b[0].start||a[0].end-b[0].end).map(people=>{
@@ -174,7 +180,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   const host=document.getElementById('rtApp');if(!host)return;
   host.addEventListener('toggle',event=>{
     const group=event.target;if(!group.matches?.('[data-workflow-shift]')||!group.isConnected)return;
-    if(group.open)workflowExpandedShifts.add(group.dataset.workflowShift);else workflowExpandedShifts.delete(group.dataset.workflowShift);
+    rememberWorkflowShift(group);
   },true);
   host.addEventListener('click',event=>{
     if(!forecastOperator()||!RT.data?.day)return;

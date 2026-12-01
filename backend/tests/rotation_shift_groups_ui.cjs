@@ -25,6 +25,10 @@ const {chromium}=require('./support/browser-runtime.cjs');
   assert.equal(await large.locator('.rt-chips').evaluate(el=>getComputedStyle(el).maxHeight),'none');
   for(const width of [320,1440]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);const rects=await large.locator('.rt-chip').evaluateAll(xs=>xs.map(x=>{const r=x.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,height:r.height}}));assert(rects.every(r=>r.height>=30));assert(!rects.some((a,i)=>rects.slice(i+1).some(b=>Math.min(a.right,b.right)>Math.max(a.left,b.left)+1&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top)+1)),'cards overlap');}
   await large.locator('summary').click();await page.waitForFunction(()=>document.querySelectorAll('.rt-shift-group[open]').length===0);await page.evaluate(()=>drawShiftTest());assert.equal(await large.evaluate(el=>el.open),false,'collapsed state lost on refresh');
+  // A redraw in the same turn must preserve the state before the toggle event runs.
+  const toggleAndRefresh=()=>large.locator('summary').evaluate(summary=>{summary.click();drawShiftTest();});
+  await toggleAndRefresh();assert.equal(await large.evaluate(el=>el.open),true);
+  await toggleAndRefresh();assert.equal(await large.evaluate(el=>el.open),false);
  }
  assert.deepEqual(errors,[]);console.log('PASS: full-shift grouping, counts, collapsed default, refresh state, end-time labels, drag handles and non-overlapping cards at 320/1440px');
 }finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});
