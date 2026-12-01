@@ -5,7 +5,7 @@ import { esc } from './format.js';
 import { toast } from './toast.js';
 
 async function showReleaseAnnouncement(){
-  const data=await api('/api/changelog/announcement');
+  const data=await api('/api/changelog/announcement',{viewScoped:false});
   const release=data.release;
   if(data.read||!release||!Array.isArray(release.items)||!release.items.length)return;
   const overlay=document.createElement('div');

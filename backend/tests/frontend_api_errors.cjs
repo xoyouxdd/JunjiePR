@@ -92,6 +92,18 @@ async function harness() {
   const abandoned=cancelled.context.api('/api/old-page');cancelled.controller.abort();
   await assert.rejects(abandoned,error=>error.name==='AbortError');
   assert.equal(cancelled.timers.size,0,'Navigation cancellation clears the read timer');
+  const appRead=await harness();
+  let finishAppRead;
+  appRead.response(()=>new Promise(resolve=>{finishAppRead=resolve;}));
+  const pendingAppRead=appRead.context.api('/api/changelog/announcement',{viewScoped:false});
+  const appRequest=appRead.calls[0].options;
+  appRead.controller.abort();
+  assert.equal('viewScoped' in appRequest,false,'UI-only option must not reach fetch');
+  assert.equal(appRequest.signal.aborted,false,'App-wide reads survive view changes');
+  assert.deepEqual([...appRead.timers.values()].map(timer=>timer.delay),[30000]);
+  finishAppRead({status:200,ok:true,text:async()=>'{"read":true}'});
+  assert.equal((await pendingAppRead).read,true);
+  assert.equal(appRead.timers.size,0);
   for(const method of ['GET','get']){
     const custom=await harness(),parent=new AbortController();
     let added=0,removed=0;

@@ -20,9 +20,9 @@ async function readApiBody(res){
 }
 
 async function api(url, options={}) {
-  const {redirectOnUnauthorized=true,...requestOptions}=options;
+  const {redirectOnUnauthorized=true,viewScoped=true,...requestOptions}=options;
   const reading=!requestOptions.method||requestOptions.method.toUpperCase()==='GET';
-  const parentSignal=requestOptions.signal||(reading?getViewSignal():null);
+  const parentSignal=requestOptions.signal||(reading&&viewScoped?getViewSignal():null);
   const controller=reading?new AbortController():null;let timedOut=false;
   const abort=()=>controller?.abort();
   if(reading){if(parentSignal?.aborted)controller.abort();else parentSignal?.addEventListener('abort',abort,{once:true});requestOptions.signal=controller.signal;}
