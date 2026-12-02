@@ -10,13 +10,13 @@ function context({realScheduling=false}={}) {
   const element = () => ({textContent:'', className:'', innerHTML:'', addEventListener(){},
     querySelectorAll(){return [];}, classList:{toggle(){},add(){},remove(){}}, setAttribute(){}});
   const storage = new Map();
-  const ctx = vm.createContext({location:{pathname:'/rotation-board',search:'?personal=1'}, Date, console, URLSearchParams,
+  const ctx = vm.createContext({location:{pathname:'/rotation-board',search:'?personal=1'}, Date, console, URL, URLSearchParams,
     localStorage:{getItem(){return null;}},
     sessionStorage:{setItem(k,v){storage.set(k,v);},getItem(k){return storage.get(k);},removeItem(k){storage.delete(k);}},
     AbortController, encodeURIComponent, setTimeout:()=>0, clearTimeout(){},
     // Leave the page's real whoami bootstrap waiting. Each probe installs its own transport.
     fetch:()=>new Promise(()=>{}),
-    document:{getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},
+    document:{baseURI:'http://127.0.0.1/rotation-board',getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},
       addEventListener(){},body:{hasAttribute(name){return name==='data-formal-rotation';},classList:{contains(){return false;}}}},
     window:{addEventListener(){}}, messages:[], run:null,
   });

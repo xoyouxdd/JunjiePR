@@ -15,7 +15,7 @@ ROOT = Path(__file__).parents[1]
 def test_forecast_shows_unclaimed_meal_badge_on_posts_and_pool_cards():
     script = r"""
 const fs=require('fs'),vm=require('vm'),files=JSON.parse(fs.readFileSync(0,'utf8'));
-const ctx=vm.createContext({location:{pathname:'/rotation-board'},localStorage:{getItem:()=>null},
+const ctx=vm.createContext({window:{addEventListener:()=>{}},location:{pathname:'/rotation-board'},localStorage:{getItem:()=>null},
   document:{body:{classList:{contains:()=>false}},getElementById:()=>null,addEventListener:()=>{}},isManager:()=>true});
 for(const file of files)vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(`
@@ -43,8 +43,7 @@ def test_formal_arrival_log_uses_recorded_outcomes():
     script = r"""
 const fs=require('fs'),vm=require('vm');
 const file=JSON.parse(fs.readFileSync(0,'utf8'));
-const ctx=vm.createContext({RT:{},esc:value=>String(value??''),localStorage:{getItem:()=>null},
-  document:{getElementById:()=>({addEventListener:()=>{}})},rtApi:()=>new Promise(()=>{})});
+const ctx=vm.createContext({RT:{},esc:value=>String(value??'')});
 vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(`
   const log=(type,outcome)=>detailText({type,detail:{reason:'轮岗',outcome}});
@@ -52,8 +51,8 @@ vm.runInContext(`
 `,ctx);
 process.stdout.write(JSON.stringify(ctx.output));
 """
-    manager = str(ROOT / "app/static/js/rotation.js")
-    result = subprocess.run([NODE, "-e", script], input=json.dumps(manager), encoding="utf-8", capture_output=True)
+    records = str(ROOT / "app/static/js/rotation-records.js")
+    result = subprocess.run([NODE, "-e", script], input=json.dumps(records), encoding="utf-8", capture_output=True)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == ["轮岗，结束当日轮岗", "轮岗，回休息室确认", "轮岗，出圈", "轮岗"]
 
@@ -68,7 +67,7 @@ def test_opening_status_is_visible_on_board_and_screen(state, board_label, scree
 const fs=require('fs'),vm=require('vm');
 const input=JSON.parse(fs.readFileSync(0,'utf8'));
 let screen=false;
-const ctx=vm.createContext({console,location:{pathname:'/rotation-board'},
+const ctx=vm.createContext({console,window:{addEventListener:()=>{}},location:{pathname:'/rotation-board'},
   sessionStorage:{getItem:()=>null},document:{body:{classList:{contains:()=>screen}},getElementById:()=>null,addEventListener:()=>{}},input,isManager:()=>true});
 for(const file of input.files)vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(`
