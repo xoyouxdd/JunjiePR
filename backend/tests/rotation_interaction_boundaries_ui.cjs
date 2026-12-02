@@ -21,6 +21,18 @@ async function ok(response){response=await response;assert(response.ok(),respons
   const page=await a.newPage(),errors=[],writes=[];page.on('pageerror',error=>errors.push(error.message));
   page.on('request',request=>{if(request.method()==='POST'&&request.url().endsWith('/api/rotation-board/act'))writes.push(request.postDataJSON());});
   await page.goto(base+'/rotation-board');await page.locator(`[data-f-drag="${pid}"]`).first().waitFor();
+  // After scrolling, a browser can deliver dragstart on a different card from pointerdown.
+  const captured=await page.evaluate(pid=>{
+    const pressed=document.querySelector(`[data-f-drag="${pid}"]`);
+    const neighbor=[...document.querySelectorAll('[data-f-drag]')].find(card=>card.dataset.fDrag!==pid);
+    pressed.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'mouse',button:0}));
+    const transfer=new DataTransfer();
+    neighbor.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer}));
+    const identity=JSON.parse(transfer.getData('application/x-rotation-person-context'));
+    neighbor.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:transfer}));
+    return [transfer.getData('application/x-rotation-person'),identity.pid,identity.context.state];
+  },pid);
+  assert.deepEqual(captured,[pid,pid,'rest']);results.scrolledDragKeepsPressedPerson=true;
   const begin=async()=>{await page.evaluate(()=>RT.load());await page.evaluate(pid=>{
     window.gesture=new DataTransfer();window.dragSource=document.querySelector(`[data-f-drag="${pid}"]`);
     dragSource.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:gesture}));

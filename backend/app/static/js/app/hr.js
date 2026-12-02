@@ -205,16 +205,21 @@ async function renderMonthClose(){
 function groupLeaderOptions(people,currentId,groupId,leaderType){
   const verb=leaderType==='formal'?'带':'代理';
   const label=person=>{
+    const roleLabel=[person.role_label,person.gsm_circle_name].filter(Boolean).join(' · ');
+    if(leaderType==='acting'&&person.formal_group_name)return `${person.name}（已任 ${person.formal_group_name} 主管）`;
     if(person.group_id&&person.group_id!==groupId)return `${person.name}（已${verb} ${person.group_name}）`;
-    if(groupId&&person.group_id===groupId)return `${person.name}（${person.role_label} · 当前）`;
-    return `${person.name}（${person.role_label}${leaderType==='formal'?' · 暂未带组':''}）`;
+    if(groupId&&person.group_id===groupId)return `${person.name}（${roleLabel} · 当前）`;
+    return `${person.name}（${roleLabel}${leaderType==='formal'?' · 暂未带组':''}）`;
   };
-  return `<option value="">不设置</option>${people.map(person=>`<option value="${person.id}" ${person.id===currentId?'selected':''} ${person.group_id&&person.group_id!==groupId?'disabled':''}>${esc(label(person))}</option>`).join('')}`;
+  return `<option value="">不设置</option>${people.map(person=>`<option value="${person.id}" ${person.id===currentId?'selected':''} ${((person.group_id&&person.group_id!==groupId)||(leaderType==='acting'&&person.formal_group_name))?'disabled':''}>${esc(label(person))}</option>`).join('')}`;
 }
 
 function groupLeaderFields(circle,group,reasonRequired){
   const groupId=group?group.id:null;
-  return `<label>主管<select name="supervisor_id">${groupLeaderOptions(circle.supervisors,group?.formal_leader?.id||null,groupId,'formal')}</select></label><p class="field-hint">只列本景点圈、本职为主管的人；已带其他组的不可选。可留空。</p><label>代理主管<select name="acting_id">${groupLeaderOptions(circle.acting_candidates,group?.acting_leader?.id||null,groupId,'acting')}</select></label><p class="field-hint">只列本景点圈、有代理TA主管职务的人；已代理其他组的不可选。有代理主管时由代理主管复核组员，主管可查看。可留空。</p><label>原因<input name="reason" maxlength="200" ${reasonRequired?'required':''} placeholder="${reasonRequired?'例如：奚志成接手B组':'选填'}"></label>`;
+  const supervisors=[...circle.supervisors];
+  const formal=group?.formal_leader;
+  if(formal&&!supervisors.some(person=>person.id===formal.id))supervisors.push({...formal,group_id:groupId});
+  return `<label>主管<select name="supervisor_id">${groupLeaderOptions(supervisors,formal?.id||null,groupId,'formal')}</select></label><p class="field-hint">只列本景点圈、本职为主管的人；已带其他组的不可选。可留空。</p><label>代理主管<select name="acting_id">${groupLeaderOptions(circle.acting_candidates,group?.acting_leader?.id||null,groupId,'acting')}</select></label><p class="field-hint">可选所有景点圈的正式 GSM，或本圈代理 TA 主管。代理人接手本组复核，原主管可查看组员记录。已带其他组的人员须先交接。</p><label>原因<input name="reason" maxlength="200" ${reasonRequired?'required':''} placeholder="${reasonRequired?'例如：奚志成接手B组':'选填'}"></label>`;
 }
 
 async function renderHrGroups(){

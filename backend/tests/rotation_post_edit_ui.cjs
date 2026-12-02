@@ -30,7 +30,7 @@ async function main(){try{
     await page.locator('[data-f-post="A#0"]').dblclick();await page.getByRole('textbox',{name:'岗位名称',exact:true}).fill('取消的名字');await page.getByRole('textbox',{name:'岗位名称',exact:true}).press('Escape');
     assert.equal(renameWrites,1);assert.equal((await board()).lines[0].posts[0].name,name);
     await page.locator('[data-f-post="A#0"]').dblclick();await page.getByRole('textbox',{name:'岗位名称',exact:true}).press('Enter');assert.equal(renameWrites,1);
-    const dropOnSlot=async(source,slot)=>{
+    const dropOnSlot=async(sourceSelector,slot)=>{
       await page.waitForFunction(()=>!RT.loading&&!RT.modalOpen&&!RT.editingPost&&!RT.dragging&&!RT.submitting);
       const snapshot=(await board()).forecastSnapshot;
       await page.evaluate(()=>RT.load());
@@ -39,20 +39,21 @@ async function main(){try{
       // WebKit may replace board nodes between Playwright's pointer events.
       // Dispatch on one render there, retaining native pointer coverage on Edge and Firefox.
       if(engine==='webkit'){
-        await source.evaluate((element,selector)=>{
-          const destination=document.querySelector(selector),dataTransfer=new DataTransfer();
+        await page.evaluate(({sourceSelector,targetSelector})=>{
+          const element=document.querySelector(sourceSelector),destination=document.querySelector(targetSelector),dataTransfer=new DataTransfer();
+          if(!element||!destination)throw new Error('Drag endpoints unavailable: '+sourceSelector+' → '+targetSelector);
           element.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer}));
           destination.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer}));
           destination.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer}));
           element.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer}));
-        },target);
+        },{sourceSelector,targetSelector:target});
         return;
       }
-      await source.dragTo(page.locator(target));
+      await page.locator(sourceSelector).first().dragTo(page.locator(target));
     };
     // The post label and person drag must open different dialogs.
     const drag=async(source,target)=>{
-      await dropOnSlot(page.locator('[data-f-post="'+source+'"]'),target);
+      await dropOnSlot('[data-f-post="'+source+'"]',target);
       await page.getByRole('heading',{name:'选择岗位交换方式',exact:true}).waitFor();
       assert.equal(await page.locator('[name=place_mode]').count(),0);
       assert.equal(await page.locator('[name=swapMode] option').count(),2);
@@ -69,9 +70,58 @@ async function main(){try{
     assert.equal(after.lines[0].posts[1].key,before.lines[1].posts[0].key);assert.equal(after.lines[0].posts[1].occ,before.lines[0].posts[1].occ);assert.equal(after.lines[1].posts[0].occ,before.lines[1].posts[0].occ);
     // Dragging a person remains the separate push/person-swap operation.
     const pid=after.lines[0].posts[0].occ;
-    await dropOnSlot(page.locator('[data-f-drag="'+pid+'"]').first(),'B#0');
+    await dropOnSlot('[data-f-drag="'+pid+'"]','B#0');
     await page.getByRole('heading',{name:'现场安排',exact:true}).waitFor();assert.equal(await page.locator('[name=place_mode]').count(),1);assert.equal(await page.locator('[name=swapMode]').count(),0);
     await page.getByRole('button',{name:'取消',exact:true}).click();
+    if(engine==='edge'){
+      const touchContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+      try{
+        await ok(await touchContext.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'daily-fixture-2026'}}));
+        const mobile=await touchContext.newPage();mobile.on('pageerror',e=>errors.push(e.message));
+        await mobile.goto(base+'/rotation-board');
+        const left=mobile.locator('[data-f-slot="A#0"]');
+        const dialog=mobile.getByRole('dialog'),input=await touchContext.newCDPSession(mobile);
+        async function fingerDrag(handle,{hold=0,cancel=false}={}){
+          const source=left.locator(handle);
+          await source.waitFor();
+          await source.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+          const positions=await mobile.waitForFunction(handle=>{
+            const elements=['A#0','A#1'].map(slot=>document.querySelector('[data-f-slot="'+slot+'"] '+handle));
+            if(elements.some(el=>!el))return false;
+            const points=elements.map(el=>{
+              const box=el.getBoundingClientRect();
+              return {x:Math.round(box.left+box.width/2),y:Math.round(box.top+box.height/2)};
+            });
+            if(elements.every((el,i)=>el.contains(document.elementFromPoint(points[i].x,points[i].y))))return points;
+            elements[0].scrollIntoView({block:'center',behavior:'instant'});
+            return false;
+          },handle);
+          const [start,end]=await positions.jsonValue();await positions.dispose();
+          await input.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[start]});
+          if(hold)await sleep(hold);
+          await input.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[end]});
+          await input.send('Input.dispatchTouchEvent',{type:cancel?'touchCancel':'touchEnd',touchPoints:[]});
+        }
+        const original=await board();let placeWrites=0;
+        mobile.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/act')&&r.postDataJSON()?.action==='place')placeWrites++;});
+        await fingerDrag('[data-f-person]',{cancel:true});
+        assert.equal(await dialog.count(),0);
+        assert(await mobile.evaluate(()=>!RT.dragging&&!document.querySelector('.rt-touch-target')));
+        await fingerDrag('[data-f-post]',{hold:700});
+        await dialog.getByRole('heading',{name:'选择岗位交换方式'}).waitFor();
+        await dialog.getByRole('button',{name:'取消'}).tap();
+        for(let i=1;i<=2;i++){
+          await fingerDrag('[data-f-person]');
+          await dialog.locator('[name=place_mode]').selectOption('swap');
+          await Promise.all([mobile.waitForResponse(r=>r.url().endsWith('/act')&&r.ok()&&r.request().postDataJSON()?.action==='place',{timeout:4500}),
+            dialog.getByRole('button',{name:'确定'}).tap()]);
+          await dialog.waitFor({state:'hidden'});assert.equal(placeWrites,i);
+          const saved=await board();
+          assert.equal(saved.lines[0].posts[0].occ,original.lines[0].posts[i%2].occ);
+          assert.equal(saved.lines[0].posts[1].occ,original.lines[0].posts[(i+1)%2].occ);
+        }
+      }finally{await touchContext.close();}
+    }
     const vacancy=after.lines[0].posts[1];
     await ok(await request.post(base+'/api/rotation-board/act',{data:{action:'pool',pid:vacancy.occ,pool:'rest'}}));
     await page.evaluate(()=>RT.load());

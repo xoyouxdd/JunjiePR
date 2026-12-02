@@ -12,6 +12,7 @@ from app.v2_crypto import token_hash
 from app.database.connection import get_db
 from app.v2_models import Employee, Role, UserAccount, UserSession
 from app.services.identity import base_role_at, duties_at, role_permissions
+from app.services.organization import gsm_acting_groups
 from app.services.role_lifecycle import process_role_expirations
 
 
@@ -87,6 +88,8 @@ def load_user_identity(db: Session, employee: Employee, account: UserAccount) ->
     permissions = set(role_permissions(db, base_role.id))
     for duty in duty_roles:
         permissions |= role_permissions(db, duty.id)
+    if base_role.code == "GSM" and gsm_acting_groups(db, [employee.id]):
+        permissions.update(("REVIEW_DIRECT", "MEMBER_RECORDS"))
     return V2User(employee, account, role, permissions, base_role, duty_roles)
 
 
@@ -134,6 +137,17 @@ def session_user(db: Session, raw_token: str, path: str, *, maintain: bool = Tru
 def revalidate_user(db: Session, request: Request) -> V2User:
     """Recheck a regular login inside a write transaction without committing it."""
     return session_user(db, request.cookies.get("rc_v2_session", ""), request.url.path, maintain=False)
+
+
+def can_correct_archived_scores(user: V2User) -> bool:
+    return (user.base_role.code == "SYSTEM_ADMIN" and "ARCHIVED_SCORE_CORRECT" in user.permissions
+            and not user.rotation_temporary and not user.rotation_identity_temporary)
+
+
+def archived_score_admin(user: V2User = Depends(current_user)) -> V2User:
+    if not can_correct_archived_scores(user):
+        raise HTTPException(403, "仅最高管理员可以更正已入档绩效")
+    return user
 
 
 def require_permissions(*permission_codes: str):

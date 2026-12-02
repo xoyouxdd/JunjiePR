@@ -8,9 +8,9 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from app.v2_auth import V2User, require_permissions
+from app.v2_auth import V2User, can_correct_archived_scores, require_permissions, revalidate_user
 from app.deduction_policy import checked_upgrade_reviewer
-from app.database.connection import get_db
+from app.database.connection import get_db, reserve_writer
 from app.v2_models import DeductionLevel, DeductionUpgradeRequest, DeductionRecord, DeductionType, Employee, SickLeaveRecord, StoredFile
 from app.services.organization import current_group_for_employee
 from app.services.attendance import ensure_month_attendance, recalculate_attendance
@@ -30,7 +30,7 @@ from app.access_policy import (
     ensure_scoped_hr_employee,
     void_operator_snapshot,
 )
-from app.month_closure import ensure_month_open
+from app.month_closure import ensure_employee_score_months_open, ensure_month_open
 from app.idempotency import (
     existing_submission,
     normalize_request_key,
@@ -362,17 +362,27 @@ def list_sick_leaves(month: str | None = None, db: Session = Depends(get_db), us
 
 
 @router.post("/sick-leaves/{record_id}/void")
-def void_sick_leave(record_id: int, payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("SICK_REGISTER"))):
+def void_sick_leave(record_id: int, payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("SICK_REGISTER", "ARCHIVED_SCORE_CORRECT"))):
+    reserve_writer(db)
+    user = revalidate_user(db, request)
+    admin = can_correct_archived_scores(user)
+    if not admin and "SICK_REGISTER" not in user.permissions:
+        raise HTTPException(403, "没有作废缺勤记录的权限")
     row = db.get(SickLeaveRecord, record_id)
-    if not row or row.submitted_by != user.id:
+    if not row or (row.submitted_by != user.id and not admin):
         raise HTTPException(404, "只能作废自己登记的病假")
+    if admin and row.import_source in {"monthly_transaction_import", "single_backup"}:
+        raise HTTPException(409, "月度缺勤数据请从缺勤登记核对并覆盖")
     if row.status != "active":
         raise HTTPException(400, "病假已经作废")
     employee = db.get(Employee, row.employee_id)
-    ensure_month_open(db, row.attendance_month, row.attraction_id_snapshot or (employee.attraction_id if employee else None), "作废病假")
+    if admin:
+        ensure_employee_score_months_open(db, row.employee_id, row.attraction_id_snapshot, (row.attendance_month,), "作废病假")
+    else:
+        ensure_month_open(db, row.attendance_month, row.attraction_id_snapshot or (employee.attraction_id if employee else None), "作废病假")
     reason = str(payload.get("reason") or "").strip()
-    if not reason:
-        raise HTTPException(400, "作废原因必填")
+    if not reason or len(reason) > 500:
+        raise HTTPException(400, "请填写500字以内的作废原因")
     role_code, role_name, permission_scope = void_operator_snapshot(db, user)
     row.voided_from_status = row.status
     row.status = "void"
@@ -385,7 +395,8 @@ def void_sick_leave(record_id: int, payload: dict, request: Request, db: Session
     row.void_reason = reason
     db.flush()
     attendance = recalculate_attendance(db, db.get(Employee, row.employee_id), row.attendance_month)
-    write_audit(db, user.employee, "作废病假", "sick_leave", row.id, after={"score": float(attendance.final_score)}, reason=reason, ip_address=client_ip(request))
+    write_audit(db, user.employee, "作废病假", "sick_leave", row.id, before={"status": row.voided_from_status, "days": row.leave_days},
+                after={"status": row.status, "score": float(attendance.final_score), "month": row.attendance_month}, reason=reason, ip_address=client_ip(request))
     db.commit()
     invalidate_data_caches()
     return {"ok": True, "attendance_score": float(attendance.final_score)}

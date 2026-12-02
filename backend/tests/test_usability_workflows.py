@@ -63,6 +63,12 @@ def test_backlog_pages_role_details_and_month_blocker_scope():
                 employee_id=outside.id, employee_no=outside.employee_no, employee_name=outside.name,
                 deduction_type_id=source.deduction_type_id, deduction_type_name=source.deduction_type_name,
                 occurred_on='2020-01-04', previous_record_ids='[]', status='pending'))
+            for day in range(5, 17):
+                db.add(DeductionFollowUp(supervisor_id=gsm.id, supervisor_name=gsm.name,
+                    employee_id=outside.id, employee_no=outside.employee_no, employee_name=outside.name,
+                    deduction_type_id=source.deduction_type_id, deduction_type_name=source.deduction_type_name,
+                    occurred_on=f'2020-01-{day:02d}', previous_record_ids='[]',
+                    status='pending' if day == 5 else 'issued'))
             db.flush()
             db.add(DeductionUpgradeRequest(employee_id=employee_id, deduction_type_id=source.deduction_type_id,
                 first_deduction_id=source.id, second_deduction_id=source.id + 1, reviewer_id=gsm.id,
@@ -89,14 +95,30 @@ def test_backlog_pages_role_details_and_month_blocker_scope():
         assert own_follow['total']==3 and all(row['can_handle'] for row in own_follow['items'])
         assert any(row['occurred_on']=='2020-01-03' for row in own_follow['items'])
 
-        login(client,'GSMTEST01')
-        action=next(row for row in client.get('/api/action-center').json()['items'] if row['type']=='deduction_follow_up')
-        details=client.get('/api/action-center/deduction_follow_up/details').json()
-        assert details['total']==action['count']
-        assert any(row['employee_no']=='CMTEST01' and not row['can_handle'] for row in details['items'])
-        assert all(row['occurred_on']!='2020-01-04' for row in details['items'])
+        global_history = {'scope': 'all_follow_ups', 'record_type': 'follow_up'}
+        assert client.get('/api/my-entries', params=global_history).status_code == 403
+        for account_no in ('GSMTEST01', 'TAGSMTEST01'):
+            login(client, account_no)
+            action = next(row for row in client.get('/api/action-center').json()['items'] if row['type'] == 'deduction_follow_up')
+            details = client.get('/api/action-center/deduction_follow_up/details').json()
+            assert details['total'] == action['count'] == 4
+            by_day = {row['occurred_on']: row for row in details['items']}
+            assert not by_day['2020-01-04']['can_handle']
+            assert by_day['2020-01-05']['can_handle'] == (account_no == 'GSMTEST01')
+            params = {**global_history, 'status': 'issued', 'page_size': 10}
+            first = client.get('/api/my-entries', params=params).json()
+            second = client.get('/api/my-entries', params={**params, 'page': 2}).json()
+            assert first['total'] == second['summary']['follow_up_count'] == 11
+            pages = first['items'] + second['items']
+            assert len(first['items']) == 10 and len(second['items']) == 1
+            assert len({row['id'] for row in pages}) == 11
+            assert all(row['status'] == 'issued' and row['supervisor_name'] and not row['available_actions'] for row in pages)
+            assert client.get('/api/my-entries', params={**global_history, 'record_type': 'all'}).status_code == 400
+            mine = client.get('/api/my-entries', params={'record_type': 'follow_up', 'status': 'pending'}).json()
+            assert mine['total'] == (1 if account_no == 'GSMTEST01' else 0)
 
         login(client,'HR-HEAT')
+        assert client.get('/api/my-entries', params=global_history).status_code == 403
         month=date.today().strftime('%Y-%m')
         status=client.get(f'/api/month-closes/{month}',params={'attraction_id':heat_id}).json()
         with SessionLocal() as db:

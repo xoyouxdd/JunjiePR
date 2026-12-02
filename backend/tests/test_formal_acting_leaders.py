@@ -282,3 +282,94 @@ def test_ta_gsm_reviews_own_group_without_an_effective_acting_leader(monkeypatch
         assert proxy.post(f"/api/reviews/{handoff}", json={"action": "confirm"}).status_code == 403
         assert client.post(f"/api/reviews/{handoff}", json={"action": "confirm"}).status_code == 200
         assert handoff not in todo_details(client)
+
+
+def test_circle_hr_delegates_group_reviews_to_a_formal_gsm() -> None:
+    from datetime import datetime
+
+    from app.services.review_followup import pending_reviews_for_management
+    from app.services.role_lifecycle import process_role_expirations
+    from app.v2_models import RecognitionRecord
+
+    with TestClient(app) as hr, TestClient(app) as gsm, TestClient(app) as member:
+        login(hr, "HR01", "HR123")
+        circle_id = heat_circle_id(hr)
+        other_circle = next(row["id"] for row in hr.get("/api/options").json()["employee_circles"] if row["id"] != circle_id)
+        foreign = hr.post("/api/hr/groups", json={"attraction_id": other_circle}).json()["id"]
+        gsm_id = employee_id("GSMTEST01")
+        moved = hr.put(f"/api/hr/employees/{gsm_id}", json={"attraction_id": other_circle})
+        assert moved.status_code == 200, moved.text
+        assert set_leaders(hr, foreign, "SUPTEST01", None).status_code == 400
+        assert set_leaders(hr, foreign, None, "TATEST01").status_code == 400
+        hr_id = employee_id("HR-HEAT")
+        password = hr.post(f"/api/admin/circle-hr-accounts/{hr_id}/reset-password").json()["temporary_password"]
+        login(hr, "HR-HEAT", password)
+        assert hr.post("/api/password", json={"current_password": password, "new_password": "HeatTest123", "confirm_password": "HeatTest123"}).status_code == 200
+
+        group_id = ta_group_id()
+        formal_id = employee_id("TAGSMTEST01")
+        before = hr.get("/api/hr/groups").json()["circles"]
+        assert [circle["id"] for circle in before] == [circle_id]
+        candidate = next(row for row in before[0]["acting_candidates"] if row["id"] == gsm_id)
+        assert candidate["gsm_circle_name"] and candidate["gsm_circle_name"] != before[0]["name"]
+        assert foreign not in {row["id"] for row in before[0]["groups"]}
+        assert formal_id not in {row["id"] for row in before[0]["acting_candidates"]}
+        assert set_leaders(hr, foreign, None, "GSMTEST01").status_code == 403
+        assert hr.put(f"/api/hr/employees/{gsm_id}", json={"role_code": "CM"}).status_code == 403
+
+        login(gsm, "GSMTEST01")
+        original = gsm.get("/api/me").json()
+        assert gsm.get("/api/reviews").status_code == 403
+        login(member, "CMTEST01")
+        pending = self_recognize(member, "AMTEST01", "gsm-delegation-group")
+        request = member.post("/api/learning/requests", json={"circle_id": other_circle, "reason": "跨圈学习"})
+        assert request.status_code == 200, request.text
+        login(member, "CMTEST02")
+        external = self_recognize(member, "SUPTEST01", "gsm-delegation-other")
+
+        saved = set_leaders(hr, group_id, "TAGSMTEST01", "GSMTEST01")
+        assert saved.status_code == 200, saved.text
+        with SessionLocal() as db:
+            process_role_expirations(db)
+            assert db.get(RecognitionRecord, pending).assigned_reviewer_id == gsm_id
+            ownership = {entry.row.id: entry.reviewer for entry in pending_reviews_for_management(db, datetime.now())}
+            assert ownership[pending].id == gsm_id
+        identity = gsm.get("/api/me").json()
+        assert identity["role_code"] == identity["base_role_code"] == "GSM" and not identity["duty_role_codes"]
+        assert set(identity["permissions"]) == set(original["permissions"]) | {"MEMBER_RECORDS", "REVIEW_DIRECT"}
+        assert gsm.get("/api/supervisor-reviews").status_code == 200
+        assert {item["id"] for item in gsm.get("/api/reviews").json()["items"]} >= {pending}
+        detail = gsm.get("/api/action-center/recognition_review/details").json()["items"]
+        assert pending in {row["id"] for row in detail} and external not in {row["id"] for row in detail}
+        assert gsm.post(f"/api/reviews/{external}", json={"action": "confirm"}).status_code == 404
+        requests = gsm.get("/api/learning/requests").json()["items"]
+        learning = next(row for row in requests if row["employee_no"] == "CMTEST01")
+        assert gsm.post(f"/api/learning/requests/{learning['id']}/decision", json={"expected_version": learning["generation"], "action":"approve"}).status_code == 200
+        assert hr.post("/api/hr/groups", json={"attraction_id": circle_id, "acting_id": gsm_id}).status_code == 400
+
+        login(member, "TAGSMTEST01")
+        assert employee_id("CMTEST01") in {row["employee_id"] for row in member.get("/api/member-score-summary").json()["rows"]}
+        assert member.post(f"/api/reviews/{pending}", json={"action": "confirm"}).status_code == 404
+        assert gsm.post(f"/api/reviews/{pending}", json={"action": "confirm"}).status_code == 200
+        assert gsm.post(f"/api/reviews/{pending}", json={"action": "restore"}).status_code == 200
+        assert set_leaders(hr, group_id, "TAGSMTEST01", None).status_code == 200
+        assert gsm.get("/api/reviews").status_code == 403
+        assert gsm.get("/api/member-score-summary").status_code == 403
+        assert gsm.get("/api/supervisor-reviews").status_code == 200
+        assert member.post(f"/api/reviews/{pending}", json={"action": "confirm"}).status_code == 200
+        with SessionLocal() as db:
+            assert db.get(RecognitionRecord, pending).assigned_reviewer_id == formal_id
+
+        assert set_leaders(hr, group_id, "TAGSMTEST01", "GSMTEST01").status_code == 200
+        login(hr, "HR01", "HR123")
+        assert hr.put(f"/api/hr/employees/{gsm_id}", json={"attraction_id": circle_id}).status_code == 200
+        assert gsm.get("/api/reviews").status_code == 403
+
+        assert set_leaders(hr, group_id, None, "GSMTEST01").status_code == 200
+        disabled = hr.put(f"/api/hr/employees/{gsm_id}", json={"account_enabled": False})
+        assert disabled.status_code == 200 and any("没有负责人" in msg for msg in disabled.json()["warnings"])
+        with SessionLocal() as db:
+            assert current_leader_for_employee(db, employee_id("CMTEST01")) is None
+        assert set_leaders(hr, group_id, None, "GSMTEST01").status_code == 400
+        assert hr.put(f"/api/hr/employees/{gsm_id}", json={"account_enabled": True}).status_code == 200
+        assert gsm.get("/api/reviews").status_code == 403

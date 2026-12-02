@@ -442,6 +442,8 @@ def edit(db,attraction_id,actor,work_date,body):
     if action != 'draft_discard' and S.retired_draft(state):
         raise S.ConfirmationConflict('旧版未启用预排仅供查看。请重新生成并核对后启用')
     previous_slots=seven_relief_slots(state)
+    hooks = S.DbHooks(db, attraction_id, work_date, identity_state=state)
+    hooks.now = now if work_date == today else 0
     previous_open=S.E.open_seven_slots(state['lines']) if state.get('ruleVersion') == 2 and action in (
         'draft_rename_post', 'draft_post', 'draft_post_create', 'draft_post_delete') else ()
     def read_push7_history():
@@ -454,6 +456,7 @@ def edit(db,attraction_id,actor,work_date,body):
         p = state['persons'][pid]
         operation = body.get('operation')
         if operation == 'shift':
+            previous_shift = [p['start'], p['end']]
             start, end = shift_values(body)
             p.update(start=start, end=end)
         elif operation in ('sick', 'away', 'back'):
@@ -469,10 +472,10 @@ def edit(db,attraction_id,actor,work_date,body):
         if live_edit:
             sync_prestart(state)
         S.save_day(db, row, state)
-        hooks = S.DbHooks(db, attraction_id, work_date)
-        hooks.now = now
-        hooks.log('draft_person', actor, pid, None, None,
-                  {'operation': operation, 'start': p['start'], 'end': p['end']})
+        detail = {'operation': operation, 'start': p['start'], 'end': p['end']}
+        if operation == 'shift':
+            detail['before'] = previous_shift
+        hooks.log('draft_person', actor, pid, None, None, detail)
         return
     if action=='draft_rename_post':
         engine=S.E.Engine(state,S.settings_of(cfg),None)
@@ -496,7 +499,7 @@ def edit(db,attraction_id,actor,work_date,body):
         if state.get('ruleVersion') == 2:
             validate_plan(state)
         S.save_day(db,row,state)
-        S.DbHooks(db,attraction_id,work_date).log(action,actor,None,line['id'],name,{'from':old,'to':name,'post':body['post']})
+        hooks.log(action,actor,None,line['id'],name,{'from':old,'to':name,'post':body['post']})
         return
     if action=='draft_line':
         lid=body.get('line');active=body.get('active')
@@ -505,7 +508,7 @@ def edit(db,attraction_id,actor,work_date,body):
         if live_edit:
             sync_prestart(state);S.write_lost_property_duties(db,attraction_id,work_date,state['plan'])
         S.save_day(db,row,state)
-        S.DbHooks(db,attraction_id,work_date).log(action,actor,None,lid,None,{'active':active})
+        hooks.log(action,actor,None,lid,None,{'active':active})
         return
     if action in ('draft_post', 'draft_post_create', 'draft_post_delete'):
         planning_time = now if work_date == today else 0
@@ -530,8 +533,8 @@ def edit(db,attraction_id,actor,work_date,body):
             sync_prestart(state)
             S.write_lost_property_duties(db, attraction_id, work_date, state['plan'])
         S.save_day(db, row, state)
-        S.DbHooks(db, attraction_id, work_date).log(action, actor, None, line['id'], post['name'],
-                                                   {'change': body.get('change'), 'post': body['post']})
+        hooks.log(action, actor, None, line['id'], post['name'],
+                  {'change': body.get('change'), 'post': body['post']})
         return
     if action in ('draft_swap_people','draft_swap_posts'):
         source,target=body.get('source'),body.get('target')
@@ -539,6 +542,7 @@ def edit(db,attraction_id,actor,work_date,body):
             pid=source[7:];right,j,other=slot(state,target)
             if pid not in state['persons'] or state['persons'][pid]['role']!='rotation':raise S.ActionError('只能安排本日轮岗人员')
             if any(pid in state['plan'][k].values() for k in ('crew','seven')):raise S.ActionError('人员安排已变化，请刷新后重试')
+            previous = state['plan']['crew'].get(target) or state['plan']['seven'].get(target)
             restore_planned_person(state, pid)
             for k in ('crew','seven'):state['plan'][k].pop(target,None)
             state['plan'][other][target]=pid
@@ -548,10 +552,15 @@ def edit(db,attraction_id,actor,work_date,body):
             if live_edit:
                 sync_prestart(state);S.write_lost_property_duties(db,attraction_id,work_date,state['plan'])
             S.save_day(db,row,state)
-            S.DbHooks(db,attraction_id,work_date).log(action,actor,pid,None,None,{'source':source,'target':target})
+            hooks.log(action,actor,pid,right['id'],right['posts'][j]['name'],
+                      {'source':source,'target':target,'before':previous,'after':pid,
+                       'involved_people':[no for no in (previous, pid) if no]})
             return
         left,i,kind=slot(state,source);right,j,other=slot(state,target)
         if source==target:return
+        locations = {'source_label': left['id']+' · '+left['posts'][i]['name'],
+                     'target_label': right['id']+' · '+right['posts'][j]['name']}
+        involved = [state['plan']['seven'].get(key) or state['plan']['crew'].get(key) for key in (source, target)]
         if action=='draft_swap_posts':
             if left is not right and (any(n!=i and x['name']==right['posts'][j]['name'] for n,x in enumerate(left['posts'])) or any(n!=j and x['name']==left['posts'][i]['name'] for n,x in enumerate(right['posts']))):
                 raise S.ActionError('交换后同一线路岗位名称重复')
@@ -581,7 +590,9 @@ def edit(db,attraction_id,actor,work_date,body):
         if live_edit:
             sync_prestart(state);S.write_lost_property_duties(db,attraction_id,work_date,state['plan'])
         S.save_day(db,row,state)
-        S.DbHooks(db,attraction_id,work_date).log(action,actor,None,None,None,{'source':source,'target':target})
+        people = [no for no in involved if no]
+        hooks.log(action,actor,people[0] if people else None,None,None,
+                  {'source':source,'target':target,**locations,'involved_people':people})
         return
     allowed={'draft_set','draft_list','draft_close','draft_role','draft_discard','publish'}
     if action not in allowed:raise S.ActionError('不支持的班表操作')

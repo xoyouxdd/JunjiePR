@@ -53,7 +53,7 @@ function recognitionEntryActions(row){
 function entryRow(row){
   if(row.record_type==='follow_up'){
     const issued=row.status==='issued'?`<br><small>${esc(row.issued_by_name)} · ${esc(row.issued_at)}</small>`:'';
-    return `<tr><td>${esc(row.submitted_at)}</td><td>处分跟进</td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.occurred_on)}</td><td>${esc(row.deduction_type)} · 三个月内第二次${issued}</td><td>—</td><td>${statusBadge(row)}</td><td></td></tr>`;
+    return `<tr><td>${esc(row.submitted_at)}</td><td>处分跟进</td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.occurred_on)}</td><td>${esc(row.deduction_type)} · 三个月内第二次${row.supervisor_name?`<br><small>负责人：${esc(row.supervisor_name)}</small>`: ''}${issued}</td><td>—</td><td>${statusBadge(row)}</td><td></td></tr>`;
   }
   if(row.record_type==='recognition'){
     const evidence=attachmentControl(row.image_url,'图片',row.image_preview_kind);
@@ -76,7 +76,7 @@ function entryCard(row){
   const person=`<strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small>`;
   const chip=statusBadge(row);
   if(row.record_type==='follow_up'){
-    return `<article class="work-card"><div class="work-card-head">${person}${chip}</div><p>${esc(row.occurred_on)} · 处分跟进 · 三个月内第二次</p>${row.issued_by_name?`<p>${esc(row.issued_by_name)} · ${esc(row.issued_at||'')}</p>`:''}</article>`;
+    return `<article class="work-card"><div class="work-card-head">${person}${chip}</div><p>${esc(row.occurred_on)} · ${esc(row.deduction_type)} · 处分跟进 · 三个月内第二次</p>${row.supervisor_name?`<p>负责人：${esc(row.supervisor_name)}</p>`: ''}${row.issued_by_name?`<p>${esc(row.issued_by_name)} · ${esc(row.issued_at||'')}</p>`:''}</article>`;
   }
   if(row.record_type==='recognition'){
     const actions=recognitionEntryActions(row);

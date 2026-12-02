@@ -1,12 +1,13 @@
 'use strict';
-const personnelHistory={query:'',no:'',end:'',span:7,record:null,error:'',loading:false,generation:0,expanded:new Set()};
+const personnelHistory={query:'',no:'',end:'',span:7,record:null,error:'',loading:false,selected:null,picker:null,request:null,interrupted:false,expanded:new Set()};
 function historyRememberDay(detail){
   if(!detail.isConnected)return;
   const key=detail.dataset.historyDay,H=personnelHistory;
   if(detail.open){H.expanded.add(key);H.expanded.delete('closed:'+key);}else{H.expanded.delete(key);H.expanded.add('closed:'+key);}
 }
 function historyRange(){
-  const end=personnelHistory.end||RT.data.clock.date;
+  const value=personnelHistory.end||'';
+  const end=/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T12:00:00Z'))?value:(recordPage.day||RT.data.day?.date||RT.data.clock.date);
   const start=new Date(end+'T12:00:00Z');start.setUTCDate(start.getUTCDate()-personnelHistory.span+1);
   return {start:start.toISOString().slice(0,10),end};
 }
@@ -23,7 +24,7 @@ function historyView(){
   // A live refresh can arrive before the browser dispatches its async toggle event.
   document.querySelectorAll('[data-history-day]').forEach(historyRememberDay);
   const H=personnelHistory,rec=H.record,range=historyRange();
-  const controls=`<div class="rt-history-heading"><div><h2>人员轮岗</h2><p class="field-hint">岗位 · 休息 · 线路耗时</p></div><div class="rt-history-range"><label>截至<input type="date" data-history-end value="${esc(range.end)}"></label><label>范围<select data-history-span>${[1,7,30].map(n=>`<option value="${n}" ${H.span===n?'selected':''}>${n===1?'当日':'近'+n+'天'}</option>`).join('')}</select></label></div></div><form id="recordForm" class="rt-history-search"><label for="personHistoryQuery">姓名 / 工号</label><div class="rt-history-search-row"><input id="personHistoryQuery" name="no" autocomplete="off" value="${esc(H.query)}" maxlength="100" required aria-controls="personHistoryChoices"><button type="submit" class="primary">${H.loading?'查询中…':'查询'}</button></div><div id="personHistoryChoices" class="rt-history-choices" aria-live="polite"></div></form>`;
+  const controls=`<div class="rt-history-heading"><div><h2>人员轮岗</h2><p class="field-hint">岗位 · 休息 · 线路耗时</p></div><div class="rt-history-range"><label>截至<input type="date" data-history-end value="${esc(range.end)}"></label><label>范围<select data-history-span>${[1,7,30].map(n=>`<option value="${n}" ${H.span===n?'selected':''}>${n===1?'当日':'近'+n+'天'}</option>`).join('')}</select></label></div></div><form id="recordForm" class="rt-history-search">${recordPickerView({id:'personHistoryQuery',label:'查询人员',query:H.query,selected:H.selected})}<div class="rt-history-search-row"><button type="submit" class="primary" ${H.loading?'disabled':''}>${H.loading?'查询中…':'查询'}</button></div></form>`;
   let content=H.loading?'<p role="status">读取记录…</p>':H.error?`<p role="alert">${esc(H.error)}</p>`:'';
   if(rec&&!H.loading&&!H.error){
     const metric=(label,key,samples)=>{
@@ -50,44 +51,55 @@ function historyView(){
   return `<section class="panel rt-person-history">${controls}<div data-history-result>${content}</div></section>`;
 }
 async function historyLoad(no){
-  const H=personnelHistory,range=historyRange(),generation=++H.generation;
-  H.no=no;H.record=null;H.error='';H.loading=true;
-  document.activeElement?.blur();RT.render();
+  if(!no||!recordHistoryActive())return;
+  const H=personnelHistory,range=historyRange();
+  H.request?.abort();
+  const request=new AbortController();H.request=request;
+  H.no=no;H.record=null;H.error='';H.loading=true;H.interrupted=false;
+  renderRecordHistory();
   try{
-    const data=await rtApi(`/api/rotation-board/person-insights?employee_no=${encodeURIComponent(no)}&start=${range.start}&end=${range.end}`);
-    if(generation!==H.generation)return;
-    H.record=data;H.query=data.name;
-  }catch(error){if(generation!==H.generation)return;H.error=error.message;}
-  finally{if(generation===H.generation){H.loading=false;RT.render();}}
+    const data=await rtApi('/api/rotation-board/person-insights?'+new URLSearchParams({employee_no:no,...range}),{signal:request.signal});
+    if(request.signal.aborted||!recordHistoryActive())return;
+    H.record=data;H.no=data.employee_no||no;H.selected={pid:H.no,name:data.name||H.no,meta:H.no};
+  }catch(error){
+    if(!request.signal.aborted&&recordHistoryActive())H.error=error.message;
+  }finally{
+    if(H.request===request){
+      H.request=null;H.loading=false;
+      if(recordHistoryActive())renderRecordHistory();
+    }
+  }
+}
+function historyLeave(){
+  const H=personnelHistory;
+  H.picker?.dispose();H.picker=null;
+  H.interrupted=H.interrupted||H.loading;
+  H.request?.abort();H.request=null;H.loading=false;
 }
 function historyBind(){
-  const H=personnelHistory,input=document.getElementById('personHistoryQuery'),choices=document.getElementById('personHistoryChoices');
+  const H=personnelHistory;
+  H.picker?.dispose();
   document.querySelectorAll('[data-history-height]').forEach(bar=>{bar.style.height=Number(bar.dataset.historyHeight)+'px';});
   const chart=document.querySelector('.rt-history-trend');if(chart)chart.scrollLeft=chart.scrollWidth;
-  let timer,generation=0;
-  const search=async()=>{
-    const request=++generation,range=historyRange(),q=input.value.trim();
-    if(!q){choices.replaceChildren();return [];}
-    try{
-      const data=await rtApi(`/api/rotation-board/record-people?q=${encodeURIComponent(q)}&start=${range.start}&end=${range.end}`);
-      if(!input.isConnected||request!==generation)return [];
-      choices.innerHTML=data.items.map(p=>`<button type="button" data-history-person="${esc(p.pid)}"><strong>${esc(p.name)}</strong><span>${esc(p.pid)}</span></button>`).join('')||'<p class="field-hint">未找到，可输入完整工号查询</p>';
-      choices.querySelectorAll('[data-history-person]').forEach(button=>button.onclick=()=>historyLoad(button.dataset.historyPerson));
-      return data.items;
-    }catch(error){if(input.isConnected&&request===generation)choices.textContent=error.message;return [];}
+  H.picker=bindRecordPicker(document.getElementById('personHistoryQueryPicker'),{
+    search:(q,signal)=>recordPersonChoices(historyRange(),q,signal),
+    onInput:q=>{H.query=q;},
+    onSelect:row=>{H.selected=row;H.query='';historyLoad(row.pid);},
+    onNoMatch:q=>{if(/^\d+$/.test(q)){H.selected={pid:q,name:q,meta:q};historyLoad(q);}},
+    onClear:()=>{
+      H.request?.abort();H.request=null;H.loading=false;H.interrupted=false;
+      H.no='';H.query='';H.selected=null;H.record=null;H.error='';renderRecordHistory();
+    }
+  });
+  document.getElementById('recordForm').onsubmit=event=>{
+    event.preventDefault();
+    if(H.loading)return;
+    if(H.no)historyLoad(H.no);else H.picker.submit();
   };
-  input.oninput=()=>{H.query=input.value;H.no='';H.record=null;H.loading=false;++H.generation;document.querySelector('[data-history-result]').replaceChildren();document.querySelector('#recordForm [type=submit]').textContent='查询';++generation;clearTimeout(timer);timer=setTimeout(search,200);};
-  document.getElementById('recordForm').onsubmit=async event=>{
-    event.preventDefault();clearTimeout(timer);
-    const q=input.value.trim();if(!q)return;
-    if(H.no){historyLoad(H.no);return;}
-    const matches=await search();
-    if(!input.isConnected)return;
-    if(matches.length===1)historyLoad(matches[0].pid);
-    else if(/^\d+$/.test(q))historyLoad(q);
-    else if(matches.length>1)choices.insertAdjacentHTML('afterbegin','<p class="field-hint">请选择对应人员</p>');
-  };
-  document.querySelector('[data-history-end]').onchange=event=>{H.end=event.target.value;if(H.no)historyLoad(H.no);else{H.record=null;document.activeElement?.blur();RT.render();}};
-  document.querySelector('[data-history-span]').onchange=event=>{H.span=Number(event.target.value);if(H.no)historyLoad(H.no);else{H.record=null;document.activeElement?.blur();RT.render();}};
+  document.querySelector('[data-history-end]').onchange=event=>{H.end=event.target.value;if(H.no)historyLoad(H.no);else renderRecordHistory();};
+  document.querySelector('[data-history-span]').onchange=event=>{H.span=Number(event.target.value);if(H.no)historyLoad(H.no);else renderRecordHistory();};
   document.querySelectorAll('[data-history-day]').forEach(detail=>detail.ontoggle=()=>historyRememberDay(detail));
+  if(H.no&&!H.loading&&(H.interrupted||H.record&&H.record.end!==historyRange().end)){
+    H.interrupted=false;historyLoad(H.no);
+  }
 }

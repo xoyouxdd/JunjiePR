@@ -37,7 +37,12 @@ def test_manager_can_set_four_late_shifts_for_current_workday(today):
     with TestClient(app) as manager, TestClient(app) as cm:
         login(manager, '9710020')
         login(cm, '9710000')
-        section = ok(manager.get(config_path))['late_shifts']
+        initial = ok(manager.get(config_path))
+        section = initial['late_shifts']
+        records_url = '/api/rotation-board/records/events'
+        params = {'date': day, 'scope': 'account', 'limit': 100}
+        before = ok(manager.get(records_url, params=params))['items']
+        previous_id = max((event['id'] for event in before), default=0)
         assert section['date'] == day and section['selected'] is None
         assert section['defaults'] == [570 * 60, 540 * 60]
         select = [start * 60 for start in (480, 510, 540, 570)]
@@ -47,7 +52,8 @@ def test_manager_can_set_four_late_shifts_for_current_workday(today):
         for invalid in (select + [600 * 60], [select[0], select[0]], [1], [False]):
             assert manager.put(config_path, json={**request, 'late_shifts': invalid}).status_code == 400
         ok(manager.put(config_path, json=request))
-        ok(manager.put(config_path, json={'settings': {'breakMin': 16}}))
+        ok(manager.put(config_path, json={'settings': {'breakMin': 16, 'ignored': 'omit this value'},
+                                         'lines': initial['lines']}))
         assert ok(manager.get(config_path))['late_shifts']['selected'] == select
         board = ok(manager.get('/api/rotation-board/board'))['day']
         assert next(p for p in board['persons'] if p['pid'] == worker['pid'])['preparing'] is None
@@ -55,6 +61,14 @@ def test_manager_can_set_four_late_shifts_for_current_workday(today):
         assert ok(manager.get(config_path))['late_shifts']['selected'] is None
         board = ok(manager.get('/api/rotation-board/board'))['day']
         assert next(p for p in board['persons'] if p['pid'] == worker['pid'])['preparing'] == '推下班'
+        records = ok(manager.get(records_url, params=params))['items']
+        saves = [event for event in records if event['id'] > previous_id and event['type'] == 'config_save']
+        assert [event['detail'] for event in saves] == [
+            {'rotation_actor_no': '9710020', 'late_shifts': None},
+            {'rotation_actor_no': '9710020', 'setting_keys': ['breakMin'],
+             'line_count': 1, 'post_count': 2},
+            {'rotation_actor_no': '9710020', 'late_shifts': select},
+        ]
 
 
 def test_post_editing_allows_tr_but_rejects_member_and_screen(today):

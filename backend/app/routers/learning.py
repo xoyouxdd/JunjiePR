@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app import learning as domain
 from app.learning_models import LearningShare as Share, LearningRevision as Revision, LearningReaction as Reaction, LearningAccess as Access, LearningAsset as Asset, LearningDraft as Draft, LearningFeedback as Feedback
 from app.v2_auth import current_user, V2User
-from app.database.connection import get_db, FILE_DIR
+from app.database.connection import get_db, FILE_DIR, reserve_writer
 from app.v2_models import Employee
 from app.services.audit import write_audit
 
@@ -188,6 +188,7 @@ def apply(data: AccessInput, db: Session = Depends(get_db), user: V2User = Depen
 
 @router.post('/requests/{id}/decision')
 def access_decision(id: int, data: Decision, db: Session = Depends(get_db), user: V2User = Depends(member)):
+    reserve_writer(db)
     row=db.get(Access,id)
     if not row:raise HTTPException(404,'申请不存在')
     domain.validate_approver(db,user,row)

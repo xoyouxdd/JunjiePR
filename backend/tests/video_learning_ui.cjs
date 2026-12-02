@@ -20,7 +20,7 @@ async function checkWidth(page,width){
   assert(controls.every(r=>r.left>=-1&&r.right<=width+1),'control overflow '+width);
   const buttons=await page.locator('.video-learning button,.modal-card button').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>n.getBoundingClientRect().height));
   assert(buttons.every(h=>h>=43),'undersized button '+width);
-  const overlap=await page.locator('.video-settings-grid,.video-search,.video-audience-options').evaluateAll(groups=>groups.some(group=>{const rects=[...group.children].map(n=>n.getBoundingClientRect());return rects.some((a,i)=>rects.slice(i+1).some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1));}));
+  const overlap=await page.locator('.video-settings-grid,.video-search,.video-audience-options,.video-engagement').evaluateAll(groups=>groups.some(group=>{const rects=[...group.children].map(n=>n.getBoundingClientRect());return rects.some((a,i)=>rects.slice(i+1).some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1));}));
   assert(!overlap,'overlapping fields '+width);
 }
 (async()=>{try{
@@ -29,18 +29,137 @@ async function checkWidth(page,width){
     server=spawn(python,[path.join(__dirname,'video_learning_fixture.py'),work,String(port)],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});server.stdout.on('data',b=>serverLog+=b);server.stderr.on('data',b=>serverLog+=b);
   }
   await ready();let states=0;
+  const libraryUrl=base+'/?view=videoLearning';
   for(const engine of engines){
     browser=await ({edge:chromium,webkit,firefox}[engine]).launch({headless:true,...(engine==='edge'?{channel:'msedge'}:{})});
     const context=await browser.newContext({viewport:{width:390,height:844},locale:'zh-CN',reducedMotion:'reduce'});
     const login=await context.request.post(base+'/api/login',{data:{employee_no:'SUPTEST01',password:'fixture2026'}});assert(login.ok());
     const health=await(await context.request.get(base+'/health')).json();await context.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});
-    const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(base);await page.waitForLoadState('networkidle');await openLibrary(page);
+    const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(libraryUrl,{waitUntil:'domcontentloaded'});await page.locator('.video-card').first().waitFor();
     for(const width of [320,360,390,430,768,1440]){
       await page.setViewportSize({width,height:900});await openLibrary(page);await checkWidth(page,width);states++;
       if(screenshots&&[390,1440].includes(width))await page.screenshot({path:path.join(screenshots,`${engine}-${width}-library.png`),fullPage:true});
       // Tabs stay on one row rather than inheriting global full-width buttons.
       if(width>=360){const tops=await page.locator('.video-tabs button').evaluateAll(a=>a.map(n=>n.getBoundingClientRect().top));assert(Math.max(...tops)-Math.min(...tops)<2);}
     }
+    await page.setViewportSize({width:320,height:844});
+    const firstId=await page.locator('[data-video-id]').first().getAttribute('data-video-id');
+    const engagement=page.locator(`[data-video-engagement="${firstId}"]`);
+    const like=engagement.locator('[data-video-reaction=liked]');
+    const save=engagement.locator('[data-video-reaction=saved]');
+    const count=button=>button.locator('.video-engagement-count').innerText();
+    assert.equal(await count(like),'0');
+    assert.equal(await count(save),'0');
+    const reactionUrl=base+'/api/video-learning/videos/'+firstId+'/engagement/';
+    let likeWrites=0;
+    await page.route(reactionUrl+'liked',async route=>{
+      likeWrites++;
+      const result=await route.fetch();
+      assert(result.ok());
+      await route.abort();
+    });
+    await like.evaluate(button=>{button.click();button.click();});
+    await engagement.locator('[data-video-reaction=liked][aria-pressed=true]').waitFor();
+    assert.equal(await count(like),'1');
+    assert.equal(likeWrites,1,'Rapid taps send just one write and an unconfirmed response reconciles with the server');
+    await page.unroute(reactionUrl+'liked');
+    let startSave,releaseSave;
+    const saveStarted=new Promise(resolve=>startSave=resolve), saveGate=new Promise(resolve=>releaseSave=resolve);
+    const playUrl=base+'/api/video-learning/videos/'+firstId;
+    let reconcileReads=0;
+    await page.route(playUrl,route=>{reconcileReads++;return route.continue();});
+    await page.route(reactionUrl+'saved',async route=>{
+      startSave();
+      await saveGate;
+      assert((await route.fetch()).ok());
+      await route.abort();
+    });
+    await save.click();
+    await saveStarted;
+    await page.locator('[data-video-tab=saved]').click();
+    await page.getByText('还没有收藏的视频').waitFor();
+    releaseSave();
+    await engagement.locator('[data-video-reaction=saved][aria-pressed=true]').waitFor();
+    assert.equal(await count(save),'1');
+    assert.equal(reconcileReads,1,'A lost save response is reconciled once across screens');
+    await page.unroute(reactionUrl+'saved');
+    await page.unroute(playUrl);
+    assert.equal(await page.locator('.video-card').count(),1);
+    const listingRoute='**/api/video-learning/videos?*';
+    let scopeRejections=0, optionsRefreshes=0;
+    const optionsUrl=base+'/api/video-learning/options';
+    await page.route(optionsUrl,route=>{optionsRefreshes++;return route.continue();});
+    await page.route(listingRoute,route=>{
+      if(!new URL(route.request().url()).searchParams.has('attraction_id'))return route.continue();
+      scopeRejections++;
+      return route.fulfill({status:403,json:{detail:'没有查看该景点的权限'}});
+    });
+    await page.locator('#videoSearch select[name=circle]').selectOption({index:1});
+    await page.locator('#videoSearch [type=submit]').click();
+    await page.waitForFunction(()=>document.querySelector('#videoSearch select[name=circle]')?.value==='');
+    assert.equal(scopeRejections,1);
+    assert.equal(optionsRefreshes,1);
+    assert.equal(await page.locator('[data-video-tab=saved]').getAttribute('aria-pressed'),'true');
+    await page.unroute(optionsUrl);
+    await page.unroute(listingRoute);
+    let startDetail,releaseDetail;
+    const detailStarted=new Promise(resolve=>startDetail=resolve), detailGate=new Promise(resolve=>releaseDetail=resolve);
+    await page.route(playUrl,async route=>{startDetail();await detailGate;await route.fulfill({status:404,json:{detail:'视频已撤下'}});});
+    const obsoleteDetail=page.waitForResponse(r=>r.url()===playUrl&&r.status()===404);
+    await page.locator(`[data-video-id="${firstId}"]`).click();
+    await detailStarted;
+    await page.locator('[data-video-back]').click();
+    await page.locator('[data-video-tab=saved][aria-pressed=true]').waitFor();
+    releaseDetail();
+    await obsoleteDetail;
+    await page.unroute(playUrl);
+    await page.route(playUrl,route=>route.fulfill({status:404,json:{detail:'视频已撤下'}}));
+    await page.locator(`[data-video-id="${firstId}"]`).click();
+    await page.getByText('视频已撤下',{exact:true}).waitFor();
+    assert.equal(await page.locator('[data-video-reload]').count(),0);
+    await page.getByRole('button',{name:'返回视频列表'}).click();
+    await page.locator('[data-video-tab=saved][aria-pressed=true]').waitFor();
+    await page.unroute(playUrl);
+    let startSearch,releaseSearch;
+    const searchStarted=new Promise(resolve=>startSearch=resolve), searchGate=new Promise(resolve=>releaseSearch=resolve);
+    const savedSearchRoute='**/api/video-learning/videos?*';
+    await page.route(savedSearchRoute,async route=>{startSearch();await searchGate;await route.continue();});
+    await page.locator('#videoSearch [type=submit]').click();
+    await searchStarted;
+    await page.locator(`[data-video-id="${firstId}"]`).click();
+    const player=page.locator('video');
+    await player.waitFor();
+    const obsoleteSearch=page.waitForResponse(response=>response.url().includes('/api/video-learning/videos?'));
+    releaseSearch();
+    await obsoleteSearch;
+    await page.unroute(savedSearchRoute);
+    const playerElement=await player.elementHandle();
+    await checkWidth(page,320);
+    assert.equal(await count(like),'1');
+    assert.equal(await count(save),'1');
+    await like.click();
+    await engagement.locator('[data-video-reaction=liked][aria-pressed=false]').waitFor();
+    assert.equal(await count(like),'0');
+    assert(await playerElement.evaluate(video=>video.isConnected),'Updating engagement keeps the existing player');
+    await page.locator('[data-video-back]').click();
+    await page.locator('[data-video-tab=saved][aria-pressed=true]').waitFor();
+    assert.equal(await page.evaluate(()=>document.activeElement?.dataset.videoId),firstId);
+    await save.click();
+    await page.getByText('还没有收藏的视频').waitFor();
+    await page.locator('[data-video-tab=all]').click();
+    await page.locator('[data-video-tab=all][aria-pressed=true]').waitFor();
+    assert.equal(await count(save),'0');
+    const legacy=await (await context.request.get(base+'/api/video-learning/videos')).json();
+    delete legacy.engagement_enabled;
+    legacy.items.forEach(row=>delete row.engagement);
+    await page.route(listingRoute,route=>route.fulfill({json:legacy}));
+    await page.locator('[data-video-tab=saved]').click();
+    await page.locator('[data-video-tab=saved]').waitFor({state:'detached'});
+    assert.equal(await page.locator('[data-video-reaction]').count(),0);
+    assert.equal(await page.locator('[data-video-tab=all]').getAttribute('aria-pressed'),'true');
+    await page.unroute(listingRoute);
+    await page.locator('[data-video-tab=all]').click();
+    await page.locator('[data-video-tab=saved]').waitFor();
     if(layoutOnly){
       await page.setViewportSize({width:390,height:844});await openLibrary(page);
       await page.locator('[data-video-id]').first().click();await page.locator('[data-video-audience]').click();
@@ -49,7 +168,7 @@ async function checkWidth(page,width){
       await page.locator('[data-video-back]').click();await page.locator('[data-video-upload]').click();
       for(const width of [320,360,390,430,768,1440]){await page.setViewportSize({width,height:900});await checkWidth(page,width);states++;}
       await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'fixture2026'}})).ok());
-      await context.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});await page.reload();await page.waitForLoadState('networkidle');await openLibrary(page);
+      await context.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});await page.goto(libraryUrl,{waitUntil:'domcontentloaded'});
       await page.locator('[data-video-upload]').click();assert.equal(await page.locator('[name=audience]').count(),9);
       for(const width of [320,360,390,430,768,1440]){await page.setViewportSize({width,height:900});await checkWidth(page,width);states++;}
       console.log(engine+': library, audience editor, Lead/senior upload form layout passed; video decoding/upload/playback NOT tested in this mode');await browser.close();browser=null;continue;
@@ -72,7 +191,16 @@ async function checkWidth(page,width){
     await page.locator('[data-upload-back]').click();await page.locator('[data-modal-cancel]').click();await page.locator('.modal-overlay').waitFor({state:'detached'});
     assert.equal(await page.locator('[name=title]').inputValue(),'浏览器实收与封面测试 '+engine);
     assert.equal(await page.locator('[name=video]').evaluate(n=>n.files.length),1,'Internal back cancel retains the selected native video');
-    await page.locator('#videoUploadForm [type=submit]').click();await page.locator('[data-video-start]').waitFor({timeout:90000});
+    let startFinish,releaseFinish;
+    const finishStarted=new Promise(resolve=>startFinish=resolve), finishGate=new Promise(resolve=>releaseFinish=resolve);
+    const finishRoute='**/api/video-learning/uploads/*/finish';
+    await page.route(finishRoute,async route=>{startFinish();await finishGate;await route.continue();});
+    await page.locator('#videoUploadForm [type=submit]').click();
+    await finishStarted;
+    assert(await page.locator('[data-upload-cancel]').isDisabled(),'The final upload commit cannot be cancelled as a partial upload');
+    releaseFinish();
+    await page.locator('[data-video-start]').waitFor({timeout:90000});
+    await page.unroute(finishRoute);
     assert(await page.locator('[data-video-publish]').isVisible());
     await page.locator('[data-video-start]').evaluate(button=>{button.click();button.click();});assert.equal(await page.locator('.video-notice').count(),1);assert(await page.locator('[data-accept]').isDisabled());await page.locator('[data-video-consent]').check();await page.locator('[data-accept]').click();
     await page.waitForFunction(()=>document.querySelector('video')?.readyState>=1,{},{timeout:90000});
@@ -111,7 +239,39 @@ await page.locator('.video-play-settings summary').click();
     assert(await page.locator('.video-player-gate').isHidden(),'An obsolete failed request must not stop current playback');
     assert((await page.locator('video').getAttribute('src')).includes('quality=720'));
     await page.unroute(playbackRoute);
+    let startOldAuth,releaseOldAuth;
+    const authStarted=new Promise(resolve=>startOldAuth=resolve),authGate=new Promise(resolve=>releaseOldAuth=resolve);
+    const authorizeRoute='**/api/video-learning/videos/*/authorize?*';
+    await page.route(authorizeRoute,async route=>{
+      if(new URL(route.request().url()).searchParams.get('quality')!=='720')return route.continue();
+      startOldAuth();await authGate;
+      return route.fulfill({status:503,json:{detail:'隔离旧播放校验失败'}});
+    });
+    const oldAuthResponse=page.waitForResponse(r=>r.url().includes('/authorize?')&&r.status()===503);
+    await page.locator('video').evaluate(v=>{void v.play().catch(()=>{});});
+    await authStarted;
     await page.locator('[data-video-quality]').selectOption('1080');await page.waitForFunction(()=>document.querySelector('video')?.readyState>=1&&document.querySelector('video').src.includes('quality=1080'),{},{timeout:90000});
+    releaseOldAuth();await oldAuthResponse;
+    await page.unroute(authorizeRoute);
+    assert(await page.locator('.video-player-gate').isHidden(),'An old authorization error must not interrupt a newer playback');
+    let startProgress,releaseProgress;
+    const progressStarted=new Promise(resolve=>startProgress=resolve),progressGate=new Promise(resolve=>releaseProgress=resolve);
+    const progressRoute='**/api/video-learning/videos/*/progress?*', positions=[];
+    await page.route(progressRoute,async route=>{
+      positions.push(route.request().postDataJSON().position);
+      if(positions.length===1){startProgress();await progressGate;}
+      await route.continue();
+    });
+    const setPosition=n=>page.locator('video').evaluate((v,p)=>{v.currentTime=p;v.dispatchEvent(new Event('pause'));},n);
+    await setPosition(1);
+    await progressStarted;
+    await setPosition(3);
+    assert.deepEqual(positions,[1]);
+    const finalProgress=page.waitForResponse(r=>r.url().includes('/progress?')&&r.request().postDataJSON()?.position===3);
+    releaseProgress();
+    assert((await finalProgress).ok());
+    assert.deepEqual(positions,[1,3]);
+    await page.unroute(progressRoute);
     for(const width of [320,390,430,768,1440]){await page.setViewportSize({width,height:900});await checkWidth(page,width);states++;}
     await page.locator('[data-video-publish]').evaluate(button=>{button.click();button.click();});assert.equal(await page.locator('[data-modal-confirm]').count(),1);assert((await page.locator('.modal-message').innerText()).includes('本圈 TR'));await page.locator('[data-modal-confirm]').click();await page.locator('[data-video-replace]').waitFor();
     await page.locator('[data-video-back]').click();await page.locator('#videoSearch [name=keyword]').fill('不存在的合成标题');await page.locator('#videoSearch [type=submit]').click();await page.locator('.video-empty').waitFor();
@@ -122,7 +282,7 @@ await page.locator('.video-play-settings summary').click();
     await page.unroute(listRoute);await page.locator('[data-video-reload]').click();await page.locator('.video-empty').waitFor();
     // Senior multi-circle selection uses the real mobile form and one upload.
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'fixture2026'}})).ok());
-    await context.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});await page.reload();await page.waitForLoadState('networkidle');await openLibrary(page);
+    await context.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});await page.goto(libraryUrl,{waitUntil:'domcontentloaded'});
     await page.setViewportSize({width:390,height:844});await page.locator('[data-video-upload]').click();
     const audiences=page.locator('[name=audience]');assert.equal(await audiences.count(),9);
     assert.equal(await page.locator('[name=audience]:checked').count(),0,'Do not preselect all audiences');
@@ -160,10 +320,11 @@ await page.locator('.video-play-settings summary').click();
     await page.locator('[data-video-replace]').click();assert.equal(await page.locator('[name=audience]:checked').count(),7);
     assert.equal(await page.locator('[name=audience]:disabled').count(),0,'Publisher may revise replacement audience');
     assert.equal(await page.locator('[data-video-select-all]').count(),1);
+    await page.locator('[data-upload-back]').click();
+    await page.locator('[data-video-replace]').waitFor();
     // Same real navigation and module under an ordinary account: no upload UI.
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'CMTEST01',password:'fixture2026'}})).ok());
-    await context.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});await page.reload();await page.waitForLoadState('networkidle');
-    await page.evaluate(async()=>{const m=JSON.parse(document.querySelector('[type=importmap]').textContent).imports;const s=await import(m['./static/js/app/state.js']);s.state.tab='videoLearning';(await import(m['./static/js/app/navigation.js'])).renderTabs();await(await import(m['./static/js/app/context.js'])).render();});
+    await context.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});await page.goto(libraryUrl,{waitUntil:'domcontentloaded'});
     await page.locator('#videoSearch').waitFor();assert.equal(await page.locator('[data-video-upload]').count(),0);assert.equal(errors.length,0,errors.join('\n'));
     // CM is allowed by everyone, never granted upload. Cache cannot bypass live policy.
     await page.locator('#videoSearch [name=keyword]').fill(sharedTitle);await page.locator('#videoSearch [type=submit]').click();
@@ -187,7 +348,7 @@ await page.locator('.video-play-settings summary').click();
     assert.equal(await page.evaluate(async url=>(await fetch(url,{headers:{Range:'bytes=0-99'}})).status,cmURL),404);
     assert.equal((await cacheStats()).bytes,0,'A denied request purges cached bytes');
     await context.request.post(base+'/api/logout');await context.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'fixture2026'}});
-    await page.reload();await page.waitForLoadState('networkidle');await openLibrary(page);await page.locator('[data-video-tab=mine]').click();
+    await page.goto(libraryUrl,{waitUntil:'domcontentloaded'});await page.locator('[data-video-tab=mine]').click();
     await page.locator('[data-video-id="'+shared.items[0].id+'"]').click();await page.locator('[data-video-delete]').click();
     await page.locator('[data-modal-confirm]').click();await page.locator('.modal-message').filter({hasText:'确认永久删除此版本'}).waitFor();
     await page.locator('[data-modal-confirm]').click();await page.locator('#videoSearch').waitFor();

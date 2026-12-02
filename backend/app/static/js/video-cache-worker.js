@@ -33,7 +33,7 @@ async function write(key,data,seen){if(seen!==epoch)return;return locked(()=>tra
 async function auth(url){if(self.navigator.onLine===false)throw Object.assign(new Error('offline'),{status:503});const u=new URL(url);u.pathname=u.pathname.replace(/\/stream$/,'/authorize');const r=await fetch(u,{cache:'no-store',credentials:'same-origin'});if(!r.ok)throw Object.assign(new Error('authorization failed'),{status:r.status});return r.json();}
 function keyFor(a,start){return [a.identity,a.video_id,a.version,a.quality,a.generation,start].join(':');}
 async function media(requested){
-  let a;try{a=await auth(requested.url);}catch(e){await clear().catch(()=>{});return new Response('需要联网重新确认观看权限',{status:e.status||503,headers:{'Cache-Control':'no-store'}});}
+  let a;try{a=await auth(requested.url);}catch(e){if(e.status!==429)await clear().catch(()=>{});return new Response(e.status===429?'当前观看人数较多':'需要联网重新确认观看权限',{status:e.status||503,headers:{'Cache-Control':'no-store'}});}
   try{await maintain(a.identity);}catch(_){return fetch(requested);}
   const seen=epoch,header=requested.headers.get('Range');
   const m=header?.match(/^bytes=(\d*)-(\d*)$/);
@@ -51,13 +51,14 @@ async function media(requested){
     const blockStart=Math.floor(offset/BLOCK)*BLOCK,blockEnd=Math.min(a.bytes-1,blockStart+BLOCK-1),key=keyFor(a,blockStart);
     let data;try{data=await read(key);}catch(_){}
     if(!data){const r=await fetch(requested.url,{headers:{Range:`bytes=${blockStart}-${blockEnd}`},cache:'no-store',credentials:'same-origin',signal:controller.signal});
+      if(r.status===429)throw Object.assign(new Error('waiting for a playback slot'),{status:429});
       if(r.status!==206||r.headers.get('Content-Range')!==`bytes ${blockStart}-${blockEnd}/${a.bytes}`)throw new Error('invalid video range');
       data=await r.arrayBuffer();if(data.byteLength!==blockEnd-blockStart+1)throw new Error('incomplete video range');
       await write(key,data,seen).catch(()=>{});
     }
     if(stopped||seen!==epoch)throw new Error('playback cancelled');
     const count=Math.min(end-offset+1,blockEnd-offset+1);stream.enqueue(new Uint8Array(data,offset-blockStart,count));offset+=count;
-  }catch(e){stopped=true;controller.abort();await clear().catch(()=>{});stream.error(e);}},cancel(){stopped=true;controller.abort();}}, {highWaterMark:0});
+  }catch(e){stopped=true;controller.abort();if(e.status!==429)await clear().catch(()=>{});stream.error(e);}},cancel(){stopped=true;controller.abort();}}, {highWaterMark:0});
   const headers={'Content-Type':'video/mp4','Accept-Ranges':'bytes','Content-Length':String(end-start+1),'Cache-Control':'private, no-store'};
   if(m)headers['Content-Range']=`bytes ${start}-${end}/${a.bytes}`;
   return new Response(body,{status:m?206:200,headers});

@@ -49,7 +49,7 @@ def run_one(stop=None):
             elif video.status == 'deleted':
                 row.status='cancelled';db.commit();return True
             elif row.kind in ('source','shared'):
-                info, profiles, second = media.process_source(video, stop)
+                info, profiles, second = media.process_source(video, stop, preserve_cover=row.kind == 'shared')
                 video.duration = info['duration']; video.profiles = json.dumps(profiles)
                 video.cover_second = second
                 if row.kind == 'source':video.status = 'ready'
@@ -103,10 +103,13 @@ def cleanup():
                         temporary.unlink()
                 parent.rmdir()
             db.delete(row)
+        db.query(VideoPlayback).filter(VideoPlayback.expires_at < datetime.now()-timedelta(days=1)).delete()
+        db.commit()
+    with media.UPLOAD_LOCK, SessionLocal() as db:
         for row in db.query(VideoUpload).filter(VideoUpload.expires_at < datetime.now()).all():
             path = media.VIDEO_DIR / "uploads" / (row.id + ".part")
+            path.with_suffix(".staged").unlink(missing_ok=True)
             path.unlink(missing_ok=True); db.delete(row)
-        db.query(VideoPlayback).filter(VideoPlayback.expires_at < datetime.now()-timedelta(days=1)).delete()
         db.commit()
     # Failed/interrupted codec attempts never share a temporary filename.
     # Only old, precisely named derivative files are eligible for removal.

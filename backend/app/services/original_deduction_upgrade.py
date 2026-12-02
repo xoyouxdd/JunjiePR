@@ -10,14 +10,14 @@ from sqlalchemy.orm import Session
 from app.deduction_materials import duplicate_deduction_material_id
 from app.deduction_policy import DECISION_DATED_LEVEL_CODES, GSM_CORRECTION_LEVEL_CODES, deduction_level_label
 from app.idempotency import submission_payload_digest
-from app.month_closure import ensure_month_open
+from app.month_closure import ensure_employee_score_months_open
 from app.services.attendance import loa_excludes_month
 from app.services.identity import primary_role_assignment_at
 from app.services.scoring_policies import stored_deduction_points
 from app.v2_auth import V2User
 from app.v2_models import (
     DeductionLevel, DeductionOriginalUpgrade, DeductionRecord,
-    DeductionUpgradeRequest, Employee, EmployeeMonthOrganizationSnapshot, StoredFile,
+    DeductionUpgradeRequest, Employee, StoredFile,
 )
 
 
@@ -135,18 +135,7 @@ def check_original_upgrade(db: Session, user: V2User, record_id: int, effective_
 
 
 def ensure_deduction_months_open(db: Session, row: DeductionRecord, months: tuple[str, ...], operation: str) -> None:
-    employee = db.get(Employee, row.employee_id)
-    current_circle = employee.attraction_id if employee else None
-    record_circle = row.attraction_id_snapshot or current_circle
-    months = tuple(dict.fromkeys(months))
-    score_circles = dict(db.query(EmployeeMonthOrganizationSnapshot.score_month, EmployeeMonthOrganizationSnapshot.attraction_id)
-                         .filter_by(employee_id=row.employee_id)
-                         .filter(EmployeeMonthOrganizationSnapshot.score_month.in_(months)).all())
-    for month in months:
-        ensure_month_open(db, month, record_circle, operation)
-        score_circle = score_circles.get(month, current_circle)
-        if score_circle is not None and score_circle != record_circle:
-            ensure_month_open(db, month, score_circle, operation)
+    ensure_employee_score_months_open(db, row.employee_id, row.attraction_id_snapshot, months, operation)
 
 
 def original_upgrade_preview(db: Session, row: DeductionRecord, effective_day: date) -> dict:

@@ -7,7 +7,7 @@ import { confirmModal, promptModal } from './dialogs.js';
 import { bindEmployeeSearches, employeePicker, requireEmployeeSelection } from './employee-picker.js';
 import { esc, fmt, monthKey, monthNow, portalPath, today } from './format.js';
 import { coveredSickDisclosure, splitCoveredSickRecords, statusBadge } from './records.js';
-import { app, has } from './state.js';
+import { app, has, state } from './state.js';
 import { clearSubmissionKey, submissionData, withSubmitLock } from './submission.js';
 import { toast } from './toast.js';
 
@@ -132,6 +132,10 @@ async function renderSickLeaveImport(){
   const medalHost=document.createElement('div');app.querySelector('.sick-import-page').append(medalHost);
   const medals=mountMedalManagement(medalHost,{isCurrent:()=>request.isCurrent()});
   const recordMonth=document.getElementById('sickRecordsMonth');let recordSequence=0;
+  if(state.absenceCorrectionMonth){
+    form.elements.month.value=recordMonth.value=state.absenceCorrectionMonth;
+    delete state.absenceCorrectionMonth;
+  }
   const importTable=rows=>`<div class="desktop-only table-wrap"><table><thead><tr><th>登记时间 / 来源</th><th>员工 / 景点圈</th><th>病假日期</th><th>类型 / 天数</th><th>登记人</th><th>状态</th></tr></thead><tbody>${rows.map(row=>`<tr class="${row.status==='covered'?'void-row':''}"><td>${esc(row.submitted_at)}<br><small>${esc(sickLeaveSourceLabel(row))}</small></td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)} · ${esc(row.attraction_name||'未分配景点圈')}</small></td><td>${esc(row.leave_start_date)} 至 ${esc(row.leave_end_date)}</td><td>${esc(row.leave_type)} · ${Number(row.leave_days).toFixed(1)}天${row.note?`<br><small>${esc(row.note)}</small>`:''}</td><td>${esc(row.submitter_name)}</td><td>${statusBadge(row)}${row.status==='covered'?`<br><small>${esc(row.void_reason)}</small>`:''}</td></tr>`).join('')}</tbody></table></div><div class="mobile-only mobile-records">${rows.map(row=>`<article class="record-card"><div class="record-line"><strong>${esc(row.employee_name)} · ${esc(row.employee_no)}</strong>${statusBadge(row)}</div><p>${esc(row.attraction_name||'未分配景点圈')} · ${esc(row.leave_type)} · ${Number(row.leave_days).toFixed(1)}天</p><p>${esc(row.leave_start_date)} 至 ${esc(row.leave_end_date)}</p><small>${esc(sickLeaveSourceLabel(row))} · ${esc(row.submitter_name)} · ${esc(row.submitted_at)}</small>${row.note?`<p>${esc(row.note)}</p>`:''}${row.status==='covered'?`<p>${esc(row.void_reason)}</p>`:''}</article>`).join('')}</div>`;
   const loadRecords=async()=>{if(!request.isCurrent())return;const sequence=++recordSequence;records.classList.remove('empty');const out=await api('/api/sick-leave-imports/records?'+new URLSearchParams({month:recordMonth.value}));if(sequence!==recordSequence||!request.isCurrent())return;const rows=out.items||[],{visible,covered}=splitCoveredSickRecords(rows);records.innerHTML=rows.length?`${visible.length?importTable(visible):''}${coveredSickDisclosure(covered,importTable(covered))}`:'<div class="empty">所选月份暂无缺勤登记记录</div>';};
   recordMonth.addEventListener('change',()=>loadRecords().catch(error=>toast(error.message,true)));

@@ -1,4 +1,7 @@
 [
+  {"version": "2026.12.02.1", "date": "2026-12-02", "status": "candidate", "items": [
+    {"summary": "季度效率加分支持选择计入月份", "detail": "季度与计入月份可独立选择。GSM 和代理 GSM 可在入账前保存计入月份，已提交文件和仍适用的异常处理决定可继续使用。", "audiences": ["SUPERVISOR", "GSM", "TA_GSM"]}
+  ]},
   {"version": "2026.12.01.1", "date": "2026-12-01", "status": "candidate", "items": [
     {"summary": "轮岗待办与看板同步", "detail": "统一员工待办、轮岗看板和休息室大屏的刷新，完善断线恢复、跨端预排和并发操作核对，并在每日班表刷新时保留班次分组的展开状态。", "audiences": ["CM", "TR", "SUPERVISOR", "TA_SUPERVISOR", "GSM", "TA_GSM"]},
     {"summary": "季度效率加分", "detail": "主管可处理一线入口的共享文件。具备权限的 GSM 可核对适用人员和分值，并确认入账。", "audiences": ["SUPERVISOR", "GSM", "TA_GSM"]},

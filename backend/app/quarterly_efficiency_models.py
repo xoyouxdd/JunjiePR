@@ -10,6 +10,14 @@ EFFICIENCY_SOURCE = "quarterly_efficiency"
 EFFICIENCY_TYPE = "QUARTERLY_EFFICIENCY"
 
 
+class QuarterlyEfficiencyMonth(Base):
+    __tablename__ = "quarterly_efficiency_months"
+
+    quarter: Mapped[str] = mapped_column(String(7), primary_key=True)
+    entry: Mapped[str] = mapped_column(String(16), primary_key=True)
+    month: Mapped[str] = mapped_column(String(7))
+
+
 class QuarterlyEfficiencyBatch(Base):
     __tablename__ = "quarterly_efficiency_batches"
     __table_args__ = (UniqueConstraint("quarter", "entry", "revision"),)

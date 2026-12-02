@@ -561,7 +561,7 @@ class GroupLeaderAssignment(Base):
     ends_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     # A group has at most one active `formal` leader (主管, a base 主管) and
-    # one active `acting` leader (代理主管, an acting TA主管).  The acting
+    # one active `acting` leader (代理主管, an acting TA主管 or formal GSM).  The acting
     # leader runs the group and reviews members; the formal leader views.
     # A person is the formal leader of at most one group and the acting
     # leader of at most one group.

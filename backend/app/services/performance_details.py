@@ -116,6 +116,10 @@ def member_score_detail_payload(
         all_records.append(
             {
                 "record_type": "recognition",
+                "record_id": row["id"],
+                "source": row["source"],
+                "poc_period_type": row["poc_period_type"],
+                "registered_score": row["fraction"],
                 "record_type_name": "加分",
                 "business_date": row["recognition_date"],
                 "submitted_at": row["submitted_at"],
@@ -140,6 +144,7 @@ def member_score_detail_payload(
         all_records.append(
             {
                 "record_type": "deduction",
+                "record_id": row["id"],
                 "record_type_name": "扣分",
                 "business_date": row["occurred_on"],
                 "submitted_at": row["submitted_at"],
@@ -165,6 +170,8 @@ def member_score_detail_payload(
         all_records.append(
             {
                 "record_type": "sick_leave",
+                "record_id": row["id"],
+                "import_source": row["import_source"],
                 "record_type_name": "病假",
                 "business_date": row["leave_start_date"],
                 "submitted_at": row["submitted_at"],

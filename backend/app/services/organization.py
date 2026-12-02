@@ -16,7 +16,7 @@ from app.services.audit import write_audit
 from app.services.identity import base_role_at, base_roles_at, duties_at_bulk, duty_code_at, role_at, roles_at
 from app.v2_models import (
     Employee, GroupLeaderAssignment, GroupMembership, ManagementScope,
-    RecognitionRecord, Role, WorkGroup,
+    RecognitionRecord, Role, UserAccount, WorkGroup,
 )
 
 
@@ -161,8 +161,32 @@ def group_supervisor_eligible(db: Session, employee_id: int, on_date: str | date
     return bool(base and base.code in GROUP_SUPERVISOR_BASE_CODES)
 
 
-def group_acting_eligible(db: Session, employee_id: int, on_date: str | date | None = None) -> bool:
-    return duty_code_at(db, employee_id, on_date) == "TA_SUPERVISOR"
+def available_group_accounts(db: Session):
+    return db.query(Employee.id, Employee.attraction_id).join(
+        UserAccount, UserAccount.employee_id == Employee.id,
+    ).filter(UserAccount.enabled.is_(True), Employee.is_active.is_(True), Employee.account_deleted_at.is_(None))
+
+
+def gsm_acting_groups(db: Session, gsm_ids: list[int] | set[int], on_date: str | None = None) -> set[tuple[int, int]]:
+    """Live group appointments for employees already identified as formal GSMs."""
+    if not gsm_ids:
+        return set()
+    value = on_date or date.today().isoformat()
+    return set(available_group_accounts(db).join(
+        GroupLeaderAssignment, GroupLeaderAssignment.leader_employee_id == Employee.id,
+    ).join(WorkGroup, WorkGroup.id == GroupLeaderAssignment.group_id).filter(
+        Employee.id.in_(gsm_ids),
+        WorkGroup.status != "closed", GroupLeaderAssignment.leader_type == "acting",
+        GroupLeaderAssignment.status == "active", GroupLeaderAssignment.starts_on <= value,
+        or_(GroupLeaderAssignment.ends_on.is_(None), GroupLeaderAssignment.ends_on >= value),
+    ).with_entities(Employee.id, WorkGroup.id).all())
+
+
+def group_acting_eligible(db: Session, employee: Employee, attraction_id: int, on_date: str | date | None = None) -> bool:
+    base = base_role_at(db, employee.id, on_date)
+    if base and base.code == "GSM":
+        return available_group_accounts(db).filter(Employee.id == employee.id).first() is not None
+    return employee.attraction_id == attraction_id and duty_code_at(db, employee.id, on_date) == "TA_SUPERVISOR"
 
 
 def _active_leader_query(db: Session, group_id: int, on_date: str | None = None):
@@ -278,6 +302,24 @@ def groups_led_by_bulk(db: Session, leader_ids: list[int] | set[int]) -> dict[in
     return grouped
 
 
+def effective_acting_assignment_ids(db: Session, rows: list[GroupLeaderAssignment], value: str) -> set[int]:
+    """Resolve acting eligibility for both live review routing and expiry cleanup."""
+    # The duty can end before the lifecycle job closes its group assignment.
+    acting_ids = {row.leader_employee_id for row in rows if row.leader_type == "acting"}
+    base_roles = base_roles_at(db, acting_ids, value)
+    duties = duties_at_bulk(db, acting_ids, value)
+    acting_eligible = {
+        employee_id for employee_id in acting_ids
+        if any(role and role.code in LEADER_CODES
+               for role in [base_roles.get(employee_id), *duties.get(employee_id, [])[:1]])
+    }
+    gsm_ids = {emp_id for emp_id, role in base_roles.items() if role and role.code == "GSM"}
+    gsm_groups = gsm_acting_groups(db, gsm_ids, value)
+    return {row.id for row in rows if row.leader_type == "acting" and (
+        row.leader_employee_id in acting_eligible or (row.leader_employee_id, row.group_id) in gsm_groups
+    )}
+
+
 def active_group_leaders_bulk(db: Session, group_ids: list[int] | set[int], on_date: str | None = None) -> dict[int, GroupLeaderAssignment | None]:
     """Same pick as active_group_leader (latest start, then id) for many groups."""
     ids = list(dict.fromkeys(int(group_id) for group_id in group_ids))
@@ -300,18 +342,10 @@ def active_group_leaders_bulk(db: Session, group_ids: list[int] | set[int], on_d
         )
         .all()
     )
-    # The duty can end before the lifecycle job closes its group assignment.
-    acting_ids = {row.leader_employee_id for row in rows if row.leader_type == "acting"}
-    base_roles = base_roles_at(db, acting_ids, value)
-    duties = duties_at_bulk(db, acting_ids, value)
-    acting_eligible = {
-        employee_id for employee_id in acting_ids
-        if any(role and role.code in LEADER_CODES
-               for role in [base_roles.get(employee_id), *duties.get(employee_id, [])[:1]])
-    }
+    eligible_acting = effective_acting_assignment_ids(db, rows, value)
     resolved: dict[int, GroupLeaderAssignment | None] = {group_id: None for group_id in ids}
     for row in rows:
-        if row.leader_type == "acting" and row.leader_employee_id not in acting_eligible:
+        if row.leader_type == "acting" and row.id not in eligible_acting:
             continue
         if resolved.get(row.group_id) is None:
             resolved[row.group_id] = row

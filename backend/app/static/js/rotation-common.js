@@ -140,9 +140,12 @@ function outsideRosterDetail(p){
   return p.away?.reason||kind||'';
 }
 async function rtApi(path, options = {}) {
-  const {timeoutMs=12000,preserveBoardOnForbidden=false,...fetchOptions}=options;
+  const {timeoutMs=12000,preserveBoardOnForbidden=false,signal,...fetchOptions}=options;
   let res;
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if(signal?.aborted)cancel();
+  else signal?.addEventListener('abort',cancel,{once:true});
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let body;
   try {
@@ -151,6 +154,7 @@ async function rtApi(path, options = {}) {
       if (error.name !== 'SyntaxError') throw error;
     });
   } catch (_) {
+    if(signal?.aborted)throw new DOMException('查询已取消','AbortError');
     const error = new Error(RT.pendingConfirmation ? '网络连接中断，正在核实确认结果' : '网络连接失败，恢复后将重新同步');
     error.uncertain = true;
     RT.sync = 'offline';
@@ -158,6 +162,7 @@ async function rtApi(path, options = {}) {
     throw error;
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener('abort',cancel);
   }
   if (res.status === 401) {
     location.href = portalPath(document.body.classList.contains('rotation-screen') ? '/login' : '/');
@@ -169,6 +174,7 @@ async function rtApi(path, options = {}) {
     const message = typeof detail === 'string' ? detail : detail?.message;
     const error = new Error(message || (res.status >= 500 ? `轮岗服务响应异常（HTTP ${res.status}）` : '操作失败，请稍后重试'));
     error.status = res.status;
+    error.detail = detail;
     error.uncertain = res.status >= 500;
     throw error;
   }
@@ -571,8 +577,36 @@ function connectLive() {
   window.addEventListener('offline', () => { RT.sync = 'offline'; renderSyncStatus(); });
 }
 
+// A wheel scroll between pointerdown and dragstart can put a different card under the mouse.
+let rotationMousePress=null;
+function rotationDragSource(element){
+  if(!element)return null;
+  if(element.matches('[data-daily-person],[data-daily-post]'))return dailyDragSource(element);
+  return forecastDragSource(element);
+}
+function rotationDragSourceAtStart(event,element){
+  const press=rotationMousePress;
+  rotationMousePress=null;
+  if(!press)return rotationDragSource(element);
+  if(press.source&&press.element!==element&&press.element.isConnected){
+    event.dataTransfer.setDragImage(press.element,0,0);
+  }
+  return press.source;
+}
+function clearRotationMousePress(event){
+  if(event.pointerType==='mouse')rotationMousePress=null;
+}
+window.addEventListener('pointerup',clearRotationMousePress,true);
+window.addEventListener('pointercancel',clearRotationMousePress,true);
+window.addEventListener('blur',()=>{rotationMousePress=null;});
+
 // 手指按下期间不重绘，避免刷新吞掉点击。
-document.addEventListener('pointerdown', () => { RT.pressing = true; }, true);
+document.addEventListener('pointerdown',event=>{
+  RT.pressing=true;
+  if(event.pointerType!=='mouse'||event.button!==0)return;
+  const element=event.target.closest?.('[data-f-post],[data-f-drag],[data-daily-person],[data-daily-post]');
+  rotationMousePress={element,source:rotationDragSource(element)};
+},true);
 document.addEventListener('pointerup', () => { setTimeout(() => { RT.pressing = false; }, 150); }, true);
 document.addEventListener('pointercancel', () => { RT.pressing = false; }, true);
 

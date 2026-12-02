@@ -30,7 +30,7 @@ function menuItems() {
   }
   else if (r==='HR_ADMIN') {items.push(['hrEmployees','员工管理'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置']);}
   else if (has('DATA_VIEW')) items.push(['statistics',has('DATA_EXPORT')?'景点数据与导出':'景点数据查看']);
-  if (r==='TA_GSM'&&state.me.base_role_code==='SUPERVISOR'&&state.me.led_groups?.some(group=>group.leader_type==='formal')){
+  if (r==='GSM'||(r==='TA_GSM'&&state.me.base_role_code==='SUPERVISOR'&&state.me.led_groups?.some(group=>group.leader_type==='formal'))){
     if(has('REVIEW_DIRECT'))items.push(['review','复核']);
     if(has('MEMBER_RECORDS'))items.push(['members','组员记录']);
   }
@@ -44,7 +44,7 @@ function menuItems() {
   if(has('REVIEW_SUPERVISOR'))items.splice(Math.min(items.length,1),0,['supervisorReview','主管复核']);
   if(has('LOA_REGISTER'))items.push(['loa','LOA登记']);
   if(has('SICK_LEAVE_IMPORT'))items.push(['sickLeaveImport','缺勤登记']);
-  if(['SUPERVISOR','GSM','TA_GSM'].includes(r))items.push(['quarterlyEfficiency','季度效率加分']);
+  if(['SUPERVISOR','GSM','TA_GSM'].includes(r)||has('ARCHIVED_SCORE_CORRECT'))items.push(['quarterlyEfficiency','季度效率加分']);
   if(has('DECLARATION_STATS_VIEW'))items.push(['declarationStatistics','声明登记统计']);
   if(has('HR_MONTHLY_REPORT')&&['GSM','AM','OM','SYSTEM_ADMIN'].includes(r))items.push(['hrMonthlyReport','HR月报制作']);
   if(r==='SYSTEM_ADMIN')items.splice(5,0,['operations','系统运营']);
@@ -147,6 +147,8 @@ const NAV_GROUP_DEFS=[
   {id:'rotation',label:'轮岗',ids:['rotationTest']},
 ];
 
+const mickeyHeadPath='M9.8 30.5C6.3 27.7 5.9 22.2 8.1 18.4 2.7 17.1 1.8 11.5 4.9 8.7 8.2 5.6 13.7 6.9 14.7 13.2 16.7 12.5 19.2 12.6 21.3 13.1 22 7.5 27.2 5.7 30.3 8.7 33.2 11.5 32.9 16.5 27.8 18.3 30.1 22.4 29.4 27.4 26.2 30.1 22.4 33.4 14.1 33.9 9.8 30.5Z';
+
 function navIcon(id){
   const inner={
     warehouse:'<path d="m3 8 9-5 9 5v12H3zM7 20v-9h10v9M7 14h10M7 17h10"/>',
@@ -185,6 +187,7 @@ function navIcon(id){
     filter:'<path d="M4 6h16M7 12h10M10 18h4"/>',
     inbox:'<path d="m5 5-2 9v6h18v-6l-2-9H5Z"/><path d="M3 14h5l2 3h4l2-3h5"/>',
     bookmark:'<path d="M6 4h12v17l-6-4-6 4V4Z"/>',
+    mickey:`<path d="${mickeyHeadPath}" transform="scale(.667)" stroke-width="2.1"/>`,
     check:'<path d="m5 12 4 4L19 6"/>',
     pencil:'<path d="m4 16 12-12 4 4-12 12H4zm10-10 4 4"/>',
     arrowBack:'<path d="m11 5-7 7 7 7M4 12h16"/>',
@@ -431,4 +434,4 @@ function renderTabs() {
 
 function gotoTab(tab){state.tab=tab;renderTabs();render();}
 
-export { gotoTab, menuItems, mobilePrimaryIds, navIcon, refreshActionBadge, renderTabs, renderUserBadge, setActionBadge, updateIdentityMemberCount };
+export { gotoTab, menuItems, mickeyHeadPath, mobilePrimaryIds, navIcon, refreshActionBadge, renderTabs, renderUserBadge, setActionBadge, updateIdentityMemberCount };

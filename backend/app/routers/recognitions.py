@@ -205,9 +205,9 @@ def ensure_enabled_poc_target(db: Session, employee_id: int) -> tuple[Employee, 
     return target, target_role
 
 
-def apply_monthly_category_cap(db: Session, row: RecognitionRecord, recognition_type: RecognitionType) -> None:
+def apply_monthly_category_cap(db: Session, row: RecognitionRecord, recognition_type: RecognitionType, *, already_counted=False) -> None:
     """Freeze the actually credited score when a record becomes confirmed."""
-    if scoring_config.apply_credit(db, row):
+    if scoring_config.apply_credit(db, row, already_counted=already_counted):
         return
     row.credited_fraction = Decimal("0.00")
     row.monthly_cap_rule_code = None
@@ -1305,7 +1305,13 @@ def my_entries(
         raise HTTPException(403, "没有登记记录查询权限")
     if record_type not in {"all", "recognition", "deduction", "sick_leave", "follow_up"}:
         raise HTTPException(400, "记录类型无效")
-    if scope not in {"mine", "supervisors"}:
+    all_follow_ups = scope == "all_follow_ups"
+    if all_follow_ups:
+        if user.role.code not in GSM_CODES:
+            raise HTTPException(403, "仅GSM和TA GSM可查看全部景点圈的重复违规跟进单")
+        if record_type != "follow_up":
+            raise HTTPException(400, "全部景点圈范围仅适用于重复违规跟进单")
+    elif scope not in {"mine", "supervisors"}:
         raise HTTPException(400, "查询范围无效")
     if poc_only:
         if scope != "mine" or record_type not in {"all", "recognition"}:
@@ -1433,8 +1439,11 @@ def my_entries(
         elif status in RECOGNITION_FILTER_STATUSES:
             query = query.filter(SickLeaveRecord.id == -1)
         items.extend(sick_leave_payloads(db, query.order_by(SickLeaveRecord.submitted_at.desc()).all()))
+    follow_up_total = None
     if scope != "supervisors" and record_type in {"all", "follow_up"}:
-        query = db.query(DeductionFollowUp).filter(DeductionFollowUp.supervisor_id == user.id)
+        query = db.query(DeductionFollowUp)
+        if not all_follow_ups:
+            query = query.filter_by(supervisor_id=user.id)
         if start_date:
             query = query.filter(DeductionFollowUp.occurred_on >= start_date)
         if end_date:
@@ -1446,13 +1455,18 @@ def my_entries(
             query = query.filter(or_(DeductionFollowUp.employee_name.like(value), DeductionFollowUp.employee_no.like(value)))
         if status in {"pending", "issued"}:
             query = query.filter(DeductionFollowUp.status == status)
-        elif status in {"active", "void", "confirmed", "rejected"}:
+        elif status and (all_follow_ups or status in {"active", "void", "confirmed", "rejected"}):
             query = query.filter(DeductionFollowUp.id == -1)
-        items.extend(deduction_follow_up_payload(row) for row in query.order_by(DeductionFollowUp.created_at.desc()).all())
+        if all_follow_ups:
+            follow_up_total = query.count()
+        query = query.order_by(DeductionFollowUp.created_at.desc(), DeductionFollowUp.id.desc())
+        if all_follow_ups:
+            query = query.offset((page - 1) * page_size).limit(page_size)
+        items.extend(deduction_follow_up_payload(row) for row in query.all())
     items.sort(key=lambda row: row["submitted_at"], reverse=True)
-    total = len(items)
+    total = follow_up_total if all_follow_ups else len(items)
     start = (page - 1) * page_size
-    page_items = items[start:start + page_size]
+    page_items = items if all_follow_ups else items[start:start + page_size]
     missing_uploaders = [
         row for row in page_items if row["record_type"] == "deduction" and not row["material_uploaded_by_name"]
     ]
@@ -1477,6 +1491,6 @@ def my_entries(
             "sick_leave_count": sum(row["record_type"] == "sick_leave" for row in items),
             "active_sick_days": round(active_sick_days, 1),
             "charged_sick_days": charged_sick_days,
-            "follow_up_count": sum(row["record_type"] == "follow_up" for row in items),
+            "follow_up_count": total if all_follow_ups else sum(row["record_type"] == "follow_up" for row in items),
         },
     }

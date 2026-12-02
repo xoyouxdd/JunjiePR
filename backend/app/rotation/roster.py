@@ -16,8 +16,35 @@ NAME_NOTE_SEPARATORS = ' \t\r\n　-—_·•:：,，;；/、()（）[]【】{}'
 
 # 注释中出现这些词：当天不进入轮岗，单独列出
 EXCLUDE_WORDS = ['OJT', 'ZPD', '考试', 'Open', 'AP M&G', 'summer break', '不轮岗']
-# 整格是这些（不是班次）：当天不在本区域
-OFF_WORDS = ['off', 'AL', 'ML', 'LOA', 'NA', 'TA LEAD', 'WTP', 'SDMT', 'SL', 'PH']
+# 周表整格标记：休假、借调、培训或尚未排班。
+WEEKLY_NON_SHIFT_MARKERS = frozenset(word.casefold() for word in (
+    'OFF', 'AL', 'ML', 'LOA', 'NA', 'TA LEAD', 'WTP', 'SDMT', 'SL', 'PH',
+    'MAZE', 'CCL', 'TBD', '病假', '放休', '轮休', '休假', '休息', '不在本区', *EXCLUDE_WORDS,
+))
+
+
+def weekly_shift_match(value):
+    match = SHIFT_RE.match(value)
+    if not match or re.match(r'[\d:]', match.group(3)):
+        return None
+    sh, sm = map(int, match.group(1).split(':'))
+    eh, em = map(int, match.group(2).split(':'))
+    if sh < 24 and sm < 60 and em < 60 and (eh < 24 or (eh, em) == (24, 0)):
+        return match
+    return None
+
+
+def unrecognized_weekly_shifts(parsed, dates):
+    if parsed.get('source_format') != 'ztp':
+        return []
+    errors = []
+    for day in dates:
+        for pid, raw in sorted(parsed['days'][day].items()):
+            value = raw.strip()
+            marker = ' '.join(value.split()).casefold()
+            if marker and marker not in WEEKLY_NON_SHIFT_MARKERS and not weekly_shift_match(value):
+                errors.append({'date': day, 'employee_no': pid, 'raw': raw})
+    return errors
 
 
 def _col_index(ref):
@@ -48,7 +75,7 @@ def _strike_styles(z):
 
 def _rich_shift_text(node):
     value = _text(node)
-    match = SHIFT_RE.match(value)
+    match = weekly_shift_match(value)
     if not match or SICK_LEAVE_RE.search(match.group(3)):
         return value
     times = (match.span(1), match.span(2))
@@ -110,7 +137,7 @@ def read_xlsx(path_or_file):
                     except (TypeError, ValueError):
                         val = v.text
                 if c.get('s', '0') in strike_styles and isinstance(val, str):
-                    shift = SHIFT_RE.match(val)
+                    shift = weekly_shift_match(val)
                     if shift and not SICK_LEAVE_RE.search(shift.group(3)):
                         val += '\nSL'
                 while len(cells) <= ci:
@@ -172,7 +199,7 @@ def classify(cell):
 
 
 def parse_roster(path_or_file):
-    """返回 {'people': {工号: {...}}, 'days': {'YYYY-MM-DD': {工号: 原始单元格}}}"""
+    """读取 ZTP 周班表并保留上传预检所需的班次原文。"""
     sheets = read_xlsx(path_or_file)
     rows = None
     for name, rs in sheets.items():
@@ -240,7 +267,7 @@ def parse_roster(path_or_file):
                 d = (first + dt.timedelta(days=k)).isoformat()
                 v = r[j + k] if j + k < len(r) else None
                 days.setdefault(d, {})[pid] = '' if v is None else str(v)
-    return {'people': people, 'days': days, 'hours': hours}
+    return {'people': people, 'days': days, 'hours': hours, 'source_format': 'ztp'}
 
 
 # ---------------------------------------------------------------- 标准模板与自动识别

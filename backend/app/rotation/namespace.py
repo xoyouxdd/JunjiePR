@@ -29,6 +29,20 @@ for name in NAMES:
         Index('formal_' + index.name, *[table.c[c.name] for c in index.columns], unique=index.unique)
     setattr(FORMAL_TABLES, name, type('Formal' + name, (Base,), {'__table__': table, '__module__': __name__}))
 
+# Only manual actions from superseded formal runs are copied here, at reset time.
+_event_columns = FORMAL_TABLES.RotationEvent.__table__.columns
+FORMAL_OPERATION_ARCHIVE = Table(
+    'formal_rotation_operation_archive', Base.metadata,
+    *[Column(c.name, c.type, *[ForeignKey(fk.target_fullname) for fk in c.foreign_keys],
+             primary_key=c.primary_key, nullable=c.nullable) for c in _event_columns],
+    Index('ix_formal_rotation_operation_archive_day', 'attraction_id', 'work_date', 'id'),
+)
+OPERATION_TIME_INDEXES = tuple(
+    Index('ix_' + table.name + '_operator_time', table.c.attraction_id, table.c.created_at, table.c.id,
+          sqlite_where=table.c.actor_type != 'system')
+    for table in (FORMAL_TABLES.RotationEvent.__table__, FORMAL_OPERATION_ARCHIVE)
+)
+
 _runtime = None
 _lock = Lock()
 

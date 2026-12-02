@@ -2,7 +2,7 @@ import { api, json } from './api.js';
 import { beginViewRequest, registerPageCleanup } from './context.js';
 import { bindDialogLayer } from './dialogs.js';
 import { esc, fmt, monthNow, portalPath } from './format.js';
-import { app, state } from './state.js';
+import { app, has, state } from './state.js';
 import { toast } from './toast.js';
 
 const endpoint='/api/quarterly-efficiency';
@@ -16,11 +16,14 @@ const unresolved=file=>file.issues.filter(issue=>!issue.handled).length;
 export function renderQuarterlyEfficiency(){
   const request=beginViewRequest(), batches=new Map();
   const [currentYear,currentMonth]=monthNow().split('-').map(Number);
-  const canPost=['GSM','TA_GSM'].includes(state.me.role_code);
+  const archiveAdmin=has('ARCHIVED_SCORE_CORRECT');
+  const canPost=archiveAdmin||['GSM','TA_GSM'].includes(state.me.role_code);
   const tabs=canPost?{...titles,history:'入账记录'}:{frontline:titles.frontline,history:'入账记录'};
   let year=currentYear, quarter=Math.ceil(currentMonth/3), entry='frontline', dialog;
+  const focus=state.quarterlyCorrection;
+  delete state.quarterlyCorrection;
+  if(archiveAdmin&&focus?.quarter){[year,quarter]=focus.quarter.split('-Q').map(Number);entry=focus.entry;}
   const key=()=>`${year}-Q${quarter}`;
-  const month=()=>`${year}-${String(quarter*3).padStart(2,'0')}`;
   const scope=()=>{
     const id=`${key()}-${entry}`;
     if(!batches.has(id))batches.set(id,{files:{},fileErrors:{},previous:undefined,history:undefined,fileLimitMB:10,busy:false,loading:false,needsStatus:false,error:''});
@@ -71,7 +74,7 @@ export function renderQuarterlyEfficiency(){
       const decisions=Object.fromEntries([...review.querySelectorAll('[data-line]')].map((field,index)=>[
         field.dataset.line,{choice:field.value,fingerprint:file.issues[index].fingerprint}
       ]));
-      const updated=await api(`${endpoint}/files/${slot}/review`,json('POST',{quarter:period,entry:expectedEntry,token:file.token,decisions}));
+      const updated=await api(`${endpoint}/files/${slot}/review`,json('POST',{quarter:period,entry:expectedEntry,month:current.month,token:file.token,decisions}));
       current.files[slot]=updated;
       if(request.isCurrent()&&scope()===current)draw();
     },'完成核对');
@@ -91,7 +94,7 @@ export function renderQuarterlyEfficiency(){
       const data=await api(`${endpoint}/${history?'history':'status'}?${params}`);
       if(history)current.history=data.records;
       else{
-        current.previous=data.batch;current.files=data.files||{};
+        current.month=data.month;current.previous=data.batch;current.files=data.files||{};
         current.fileLimitMB=data.file_limit_mb??10;
         current.needsStatus=false;
       }
@@ -105,6 +108,33 @@ export function renderQuarterlyEfficiency(){
     }
   }
 
+  async function saveMonth(current, month){
+    if(!canPost||current.busy||current.loading||current.previous!==null||month===current.month)return;
+    const payload={quarter:key(),entry,month,previous_month:current.month};
+    current.busy=true;current.error='';draw();
+    let refresh=false;
+    try{
+      await api(`${endpoint}/month`,json('PUT',payload));
+      current.month=month;
+      refresh=true;
+    }catch(error){
+      if(error.status===409){
+        refresh=true;
+        if(request.isCurrent()&&scope()===current)toast(error.message,true);
+      }else current.error=error.message;
+    }finally{
+      current.busy=false;
+      if(refresh){
+        current.previous=undefined;
+        current.monthDraft=undefined;
+      }
+      if(request.isCurrent()&&scope()===current){
+        if(refresh)await loadStatus();
+        else draw();
+      }
+    }
+  }
+
   async function checkFile(slot,file){
     const current=scope(),input=new FormData();
     if(current.busy||current.loading||current.needsStatus)return;
@@ -114,6 +144,7 @@ export function renderQuarterlyEfficiency(){
       return;
     }
     input.set('quarter',key());input.set('entry',entry);input.set('slot',slot);input.set('file',file);
+    input.set('month',current.month);
     input.set('previous_token',current.files[slot]?.token||'');
     current.busy=true;current.error='';draw();
     try{
@@ -146,7 +177,7 @@ export function renderQuarterlyEfficiency(){
   async function preview(){
     const current=scope();
     if(!canPost||current.busy||current.loading||current.needsStatus||Object.keys(current.fileErrors).length)return;
-    const payload={quarter:key(),entry,files:Object.fromEntries(Object.entries(current.files).map(([slot,file])=>[slot,file.token]))};
+    const payload={quarter:key(),entry,month:current.month,files:Object.fromEntries(Object.entries(current.files).map(([slot,file])=>[slot,file.token]))};
     current.busy=true;current.error='';draw();
     try{
       const plan=await api(`${endpoint}/preview`,json('POST',payload));
@@ -156,8 +187,11 @@ export function renderQuarterlyEfficiency(){
         current.error='名单有待核对内容，请重新核对对应文件。';
         return;
       }
-      openDialog('确认季度效率加分',previewMarkup(plan),async()=>{
-        current.previous=await api(`${endpoint}/commit`,json('POST',{...payload,confirmation:plan.confirmation}));
+      const reasonField=archiveAdmin?'<label>更正原因<textarea name="reason" maxlength="500" required></textarea></label>':'';
+      openDialog('确认季度效率加分',previewMarkup(plan)+reasonField,async overlay=>{
+        const reason=overlay.querySelector('[name="reason"]')?.value.trim();
+        if(archiveAdmin&&!reason)throw new Error('请填写更正原因');
+        current.previous=await api(`${endpoint}/commit`,json('POST',{...payload,confirmation:plan.confirmation,reason}));
         current.fileErrors={};
         current.needsStatus=true;
         for(const file of Object.values(current.files))file.posted=true;
@@ -178,7 +212,7 @@ export function renderQuarterlyEfficiency(){
         ${batches.length?batches.map(record=>`<article class="record-card">
           <div class="quarterly-efficiency-heading"><strong>${esc(titles[record.entry])} · 第 ${record.revision} 批</strong></div>
           <p class="field-hint">入账人 ${esc(record.operator)} · ${esc(time(record.created_at))}</p>
-          <p>名单 ${record.count} 人 · 入账 PR ${score(record.score)}</p></article>`).join(''):
+          <p>计入 ${esc(record.month)} · 名单 ${record.count} 人 · 入账 PR ${score(record.score)}</p></article>`).join(''):
           '<p class="field-hint">本季度暂无记录。</p>'}
       </div>
     </details>`;
@@ -192,6 +226,7 @@ export function renderQuarterlyEfficiency(){
   }
 
   function importMarkup(current){
+    if(archiveAdmin&&current.previous===null&&!current.loading&&!current.error)return '<p class="empty">此入口尚未入账，暂无可更正的名单。</p>';
     const groups=Object.entries(slots[entry]);
     const loaded=current.previous!==undefined;
     const disabled=current.busy||current.loading?'disabled':'';
@@ -201,7 +236,7 @@ export function renderQuarterlyEfficiency(){
     const awaiting=verified===groups.length&&Object.values(current.files).some(file=>!file.posted);
     return `
       ${current.previous?`<details class="notice quarterly-efficiency-posted"><summary><strong>本季度 ${titles[entry]} 名单已入账</strong></summary>
-        <p>入账人 ${esc(current.previous.operator)} · ${esc(time(current.previous.created_at))} · ${current.previous.count} 人 · ${score(current.previous.score)}</p>
+        <p>计入 ${esc(current.previous.month)} · 入账人 ${esc(current.previous.operator)} · ${esc(time(current.previous.created_at))} · ${current.previous.count} 人 · ${score(current.previous.score)}</p>
         <small>覆盖文件后，重新确认入账才会调整已记分数。</small></details>`:''}
       ${loaded?`<div class="notice quarterly-efficiency-template">
         <div><strong>文件要求</strong>
@@ -229,15 +264,33 @@ export function renderQuarterlyEfficiency(){
   function draw(){
     if(!request.isCurrent())return;
     const current=scope();
+    const editableMonth=canPost&&!archiveAdmin&&current.previous===null;
     const years=[...new Set([currentYear,currentYear-1,currentYear-2,currentYear-3,year])].sort((a,b)=>b-a);
-    app.innerHTML=`<section class="panel quarterly-efficiency"><h2>季度效率加分</h2><p class="field-hint">${canPost?'可提交所有景点圈的名单并确认入账。':'可提交和核对所有景点圈的 CM/TR 名单，由 GSM 或 TA GSM 确认入账。'}</p>
+    app.innerHTML=`<section class="panel quarterly-efficiency"><h2>季度效率加分</h2><p class="field-hint">${archiveAdmin?'可核对和更正所有景点圈已入账的季度名单。':canPost?'可提交所有景点圈的名单并确认入账。':'可提交和核对所有景点圈的 CM/TR 名单，由 GSM 或 TA GSM 确认入账。'}</p>
       <div class="quarterly-efficiency-period"><label>年份<select data-year>${years.map(value=>`<option ${value===year?'selected':''}>${value}</option>`).join('')}</select></label>
       <label>季度<select data-quarter>${[1,2,3,4].map(value=>`<option value="${value}" ${value===quarter?'selected':''}>第${value}季度</option>`).join('')}</select></label>
-      <label class="quarterly-efficiency-month">计入月份<input type="text" value="${esc(month())}" readonly></label></div>
+      ${entry==='history'?'':editableMonth?`<form class="quarterly-efficiency-month" data-month-form>
+        <label>计入月份<input data-month type="month" min="2000-01" max="2099-12" pattern="20[0-9]{2}-(0[1-9]|1[0-2])" placeholder="YYYY-MM"
+          value="${esc(current.monthDraft??current.month)}" required ${current.busy||current.loading?'disabled':''}></label>
+        <button type="submit" class="secondary" disabled>保存月份</button></form>`:
+        `<label class="quarterly-efficiency-month">计入月份<input type="text" value="${esc(current.month??'')}" readonly></label>`}</div>
       <div class="actions" role="tablist" aria-label="季度效率加分">${Object.entries(tabs).map(([value,title])=>`<button type="button" role="tab" aria-selected="${entry===value}" class="${entry===value?'primary':'secondary'}" data-entry="${value}">${title}</button>`).join('')}</div>
       ${entry==='history'?historyMarkup(current):importMarkup(current)}</section>`;
     app.querySelector('[data-year]').onchange=e=>{year=Number(e.target.value);void loadStatus();};
     app.querySelector('[data-quarter]').onchange=e=>{quarter=Number(e.target.value);void loadStatus();};
+    const monthForm=app.querySelector('[data-month-form]'), previewButton=app.querySelector('[data-preview]');
+    if(monthForm){
+      const field=monthForm.querySelector('[data-month]'), save=monthForm.querySelector('button');
+      const previewDisabled=previewButton.disabled;
+      const update=()=>{
+        const changed=field.value!==current.month;
+        save.disabled=field.disabled||!field.validity.valid||!changed;
+        previewButton.disabled=previewDisabled||changed;
+      };
+      field.oninput=()=>{current.monthDraft=field.value;update();};
+      monthForm.onsubmit=event=>{event.preventDefault();void saveMonth(current,field.value);};
+      update();
+    }
     app.querySelectorAll('[data-entry]').forEach(button=>button.onclick=()=>{entry=button.dataset.entry;void loadStatus();});
     app.querySelectorAll('[data-file]').forEach(input=>input.onchange=()=>{
       if(app.contains(input)&&input.files[0])void checkFile(input.dataset.file,input.files[0]);
@@ -249,7 +302,7 @@ export function renderQuarterlyEfficiency(){
       app.querySelector(`[data-reupload="${slot}"]`)?.focus({preventScroll:true});
     });
     app.querySelectorAll('[data-review]').forEach(button=>button.onclick=()=>reviewFile(current.files[button.dataset.review],button.dataset.review,current));
-    app.querySelector('[data-preview]')?.addEventListener('click',preview);
+    previewButton?.addEventListener('click',preview);
     app.querySelector('[data-retry]')?.addEventListener('click',loadStatus);
     app.querySelector('[data-refresh]')?.addEventListener('click',loadStatus);
   }

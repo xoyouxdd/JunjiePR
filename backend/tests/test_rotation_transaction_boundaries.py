@@ -507,11 +507,12 @@ def test_configuration_rejects_values_that_cannot_build_or_publish(rotation, lin
 
 def test_configuration_route_publishes_version_only_after_commit(formal_rotation, monkeypatch):
     from app.routers.rotation_board import save_config
+    from app.v2_auth import V2User
 
     rotation = formal_rotation
     before = rotation.runtime.version
-    user = SimpleNamespace(id=None, role_codes={'GSM'}, base_role=SimpleNamespace(code='GSM'),
-                           rotation_temporary=None, employee=SimpleNamespace(attraction=None))
+    employee = SimpleNamespace(id=None, name='测试主管', employee_no='9730001', attraction=None)
+    user = V2User(employee=employee, account=None, role=SimpleNamespace(code='GSM'), permissions=set())
     with rotation.factory() as db:
         original_commit = db.commit
 
@@ -529,6 +530,8 @@ def test_configuration_route_publishes_version_only_after_commit(formal_rotation
     assert rotation.runtime.version == before + 1
     with rotation.factory() as db:
         assert S.settings_of(S.load_config(db, rotation.attraction_id))["offLead"] == 21
+        saved = db.query(namespace.tables_for(db).RotationEvent).filter_by(event_type='config_save').one()
+        assert saved.actor_name == employee.name and json.loads(saved.detail_json)['rotation_actor_no'] == employee.employee_no
 
 
 def test_configuration_route_maps_invalid_line_id_to_400(formal_rotation):

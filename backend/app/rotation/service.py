@@ -459,10 +459,11 @@ def write_lost_property_duties(db: Session, attraction_id: int, day: str, plan: 
 class DbHooks:
     """引擎写日志、在线段，读本周累计。"""
 
-    def __init__(self, db: Session, attraction_id: int, day: str):
+    def __init__(self, db: Session, attraction_id: int, day: str, *, identity_state=None):
         self.db = db
         self.attraction_id = attraction_id
         self.day = day
+        self.identity_state = identity_state
         self.now = 0.0
         self._week = None
 
@@ -475,11 +476,15 @@ class DbHooks:
             actor_type = 'employee' if getattr(actor, 'formal', False) and getattr(actor, 'entered_by', None) else actor.kind
             actor_id, actor_name = actor.actor_id, actor.name
             if getattr(actor,'formal',False) and getattr(actor,'temporary',False): actor_type='temporary'
+            if getattr(actor, 'formal', False):
+                number = getattr(actor, 'member_employee_no', None) or getattr(getattr(actor, 'account', None), 'login_account', None)
+                if number:
+                    detail = {**(detail or {}), 'rotation_actor_no': number}
         else:
             actor_type, actor_id, actor_name = "system", None, "系统" if actor == "system" else str(actor)
         if self.db.info.get('rotation_formal') and pid:
             from app.rotation.participation import record_identity
-            metadata=record_identity(self.db,self.attraction_id,self.day,pid)
+            metadata=record_identity(self.db,self.attraction_id,self.day,pid,state=self.identity_state)
             if metadata:detail={**(detail or {}),'rotation_identity':metadata}
             from app.rotation.temporary import was_temporary
             if metadata.get('temporary') or not metadata and was_temporary(self.db,self.attraction_id,pid,datetime.now()):
@@ -1099,14 +1104,44 @@ def remember_initial_draft(state: dict, cfg: RotationConfig) -> None:
         state["initialSettings"] = settings_of(cfg)
 
 
+def _record_draft_boundary(db, attraction_id, day, actor, row, action, minute):
+    event = tables_for(db).RotationEvent
+    previous = db.query(event).filter_by(attraction_id=attraction_id, work_date=day)
+    hooks = DbHooks(db, attraction_id, day)
+    hooks.now = minute
+    if not db.info.get('rotation_formal'):
+        if action == 'draft_discard':
+            if hasattr(actor, 'kind'):
+                hooks.log(action, actor, None, None, None, {})
+        elif row:
+            previous.delete(synchronize_session=False)
+        return
+    from app.rotation.namespace import FORMAL_OPERATION_ARCHIVE
+
+    if not row or action == 'draft_discard':
+        # A roster upload or settings edit can precede and outlive several drafts.
+        previous = previous.filter(event.event_type.startswith('draft_', autoescape=True) |
+                                   (event.event_type == 'plan_place'))
+        if not row and not hasattr(actor, 'kind') and previous.with_entities(event.id).first() is None:
+            return
+    # Reserve the new run's first ID before deleting its predecessor. Current and
+    # archived operations keep the same stable IDs across resets and pagination.
+    db.flush()
+    values = hooks.event_values(action, actor, None, None, None, {'previous_status': row.status if row else None})
+    marker_id = db.execute(event.__table__.insert().values(**values)).inserted_primary_key[0]
+    previous = previous.filter(event.id < marker_id)
+    source = previous.filter(event.actor_type != 'system', event.event_type != 'workflow_checkpoint').statement
+    db.execute(FORMAL_OPERATION_ARCHIVE.insert().from_select(FORMAL_OPERATION_ARCHIVE.columns.keys(), source))
+    previous.delete(synchronize_session=False)
+
+
 @transactional
-def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
+def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit_minute=None) -> None:
     from app.employee_numbers import employee_number
     if isinstance(body.get('pid'), str):
         body = {**body, 'pid': employee_number(body['pid'])}
     RotationDay = tables_for(db).RotationDay
     RotationDuty = tables_for(db).RotationDuty
-    RotationEvent = tables_for(db).RotationEvent
     RotationNotice = tables_for(db).RotationNotice
     RotationSegment = tables_for(db).RotationSegment
     RotationSnapshot = tables_for(db).RotationSnapshot
@@ -1138,9 +1173,14 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             roster = roster_for(db, attraction_id, day)
             if not roster:
                 raise ActionError(f"{day} 还没有上传名单")
+            minute = audit_minute if audit_minute is not None else now if day == clock_day else 0
+            action = 'draft_generate'
+            if row:
+                action = 'draft_reopen' if body.get('restore_initial') else 'draft_regenerate'
+            _record_draft_boundary(db, attraction_id, day, actor, row, action, minute)
             if row is not None:
                 # 必须先清掉当日计时，避免重新预排仍被刚撤回的本周累计影响。
-                for model in (RotationEvent, RotationSegment, RotationNotice, RotationDuty, RotationSnapshot):
+                for model in (RotationSegment, RotationNotice, RotationDuty, RotationSnapshot):
                     db.query(model).filter(model.attraction_id == attraction_id, model.work_date == day).delete(synchronize_session=False)
             if body.get("restore_initial") and prior.get("initialDraft"):
                 state = json.loads(_dumps(prior["initialDraft"]))
@@ -1176,6 +1216,12 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
         state = day_state(row)
         if act != 'draft_discard' and retired_draft(state):
             raise ConfirmationConflict('旧版未启用预排仅供查看。请重新生成并核对后启用')
+        def record_edit(detail, pid=None, line=None, post=None):
+            if hasattr(actor, 'kind'):
+                hooks = DbHooks(db, attraction_id, day, identity_state=state)
+                hooks.now = now if day == clock_day else 0
+                hooks.log(act, actor, pid, line, post, detail)
+
         plan = state["plan"]
         from app.rotation.daily import seven_relief_slots, normalize_seven_assignments
         previous_relief=seven_relief_slots(state) if 'push7Targets' in plan else None
@@ -1184,7 +1230,8 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             kind, key, pid = body["kind"], body["key"], body.get("pid") or None
             if kind not in ("crew", "seven"):
                 raise ActionError("只能设置开园岗位或 7 点岗位")
-            E.Engine(state, settings_of(cfg), None).plan_post(key)
+            line, _, post = E.Engine(state, settings_of(cfg), None).plan_post(key)
+            previous = plan['crew'].get(key) or plan['seven'].get(key)
             if pid is not None and not isinstance(pid, str):
                 raise ActionError("工号必须是字符串")
             if pid and pid not in state["persons"]:
@@ -1201,6 +1248,9 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                     plan["push7"].remove(pid)
             else:
                 plan[kind].pop(key, None)
+            record_edit({'kind': kind, 'before': previous, 'after': pid,
+                         'involved_people': list(dict.fromkeys(no for no in (previous, pid) if no))},
+                        pid or previous, line['id'], post['name'])
         elif act == "draft_list":
             _require(body, "kind")
             if body["kind"] not in ("push7", "lost"):
@@ -1213,6 +1263,7 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             for x in pids:
                 if x not in state["persons"]:
                     raise ActionError("名单里没有这个人")
+            previous = plan[body["kind"]]
             plan[body["kind"]] = pids
             if body['kind']=='push7' and 'targets' in body:
                 from app.rotation.daily import push7_target_slots
@@ -1224,9 +1275,13 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                 for pid,target in zip(body['pids'],targets):
                     if pid and pid not in bindings:bindings[pid]=target
                 plan['push7Targets']=bindings
+            involved = list(dict.fromkeys(previous + pids))
+            record_edit({'kind': body['kind'], 'before': previous, 'after': pids, 'involved_people': involved},
+                        involved[0] if len(involved) == 1 else None)
         elif act == "draft_close":
             _require(body, "close")
             action_time(body["close"])
+            record_edit({'before': state.get('closeAt'), 'after': body['close']})
             state["closeAt"] = str(body["close"])
         elif act == "draft_role":
             _require(body, "pid", "role")
@@ -1237,6 +1292,7 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             p = state["persons"].get(body["pid"])
             if not p:
                 raise ActionError("名单里没有这个人")
+            record_edit({'before': p['role'], 'after': body['role']}, body['pid'])
             p["role"] = body["role"]
             if p["role"] != "rotation":
                 plan['push7'] = [pid for pid in plan['push7'] if pid != p['pid']]
@@ -1246,6 +1302,7 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                         if plan[k][kk] == p["pid"]:
                             del plan[k][kk]
         elif act == "draft_discard":
+            _record_draft_boundary(db, attraction_id, day, actor, row, act, now if day == clock_day else 0)
             db.delete(row)
             db.info[_TRANSACTION_KEY]["days"][(attraction_id, day)] = None
             mark_changed(db)
@@ -1289,14 +1346,19 @@ def day_log(db: Session, attraction_id: int, day: str, limit: int = 500) -> list
         from app.rotation.temporary import TemporaryMember
         for member in db.query(TemporaryMember).filter_by(attraction_id=attraction_id):
             names.setdefault(member.employee_no,member.name)
-    return [{
-        "id": r.id, "minute": r.minute, "time": display_time(r.minute), "actor": r.actor_name, "actor_type": r.actor_type,
-        "type": r.event_type, "employee_no": r.employee_no, "name": json.loads(r.detail_json or '{}').get('rotation_identity',{}).get('name') or names.get(r.employee_no, r.employee_no),
-        "line": r.line, "post": r.post, "detail": json.loads(r.detail_json) if r.detail_json else None,
-        "temporary": bool(json.loads(r.detail_json or '{}').get('rotation_temporary')),
-        "actor_temporary": r.actor_type=='temporary',
-        "identity_labels": _identity_labels(json.loads(r.detail_json or '{}').get('rotation_identity',{})),
-    } for r in rows]
+    return [event_record(row, json.loads(row.detail_json or '{}'), names) for row in rows]
+
+
+def event_record(row, detail, names):
+    identity = detail.get('rotation_identity', {})
+    return {
+        'id': row.id, 'minute': row.minute, 'time': display_time(row.minute),
+        'actor': row.actor_name, 'actor_type': row.actor_type, 'type': row.event_type,
+        'employee_no': row.employee_no, 'name': identity.get('name') or names.get(row.employee_no, row.employee_no),
+        'line': row.line, 'post': row.post, 'detail': detail if row.detail_json else None,
+        'temporary': bool(detail.get('rotation_temporary')), 'actor_temporary': row.actor_type == 'temporary',
+        'identity_labels': _identity_labels(identity),
+    }
 
 
 def person_record(db: Session, attraction_id: int, employee_no: str, day: str) -> dict:

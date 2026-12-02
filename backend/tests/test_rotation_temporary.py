@@ -81,7 +81,55 @@ def test_leading_zero_roster_and_login_reuse_the_same_temporary_identity():
             me=ok(c.get('/api/me'));assert me['employee_no']=='9730199' and me['rotation_temporary']
             assert c.get('/api/options').status_code==403
 
-def test_preflight_and_atomic_creation_reuse_do_not_create_employees():
+
+def test_weekly_shift_errors_block_preview_and_commit_before_any_roster_or_identity_write():
+    first = date.today() + timedelta(days=28)
+    next_day = first + timedelta(days=1)
+    invalid_no = '9730198'
+    wb = Workbook()
+    sheet = wb.active
+    sheet.append([None, None, *[(first - date(1899, 12, 30)).days + i for i in range(7)]])
+    sheet.append(['Name', 'ID', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
+    sheet.append(['日期内错误', invalid_no, '08点半到十七点', '08:00-16:00'])
+    sheet.append(['下一日错误', '9730197', 'OFF', '07:15-26:15'])
+    content = BytesIO()
+    wb.save(content)
+    files = {'file': ('weekly.xlsx', content.getvalue(), 'application/octet-stream')}
+
+    with TestClient(app) as manager:
+        ok(login(manager))
+        ok(upload(manager, [['9730000', '合成员工9730000', first.isoformat(), '07:15-16:15', '']]))
+        with SessionLocal() as db:
+            before = db.query(F.RotationRosterUpload).count()
+        for preview in ('true', 'false'):
+            response = manager.post('/api/rotation-board/roster/upload', files=files,
+                                    data={'scope': 'week', 'preview': preview})
+            assert response.status_code == 400
+            detail = response.json()['detail']
+            assert detail['code'] == 'ROSTER_SHIFT_UNRECOGNIZED'
+            assert detail['rows'] == [
+                {'date': first.isoformat(), 'employee_no': invalid_no, 'raw': '08点半到十七点'},
+                {'date': next_day.isoformat(), 'employee_no': '9730197', 'raw': '07:15-26:15'},
+            ]
+        selected = manager.post('/api/rotation-board/roster/upload', files=files,
+                                data={'scope': 'day', 'date': next_day.isoformat(), 'preview': 'true'})
+        assert selected.status_code == 400
+        assert selected.json()['detail']['rows'] == [detail['rows'][1]]
+        clean_day = first + timedelta(days=2)
+        preview = ok(manager.post('/api/rotation-board/roster/upload', files=files,
+                                  data={'scope': 'day', 'date': clean_day.isoformat(), 'preview': 'true'}))
+        assert preview['dates'] == [clean_day.isoformat()]
+        roster = ok(manager.get('/api/rotation-board/roster', params={'date': first.isoformat()}))
+        assert [p['employee_no'] for p in roster['people']] == ['9730000']
+        with SessionLocal() as db:
+            assert db.query(F.RotationRosterUpload).count() == before
+            assert db.query(T).filter(T.employee_no.in_([invalid_no, '9730197'])).count() == 0
+
+
+def test_preflight_and_atomic_creation_reuse_do_not_create_employees(monkeypatch):
+    work_date = (date.today() - timedelta(days=1)).isoformat()
+    # The day initiated the previous evening and continues at 00:10.
+    monkeypatch.setattr(S, 'clock_now', lambda cfg: (work_date, 1450))
     with TestClient(app) as manager:
         ok(login(manager))
         rows=[['9730100','合成临时成员',date.today().isoformat(),'00:00-23:59','']]
@@ -90,6 +138,17 @@ def test_preflight_and_atomic_creation_reuse_do_not_create_employees():
         assert upload(manager,rows).status_code==409
         r=ok(upload(manager,rows,expected_digest=p['digest']));assert r['temporary_created']==1
         ok(upload(manager,rows))
+        records = ok(manager.get('/api/rotation-board/records/events',
+                                 params={'date': work_date, 'scope': 'account'}))['items']
+        imports = [event for event in records if event['type'] == 'roster_import']
+        assert [event['detail']['temporary_created'] for event in imports] == [0, 1]
+        for event in imports:
+            assert event['minute'] == 1450 and event['actor_no'] == '9730020'
+            assert event['detail'] == {
+                'rotation_actor_no': '9730020', 'scope': 'day',
+                'start_date': rows[0][2], 'end_date': rows[0][2], 'people_count': 1,
+                'entry_count': 1, 'skipped_count': 0, 'temporary_created': event['detail']['temporary_created'],
+            }
         with SessionLocal() as db:
             assert db.query(T).filter_by(employee_no='9730100').count()==1
             assert not db.query(Employee).filter_by(employee_no='9730100').first()

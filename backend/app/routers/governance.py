@@ -115,6 +115,15 @@ def capture_month_organization_snapshots(db: Session, month: str, attraction_id:
     return captured
 
 
+def pending_follow_ups_for_user(db: Session, user: V2User):
+    query = db.query(DeductionFollowUp).filter_by(status="pending")
+    if user.role.code in GSM_CODES:
+        return query
+    if user.role.code in LEADER_CODES:
+        return query.filter_by(supervisor_id=user.id)
+    raise HTTPException(403, "无权查看重复违规跟进明细")
+
+
 def action_center_item(item_type: str, title: str, count: int, tab: str, severity: str, description: str) -> dict:
     return {
         "type": item_type,
@@ -220,33 +229,19 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
         if pending_reviews:
             items.append(action_center_item("recognition_review", "待复核签卡", pending_reviews, "review", "warning", "直属组员提交的签卡等待复核。"))
             overdue_queries.append(direct_queue)
-    if role_code in LEADER_CODES:
-        follow_ups = db.query(DeductionFollowUp).filter(
-            DeductionFollowUp.supervisor_id == user.id,
-            DeductionFollowUp.status == "pending",
-        ).count()
-        if follow_ups:
-            items.append(action_center_item("deduction_follow_up", "重复违规待跟进", follow_ups, "entries", "warning", "请完成声明、备忘录或警告的管理闭环。"))
+    if role_code in LEADER_CODES | GSM_CODES:
+        count = pending_follow_ups_for_user(db, user).count()
+        if count:
+            manager = role_code in GSM_CODES
+            title = "全部景点圈重复违规待跟进" if manager else "重复违规待跟进"
+            description = "查看各景点圈的未结跟进单及负责人。" if manager else "请完成声明、备忘录或警告的管理闭环。"
+            items.append(action_center_item("deduction_follow_up", title, count, "entries", "warning", description))
     if role_code in MATERIAL_COLLABORATOR_CODES:
         pending_materials = db.query(DeductionRecord).filter(
             DeductionRecord.status.in_({"pending_material", "material_failed"}),
         ).count()
         if pending_materials:
             items.append(action_center_item("deduction_material", "待补充声明材料", pending_materials, "entries", "warning", "TA主管、主管、TA GSM和GSM均可协作补充；材料处理成功后该扣分才会正式生效。"))
-
-    if role_code in GSM_CODES:
-        attraction_ids = managed_attraction_ids(db, user.id)
-        scoped_employee_ids = {
-            employee_id for (employee_id,) in db.query(Employee.id).filter(
-                Employee.attraction_id.in_(attraction_ids), Employee.is_active.is_(True)
-            ).all()
-        } if attraction_ids else set()
-        pending_follow_ups = db.query(DeductionFollowUp).filter(
-            DeductionFollowUp.employee_id.in_(scoped_employee_ids) if scoped_employee_ids else DeductionFollowUp.id == -1,
-            DeductionFollowUp.status == "pending",
-        ).count()
-        if pending_follow_ups:
-            items.append(action_center_item("deduction_follow_up", "范围内重复违规待处理", pending_follow_ups, "entries", "warning", "管理范围内存在尚未形成闭环的重复违规。"))
 
     if role_code in {"HR_CIRCLE", "HR_ADMIN", "SYSTEM_ADMIN"}:
         open_alerts = [row for row in visible_system_alerts(db, user) if row.status == "open"]
@@ -402,15 +397,7 @@ def action_center_details(
     now = datetime.now()
     role_code = user.role.code
     if item_type == "deduction_follow_up":
-        query = db.query(DeductionFollowUp).filter(DeductionFollowUp.status == "pending")
-        if role_code in GSM_CODES:
-            attractions = managed_attraction_ids(db, user.id)
-            employee_ids = db.query(Employee.id).filter(Employee.attraction_id.in_(attractions), Employee.is_active.is_(True))
-            query = query.filter(DeductionFollowUp.employee_id.in_(employee_ids))
-        elif role_code in LEADER_CODES:
-            query = query.filter(DeductionFollowUp.supervisor_id == user.id)
-        else:
-            raise HTTPException(403, "无权查看重复违规跟进明细")
+        query = pending_follow_ups_for_user(db, user)
         total = query.count()
         rows = query.order_by(DeductionFollowUp.created_at, DeductionFollowUp.id).offset((page - 1) * page_size).limit(page_size).all()
         return {"type": item_type, "title": "重复违规待跟进明细", "total": total, "page": page, "page_size": page_size,

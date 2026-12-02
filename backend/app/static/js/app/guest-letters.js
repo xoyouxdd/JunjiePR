@@ -1,7 +1,7 @@
 import { api, json } from './api.js';
 import { beginViewRequest } from './context.js';
 import { esc } from './format.js';
-import { gotoTab, menuItems, navIcon, refreshActionBadge } from './navigation.js';
+import { gotoTab, menuItems, mickeyHeadPath, navIcon, refreshActionBadge } from './navigation.js';
 import { app, state } from './state.js';
 import { toast } from './toast.js';
 
@@ -192,7 +192,7 @@ function renderLetter(item, { opening = false, justLiked = false } = {}) {
     <div class="actions" aria-label="来信互动">
       <button type="button" class="secondary guest-letter-like${justLiked ? ' guest-like-celebrate' : ''}" data-guest-like aria-pressed="${item.liked ? 'true' : 'false'}">
         <svg class="guest-mickey" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
-          <path class="guest-mickey-outline" d="M9.8 30.5C6.3 27.7 5.9 22.2 8.1 18.4 2.7 17.1 1.8 11.5 4.9 8.7 8.2 5.6 13.7 6.9 14.7 13.2 16.7 12.5 19.2 12.6 21.3 13.1 22 7.5 27.2 5.7 30.3 8.7 33.2 11.5 32.9 16.5 27.8 18.3 30.1 22.4 29.4 27.4 26.2 30.1 22.4 33.4 14.1 33.9 9.8 30.5Z"/>
+          <path class="guest-mickey-outline" d="${mickeyHeadPath}"/>
           <path class="guest-mickey-pencil" d="M12.1 30.3Q17.3 32.8 23.4 30"/>
           <path class="guest-mickey-spark" d="m16.3 7-1.1-3m5.1 3 1.4-3"/>
         </svg>

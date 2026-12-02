@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from app.database.migrations.rotation import (
     ensure_heat_pursuit_post_template_1126,
+    ensure_rotation_operator_time_indexes,
     ensure_rotation_five_posts,
     ensure_rotation_roster_name_remarks,
     ensure_rotation_six_posts,
@@ -104,6 +105,7 @@ MIGRATION_RUNNERS: tuple[tuple[str, Callable[[Session], None]], ...] = (
     ('2026-11-activity-template-key', ensure_activity_template_key),
     ('2026-11-activity-auction-rules', ensure_activity_auction_rules),
     ('2026-12-archive-statistics-close-policy', ensure_archive_statistics_close_policy),
+    ('2026-12-rotation-operator-time-indexes', ensure_rotation_operator_time_indexes),
 )
 SCHEMA_MIGRATION_STEPS = [(key, runner.__name__) for key, runner in MIGRATION_RUNNERS]
 

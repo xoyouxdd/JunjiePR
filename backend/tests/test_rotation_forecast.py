@@ -326,6 +326,26 @@ def test_timeout_removes_only_unconfirmed_person_and_refreshes_forecasts():
     assert e.P['new0']['state'] == 'onpost' and not e.P['new0'].get('exception')
 
 
+def test_fixed_absence_does_not_clear_a_boarding_timeout_without_manager_action():
+    eng = fixture()
+    person = eng.P['new0']
+    person['absences'] = [{'start': 640, 'end': 670, 'label': '固定出圈'}]
+    F.tick(eng, 600)
+    F.tick(eng, 601)
+    assert person['state'] == 'exception'
+    report = next(item for item in eng.d['exceptionReports'] if item['pid'] == person['pid'])
+
+    F.tick(eng, 640)
+    F.tick(eng, 650)
+    assert person['state'] == 'exception' and report['status'] == 'pending'
+    assert not person.get('away') and not person['absences'][0].get('done')
+
+    F.pool(eng, person['pid'], 'away', 650, '主管')
+    assert person['state'] == 'away' and not person.get('exception')
+    assert report['status'] == 'manager_resolved'
+    assert person['absences'][0]['cancelledByManual']
+
+
 def test_saved_three_minute_deadline_shortens_without_losing_paused_time():
     e = fixture()
     waiting = e.P['new0']

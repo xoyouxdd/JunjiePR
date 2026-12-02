@@ -133,6 +133,7 @@ def deduction_follow_up_payload(row: DeductionFollowUp) -> dict:
     status_names = {"pending": "待经理跟进", "issued": "已开具"}
     return {
         "record_type": "follow_up",
+        "supervisor_name": row.supervisor_name,
         "id": row.id,
         "employee_id": row.employee_id,
         "employee_no": row.employee_no,

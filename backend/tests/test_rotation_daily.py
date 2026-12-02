@@ -1082,3 +1082,37 @@ def test_short_lines_stay_short_through_generation_and_publication(rotation):
         S.do_draft_action(db, rotation.attraction_id, 'test', {'action': 'publish', 'date': DAY})
         after = S.day_state(S.day_row(db, rotation.attraction_id, DAY))['lines']
     assert [len(line['posts']) for line in after] == [len(line['posts']) for line in before]
+
+
+def test_saved_draft_changes_identify_the_operator_and_affected_posts(formal_rotation):
+    from app.rotation import records
+    from app.rotation.access import RotationActor
+
+    fixture = formal_rotation
+    aid = fixture.attraction_id
+    actor = RotationActor('supervisor', '预排主管', member_employee_no='9000123', formal=True)
+    with fixture.factory() as db:
+        def submit(action, **changes):
+            row = S.day_row(db, aid, DAY)
+            D.edit(db, aid, actor, DAY, {'revision': row.version if row else 0, 'action': action, **changes})
+
+        submit('draft_generate')
+        submit('draft_set', kind='crew', key='A#0', pid='1')
+        submit('draft_set', kind='crew', key='B#0', pid='2')
+        submit('draft_swap_people', source='A#0', target='B#0')
+        submit('draft_close', close='22:30')
+        submit('draft_role', pid='5', role='excluded')
+        submit('draft_list', kind='lost', pids=['3','4'])
+        with pytest.raises(S.ActionError):
+            submit('draft_close', close='99:99')
+        submit('draft_discard')
+        page = records.event_page(db, aid, DAY, 'account', '', '', None, 30)['items']
+        edits = [item for item in page if item['actor_no'] == '9000123']
+        by_type = {item['type']:item for item in edits}
+        swap = by_type['draft_swap_people']
+        assert swap['minute'] == 240 and swap['detail']['involved_people'] == ['1','2']
+        assert swap['detail']['source_label'] == 'A · 入口' and swap['detail']['target_label'] == 'B · 入口'
+        assert by_type['draft_role']['employee_no'] == '5'
+        assert by_type['draft_list']['detail']['after'] == ['3','4']
+        assert by_type['draft_set']['post'] == '入口' and by_type['draft_discard']['actor'] == '预排主管'
+        assert [r['detail']['after'] for r in edits if r['type'] == 'draft_close'] == ['22:30']

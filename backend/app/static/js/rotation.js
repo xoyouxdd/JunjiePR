@@ -9,7 +9,7 @@ let me = null;
 let tab = 'board';
 try { tab = localStorage.getItem('rotation.tab') || 'board'; } catch (_) { /* 无痕模式不保存 */ }
 if (!TABS.some(([id]) => id === tab)) tab = 'board';
-const view = { logDate: null, log: null, record: null, recordNo: '', rosterDate: null, roster: null, config: null, accounts: null };
+const view = { rosterDate: null, roster: null, config: null, accounts: null };
 
 const isManager = () => !!me?.capabilities?.can_operate && !personalRotation;
 
@@ -49,7 +49,7 @@ function renderTabs() {
 function openTab() {
   if(!RT.data)return;
   if(tab==='draft')void loadDaily(daily.date||RT.data.clock.date,daily.time);
-  if (tab === 'records' && !view.log) loadLog(view.logDate || RT.data.clock.date);
+  if(tab!=='records'&&typeof leaveRotationRecords==='function')leaveRotationRecords();
   if (tab === 'roster' && !view.roster) loadRoster(view.rosterDate || RT.data.clock.date);
   if (tab === 'settings') loadSettings();
   RT.render();
@@ -318,6 +318,12 @@ function draftPersonMenu(pid,key,data,send){
     host.querySelector('[data-daily-role]').onclick=()=>formBox('修改当日角色',`<label>角色<select name="role">${Object.entries(roles).map(([value,label])=>`<option value="${value}" ${person.role===value?'selected':''}>${label}</option>`).join('')}</select></label><p class="field-hint">改为 OP 或不轮岗时，原岗位预排会清除。</p>`,values=>send({action:'draft_role',pid,role:values.role}),{okText:'保存角色'});
   });
 }
+function dailyDragSource(element){
+  if(daily.busy||daily.loading||daily.error||!daily.data?.can_edit)return null;
+  const {dailyPerson,dailyPost}=element.dataset;
+  return {kind:'daily',mode:dailyPerson?'people':'posts',key:dailyPerson||dailyPost,date:daily.date,
+    revision:daily.data.revision,planRevision:daily.data.plan_revision};
+}
 function dailyChoose(key,mode=daily.mode){
   if(daily.busy||daily.loading||daily.error||!daily.data?.can_edit)return;
   if(!daily.source||daily.mode!==mode){daily.source=key;daily.mode=mode;$app.querySelectorAll('[data-daily-person],[data-daily-post]').forEach(b=>b.classList.toggle('is-selected',mode==='people'?b.dataset.dailyPerson===key:b.dataset.dailyPost===key));const text=$app.querySelector('[data-daily-selection]');if(text)text.textContent='已选 '+dailyLabel(key,mode)+'，请选择目标';return;}
@@ -371,9 +377,26 @@ function bindDraft(){
     let touchStart=null;
     b.onclick=()=>{if(mode==='people'&&!key.startsWith('person:'))dailyPostMenu(key);};
     b.onpointerdown=e=>{if(e.pointerType!=='touch'||daily.busy||daily.loading||daily.error)return;touchStart={x:e.clientX,y:e.clientY};RT.dragging=true;b.setPointerCapture(e.pointerId);};
-    b.onpointerup=e=>{if(!touchStart)return;const moved=Math.hypot(e.clientX-touchStart.x,e.clientY-touchStart.y)>12;touchStart=null;RT.dragging=false;RT.pressing=false;if(!moved)return;e.preventDefault();const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-daily-slot]');if(target){daily.source=key;daily.mode=mode;dailyChoose(target.dataset.dailySlot,mode);}};
+    const movedEnough=point=>touchStart&&Math.hypot(point.clientX-touchStart.x,point.clientY-touchStart.y)>12;
+    // Consume a drag before the browser starts a fling and uses the next tap to stop it.
+    b.addEventListener('touchmove',event=>{
+      if(event.cancelable&&event.touches.length===1&&movedEnough(event.touches[0]))event.preventDefault();
+    },{passive:false});
+    b.onpointerup=event=>{
+      if(!touchStart)return;
+      const moved=movedEnough(event);
+      touchStart=null;RT.dragging=false;RT.pressing=false;
+      if(!moved)return;
+      event.preventDefault();
+      const target=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-daily-slot]');
+      if(target){daily.source=key;daily.mode=mode;dailyChoose(target.dataset.dailySlot,mode);}
+    };
     b.onpointercancel=()=>{touchStart=null;RT.dragging=false;RT.pressing=false;};
-    b.ondragstart=e=>{if(daily.busy||daily.loading||daily.error){e.preventDefault();return;}RT.dragging=true;e.dataTransfer.setData('text/plain',JSON.stringify({mode,key}));};
+    b.ondragstart=event=>{
+      const source=rotationDragSourceAtStart(event,b);
+      if(source?.kind!=='daily'||daily.busy||daily.loading||daily.error){event.preventDefault();return;}
+      RT.dragging=true;event.dataTransfer.setData('text/plain',JSON.stringify(source));
+    };
     b.ondragend=()=>{RT.dragging=false;RT.pressing=false;};
   });
   $app.querySelectorAll('[data-daily-pid]').forEach(button=>button.onclick=()=>dailyPersonMenu(button.dataset.dailyPid));
@@ -383,7 +406,16 @@ function bindDraft(){
   });
   $app.querySelectorAll('[data-daily-slot]').forEach(el=>{
     el.ondragover=e=>e.preventDefault();
-    el.ondrop=e=>{e.preventDefault();RT.dragging=false;RT.pressing=false;try{const source=JSON.parse(e.dataTransfer.getData('text/plain'));if(!['people','posts'].includes(source.mode)||typeof source.key!=='string')return;daily.source=source.key;daily.mode=source.mode;dailyChoose(el.dataset.dailySlot,source.mode);}catch(_){toast('请选择有效的岗位或人员',true);}};
+    el.ondrop=event=>{
+      event.preventDefault();RT.dragging=false;RT.pressing=false;
+      let source;
+      try{source=JSON.parse(event.dataTransfer.getData('text/plain'));}catch{toast('请选择有效的岗位或人员',true);return;}
+      if(source?.kind!=='daily'||!['people','posts'].includes(source.mode)||typeof source.key!=='string')return;
+      if(source.date!==daily.date||source.revision!==daily.data?.revision||source.planRevision!==daily.data?.plan_revision){
+        toast('班表已变化，请重新拖拽',true);return;
+      }
+      daily.source=source.key;daily.mode=source.mode;dailyChoose(el.dataset.dailySlot,source.mode);
+    };
   });
   const send=body=>dailySend(body);
   $app.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{
@@ -483,6 +515,21 @@ function bindRosterDates() {
   $app.querySelectorAll('[data-rdate]').forEach(button => { button.onclick = () => loadRoster(button.dataset.rdate); });
 }
 
+function showRosterUploadError(error) {
+  const detail = error.detail;
+  if (detail?.code !== 'ROSTER_SHIFT_UNRECOGNIZED' || !detail.rows?.length) {
+    toast(error.message, true);
+    return;
+  }
+  const rows = detail.rows.map(row => `<tr><td>${esc(row.date)}</td><td>${esc(row.employee_no)}</td><td class="rt-roster-raw-shift">${esc(row.raw)}</td></tr>`).join('');
+  openModal(`<h3 id="rtRosterShiftErrorTitle">周表有 ${detail.rows.length} 条班次无法识别</h3>
+    <p>本次未导入。请在 Excel 修正后重新上传，班次格式如 07:15-16:15。</p>
+    <div class="rt-scroll" tabindex="0" role="region" aria-label="无法识别的班次"><table class="rt-table">
+    <thead><tr><th scope="col">日期</th><th scope="col">工号</th><th scope="col">班次原文</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="modal-actions"><button type="button" class="primary" data-close>返回名单</button></div>`,
+    host => host.querySelector('[role=dialog]').setAttribute('aria-labelledby', 'rtRosterShiftErrorTitle'));
+}
+
 function bindRoster() {
   const form = document.getElementById('rosterForm');
   form.onsubmit = async event => {
@@ -497,7 +544,7 @@ function bindRoster() {
         const staleDates=out.stale_draft_dates||[];
         toast(staleDates.length?`班表已导入。${staleDates.join('、')} 的旧预排已过期，请到「每日班表」重新生成。`:`已导入 ${out.start_date}${out.end_date!==out.start_date?` 至 ${out.end_date}`:''}，共 ${out.entry_count} 条`);
         form.reset();await RT.load();await loadRoster(out.start_date);return true;
-      }catch(error){toast(error.message,true);return false;}
+      }catch(error){showRosterUploadError(error);return false;}
     };
     try {
       const check=new FormData();for(const [key,value] of data.entries())check.append(key,value);check.set('preview','true');
@@ -519,68 +566,42 @@ function bindRoster() {
         confirmBox('确认班表人员',`<p>将为 ${batch.new.length} 位未注册人员创建仅可确认本人轮岗待办的临时账号。</p><div class="rt-scroll"><ul>${batch.new.map(p=>`<li>${esc(p.name)} · ${esc(p.employee_no)}</li>`).join('')}</ul></div><p class="field-hint">完整工号登录，密码为后四位；不进入正式员工统计。已有临时身份复用，历史记录保留。</p>`,'确认导入',perform);return;
       }
       await perform();
-    } catch (error) { toast(error.message, true); }
+    } catch (error) { showRosterUploadError(error); }
     finally{button.disabled=false;}
   };
   bindRosterDates();
 }
 
-// ---------------------------------------------------------------- 记录
-
-const EVENT_NAME = {
-  post_transfer:'跨线移岗',post_create:'新建岗位',post_delete:'删除岗位',draft_post_create:'预排新建岗位',draft_post_delete:'预排删除岗位',
-  batch_check_in:'班前签到',correct_check_in:'补记已到',
-  draft_fill_spares: '补齐备用岗位',draft_line:'预排线路启停',
-  workflow_checkpoint:'操作恢复点',workflow_restore:'恢复线路上一步',rename_post:'岗位改名',hold101:'101定岗',resume101:'取消101定岗',exception_report:'异常原因汇报',forecast_timeout:'上岗超时',task_timeout:'任务超时',task_transfer:'任务转接',task_refresh:'任务刷新',
-  force_place:'强制安排上岗',entry_group:'整组上岗',entry_ready:'本人确认到位',entry_solo:'调整单人上岗',entry_adjust:'调整协同组合',entry_return:'本人到场重新领取安排',
-  post_hold:'设置持续定岗',post_resume:'结束定岗', publish: '发布', crew_start: '开园上岗', push: '推岗进线', push7: '推 7 点', chain_out: '推下班/推出圈', pushed_off: '下线', pushed_out: '被推出',
-  arrive: '去休息', arrive_done: '去休息后下班', arrive_away: '去休息后转暂离', depart: '去轮岗', undo_arrive: '撤回去休息', away: '暂离/出圈', back: '回池',
-  initial_rest:'班次开始自动休息', reassign: '改派', leave: '离岗', flag: '标记', move:'现场人员调整',post_order:'岗位顺序调整',post_schedule_close:'计划撤岗',post_open: '开岗', post_close: '撤岗', line_on: '启用线', line_off: '停用线', set_close: '改闭园时间',
-  fix_undo_depart: '更正：撤销出发', fix_remove: '更正：移出岗位', fix_place: '更正：放入岗位', add_person: '临时加人', shift_end: '下班', shift_end_onpost: '在岗到点下班',
-  shift_end_unconfirmed: '未到大屏确认即下班', park_close: '闭园', absence_missed: '错过出圈', assign_cleared: '去向作废', target_gone: '替换对象已离开',
-  push7_substitute: '补选推 7 点', day_end: '当天收尾',
-};
-
-function detailText(item) {
-  const d = item.detail || {};
-  const parts = [];
-  if (d.reason) parts.push(d.reason);
-  if (item.type === 'pushed_off' || item.type === 'pushed_out') {
-    const outcome = {walkback:'回休息室确认', done:'结束当日轮岗', away:'出圈'}[d.outcome];
-    if (outcome) parts.push(outcome);
+// 记录资源仅在管理人员打开此页时加载，使用与看板相同的静态版本。
+const recordAssetsBase=new URL(document.currentScript?.src||'static/js/rotation.js',document.baseURI);
+const recordAssets=new Map();
+function loadRotationRecordAsset(path){
+  if(recordAssets.has(path))return recordAssets.get(path);
+  const url=new URL(path,recordAssetsBase);url.search=recordAssetsBase.search;
+  const isStyle=path.endsWith('.css');
+  const pending=new Promise((resolve,reject)=>{
+    const node=document.createElement(isStyle?'link':'script');
+    if(isStyle){node.rel='stylesheet';node.href=url.href;}else{node.src=url.href;}
+    node.onload=resolve;
+    node.onerror=()=>{node.remove();recordAssets.delete(path);reject(new Error('记录页面加载失败'));};
+    document.head.appendChild(node);
+  });
+  recordAssets.set(path,pending);
+  return pending;
+}
+async function openRotationRecords(){
+  const host=document.createElement('div');
+  host.dataset.recordsRoot='';
+  host.innerHTML='<p class="panel" role="status">正在打开轮岗记录…</p>';
+  $app.replaceChildren(host);
+  try{
+    await Promise.all(['../css/rotation-records.css','rotation-record-picker.js','rotation-person-history.js','rotation-records.js'].map(loadRotationRecordAsset));
+    if(host.isConnected&&tab==='records'&&me.capabilities.can_manage)mountRotationRecords(host);
+  }catch(error){
+    if(!host.isConnected||tab!=='records')return;
+    host.innerHTML='<section class="panel"><p role="alert">记录页面加载失败</p><button type="button" class="secondary">重试</button></section>';
+    host.querySelector('button').onclick=openRotationRecords;
   }
-  if (d.kind) parts.push(d.kind === 'meal' ? '吃饭' : '休息');
-  if (d.why) parts.push(d.why);
-  if (d.line && item.type === 'depart') parts.push(`去 ${d.line}`);
-  if (d.close) parts.push(`闭园 ${d.close}`);
-  if (d.flag) parts.push(`${d.on ? '标记' : '取消'}${d.flag}`);
-  if(item.type==='force_place'&&d.previous)parts.push(`${({meal:'吃饭',meal_rest:'饭后休息',rest:'休息'})[d.previous.kind]||'休息'}中断，剩余 ${Math.ceil(d.previous.remaining||0)} 分钟${d.replaced?'，原人员下线待确认休息':''}`);
-  if(item.type==='post_order'&&d.target_line)parts.push(`跨线至 ${d.target_line}`);
-  if(item.type==='post_transfer')parts.push(`${d.fromLine} 第${d.fromPosition}岗 → ${d.toLine} 第${d.toPosition}岗 · 岗位连人迁移，时间保留`);
-  if(item.type==='post_order'&&d.mode)parts.push(d.mode==='posts'?'只交换岗位':d.mode==='with_people'?'岗位和人员一起交换':'调整岗位顺序');
-  if(item.type==='draft_fill_spares')parts.push(Object.entries(d.added||{}).map(([line,count])=>`${line}线新增${count}个备用岗位`).join('，'));
-  if(item.type==='draft_line')parts.push(d.active?'启用预排线路':'停用预排线路');
-  if(item.type==='entry_group')parts.push(`${d.participants?.length||0}人整组执行`);
-  return parts.join('，');
-}
-
-async function loadLog(day) {
-  view.logDate = day;
-  try { view.log = (await rtApi(`/api/rotation-board/log?date=${encodeURIComponent(day)}`)).items; } catch (error) { toast(error.message, true); }
-  RT.render();
-}
-
-async function loadRecord(no) { return historyLoad(no); }
-
-function recordsView() {
-  return historyView()+`
-    <section class="panel"><h2>操作日志</h2><div class="rt-row"><label><span class="rt-label-text">日期</span><input type="date" id="logDate" value="${esc(view.logDate || RT.data.clock.date)}"></label><button type="button" class="secondary" id="logLoad">查看</button></div>
-    <div class="rt-scroll tall"><table class="rt-table"><thead><tr><th>时间</th><th>操作</th><th>人员</th><th>线/岗位</th><th>说明</th><th>操作人</th></tr></thead><tbody>${(view.log || []).map(item => `<tr><td>${esc(item.time)}</td><td>${esc(EVENT_NAME[item.type] || item.type)}</td><td>${esc(item.name || '')}${(item.identity_labels?.length?item.identity_labels:item.temporary?['临时']:[]).map(label=>`（${esc(label)}）`).join('')}</td><td>${esc([item.line, item.post].filter(Boolean).join(' '))}</td><td>${esc(detailText(item))}</td><td>${esc(item.actor)}${item.actor_temporary?'（临时）':''}</td></tr>`).join('') || '<tr><td colspan="6">暂无记录</td></tr>'}</tbody></table></div></section>`;
-}
-
-function bindRecords() {
-  historyBind();
-  document.getElementById('logLoad').onclick = () => loadLog(document.getElementById('logDate').value);
 }
 
 // ---------------------------------------------------------------- 设置
@@ -749,6 +770,14 @@ RT.render = (fromTicker,forceDaily=false) => {
   }
   // 每秒刷新只更新看板；表单页在正在输入或由计时器触发时不重绘
   if (fromTicker && tab !== 'board') return;
+  if(tab==='records'){
+    if(me.capabilities.can_manage){
+      if(!$app.querySelector('[data-records-root]'))void openRotationRecords();
+      return;
+    }
+    if(typeof leaveRotationRecords==='function')leaveRotationRecords();
+    tab='board';renderTabs();
+  }
   const rosterPanel = tab === 'roster' ? $app.querySelector('[data-roster-list]') : null;
   if (rosterPanel) {
     // Keep the upload input mounted, including while the file picker is open.
@@ -765,7 +794,7 @@ RT.render = (fromTicker,forceDaily=false) => {
   const pageScroll=tab==='draft'?{x:window.scrollX,y:window.scrollY,parents:[]}:null;
   if(pageScroll)for(let el=$app.parentElement;el;el=el.parentElement)pageScroll.parents.push([el,el.scrollLeft,el.scrollTop]);
   if (!fromTicker) renderClockBar();
-  const html = tab === 'board' ? boardView() : tab === 'draft' ? draftView() : tab === 'roster' ? rosterView() : tab === 'records' ? recordsView() : settingsView();
+  const html = tab === 'board' ? boardView() : tab === 'draft' ? draftView() : tab === 'roster' ? rosterView() : settingsView();
   const expanded = tab==='draft'?[...$app.querySelectorAll('details')].map(el=>el.open):[];
   const scroll = [...$app.querySelectorAll('.rt-chips, .rt-scroll')].map(el => el.scrollTop);
   $app.innerHTML = html;
@@ -775,7 +804,6 @@ RT.render = (fromTicker,forceDaily=false) => {
   if (tab === 'draft'){[...$app.querySelectorAll('details')].forEach((el,i)=>{el.open=expanded[i]||false;});bindDraft();dailyPendingUI();}
   if(pageScroll){for(const [el,x,y] of pageScroll.parents){el.scrollLeft=x;el.scrollTop=y;}window.scrollTo({left:pageScroll.x,top:pageScroll.y,behavior:'instant'});}
   if (tab === 'roster') bindRoster();
-  if (tab === 'records') bindRecords();
   if (tab === 'settings') bindSettings();
 };
 

@@ -312,8 +312,10 @@ def other_data(db, aid):
     # Compare every table, excluding only the exact run's mutable result rows
     # and the explicitly controlled clock column.
     from app.database.connection import Base
+    from app.rotation.namespace import FORMAL_OPERATION_ARCHIVE
     out = {}
     scoped = {getattr(F, name).__table__.name for name in ['RotationDay', 'RotationEvent', 'RotationSegment', 'RotationDuty', 'RotationNotice', 'RotationSnapshot']}
+    scoped.add(FORMAL_OPERATION_ARCHIVE.name)
     for table in Base.metadata.sorted_tables:
         rows = db.execute(table.select()).mappings().all()
         if table.name in scoped:
@@ -352,6 +354,11 @@ def test_restart_is_scoped_restores_initial_and_requires_two_confirmations(manag
         assert after['confirmationEpoch'] != prior['confirmationEpoch']
         assert not any(p['state'] == 'exception' for p in after['persons'].values())
     assert board(manager)['clock']['paused'] and board(manager)['clock']['speed'] == 1
+    account = ok(manager.get('/api/rotation-board/records/events', params={'date':DAY, 'scope':'account'}))['items']
+    restart = next(r for r in account if r['type'] == 'draft_reopen')
+    assert restart['actor_no'] == 'GSMTEST01' and restart['minute'] == pytest.approx(450.2)
+    assert any(r['type'] == 'pool_move' and r['employee_no'] == person['pid'] and r['id'] < restart['id']
+               for r in account)
     assert not ok(manager.get(status, params={'date': DAY, 'token': token}))['confirmed']
     assert manager.post('/api/rotation-board/act', json=confirmation).status_code == 409
     assert manager.post('/__local/rotation-clock', json={'action': 'restart', 'restart_token': preview['restart_token'], 'confirm_date': DAY}).status_code == 400
@@ -391,6 +398,10 @@ def test_control_requires_manager_but_personal_clock_is_readable():
         ok(member.post('/api/login', json={'employee_no': '9720001', 'password': 'rotation-local-2026'}))
         assert member.post('/__local/rotation-clock', json={'action': 'jump', 'minutes': 1}).status_code == 403
         assert anonymous.post('/__local/rotation-clock', json={'action': 'jump', 'minutes': 1}).status_code == 401
+        for page in ('events','actors','exceptions'):
+            url = f'/api/rotation-board/records/{page}'
+            assert member.get(url, params={'date':DAY}).status_code == 403
+            assert anonymous.get(url, params={'date':DAY}).status_code == 401
         assert ok(member.get('/__local/rotation-clock/state'))['clock']['localSimulation']
 
 

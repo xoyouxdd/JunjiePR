@@ -542,7 +542,11 @@ def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_ke
         detail.update(push7_execution=completion, target=assignment['target'])
     if manual:
         detail['update_sort_time'] = bool(assignment.get('update_sort_time') and not filled_opening)
-    eng.h.log('manual_forecast_complete' if manual else 'depart', actor, p['pid'], line['id'], None, detail)
+    post_name = None
+    if manual:
+        target_key = next((move['to'] for move in moves if move['pid'] == p['pid']), None)
+        post_name = next((post['name'] for post in line['posts'] if target_key and post.get('key') == target_key), None)
+    eng.h.log('manual_forecast_complete' if manual else 'depart', actor, p['pid'], line['id'], post_name, detail)
     p['confirmationSequence'] = p.get('confirmationSequence', 0) + 1
     p.pop('timeoutAt', None)
     return filled_opening
@@ -947,6 +951,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                 if a['end'] == p['away']['until']:
                     a['done'] = True
             pool(eng, p['pid'], 'rest', now, 'system', remaining=15, automatic=True)
+        # 上岗超时的人员留在异常池，固定出圈由主管决定。
         if p['state'] in ('rest', 'meal', 'ready', 'pending'):
             for a in p.get('absences', []):
                 if not a.get('done') and a['start'] <= now < a['end']:
@@ -982,6 +987,15 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                     save_boarding_deadline(p, now + BOARDING_TIMEOUT_MINUTES)
             expires = deadline(eng, p, now)
             if assignment and now + EPS >= assignment.get('notBefore', 0) and now + EPS >= expires:
+                # Preserve the entry post as it stood at timeout; later line edits may rename or remove it.
+                try:
+                    line = eng.line(assignment['line'])
+                    moves = route(eng, assignment, now, line=line)
+                    entry_name = next((post['name'] for post in line['posts']
+                                       if moves and post['key'] == moves[0]['to']), None)
+                except (ActionError, KeyError):
+                    # A replaced assignment may no longer have an identifiable entry post.
+                    entry_name = None
                 p['exception'] = {'at': now, 'deadlineAt': expires, 'timeoutWindowMinutes': BOARDING_TIMEOUT_MINUTES,
                                   'assignment': deepcopy(p['assign']), 'allowedAt': readiness(p)}
                 p.update(state='exception', assign=None)
@@ -989,7 +1003,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                     'pid': p['pid'], 'name': p['name'], 'at': now,
                     'line': p['exception']['assignment']['line'], 'status': 'pending',
                 })
-                eng.h.log('forecast_timeout', 'system', p['pid'], p['exception']['assignment']['line'], None, p['exception'])
+                eng.h.log('forecast_timeout', 'system', p['pid'], assignment['line'], entry_name, p['exception'])
         plan(eng, now)
     return initialized or before != json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
 

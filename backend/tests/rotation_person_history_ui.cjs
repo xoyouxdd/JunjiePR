@@ -4,6 +4,42 @@ const {spawn}=require('node:child_process'),{chromium,webkit}=require('./support
 const root=path.resolve(__dirname,'../..'),out=path.join(root,'.handover_review/rotation-person-history');fs.mkdirSync(out,{recursive:true});
 let server,browser,log='';
 async function ok(r){assert(r.ok(),await r.text());return r.json();}
+async function checkRecordSections(page,recordRequests){
+  const section=name=>page.locator('[data-record-section="'+name+'"]');
+  const ready=()=>page.locator('[data-record-result][aria-busy="false"]').waitFor();
+  const result=page.locator('[data-record-result]');
+  await page.locator('[data-tab=records]').click();
+  await ready();
+  assert.equal(await section('events').getAttribute('aria-current'),'page');
+  await page.locator('#recordFilter').fill('10000');
+  await page.locator('[data-record-option="9710000"]').click();await ready();
+  assert.match(await result.innerText(),/上岗超时/);
+  await section('accounts').click();await ready();
+  assert.equal(await page.locator('#logDate').count(),0);
+  assert(await result.locator('tbody tr').count()>0);
+  await page.locator('#recordFilter').fill('10040');
+  await page.getByRole('option').filter({hasText:'9710040'}).click();await ready();
+  const move=result.locator('tbody tr').filter({hasText:'移入人员池'}).first();
+  assert.match(await move.locator('[data-label="操作账号"]').innerText(),/9710040/);
+  assert.match(await move.locator('[data-label="涉及对象"]').innerText(),/9710000/);
+  await section('exceptions').click();await ready();
+  await page.locator('[data-record-status]').selectOption('manager_resolved');await ready();
+  const group=result.locator('.rr-person-cases').filter({hasText:'9710000'});
+  const item=group.locator('details').first();
+  await item.locator('summary').click();
+  assert.match(await item.innerText(),/08:18/);assert.match(await item.innerText(),/08:20/);
+  assert.match(await item.innerText(),/9710040/);
+  await section('events').click();await ready();
+  for(const width of [390,768]){
+    await page.setViewportSize({width,height:844});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'流水横向溢出 '+width);
+  }
+  await page.locator('[data-tab=board]').click();
+  const previous=recordRequests.length;
+  await page.evaluate(()=>RT.load());
+  assert.equal(recordRequests.length,previous,'Leaving records must restore board-only reads');
+  await page.setViewportSize({width:1440,height:1100});
+}
 (async()=>{try{
   const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
   server=spawn(path.join(root,'backend/.venv/Scripts/python.exe'),[path.join(__dirname,'rotation_person_history_fixture.py'),String(port)],{cwd:path.join(root,'backend'),windowsHide:true});
@@ -17,9 +53,18 @@ async function ok(r){assert(r.ok(),await r.text());return r.json();}
     const board=async()=>(await ok(await request.get(base+'/api/rotation-board/board'))).day;
     const before=await board(),date=before.date;
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.goto(base+'/rotation-board');await page.locator('[data-tab=records]').click();
+    const recordRequests=[];
+    page.on('request',r=>{
+      const pathname=new URL(r.url()).pathname;
+      if(/\/api\/rotation-board\/(records\/|record-people|person-insights)|\/rotation-(records|record-picker|person-history)\.(js|css)$/.test(pathname))recordRequests.push(pathname);
+    });
+    await page.goto(base+'/rotation-board');await page.locator('[data-tab=records]').waitFor();
+    assert.deepEqual(recordRequests,[],'The ordinary board must not load record assets or queries');
+    await checkRecordSections(page,recordRequests);
+    await page.locator('[data-tab=records]').click();
+    await page.locator('[data-record-section=history]').click();
     await page.locator('#personHistoryQuery').fill('接班测试员工');
-    await page.locator('[data-history-person="9710000"]').click();
+    await page.locator('[data-record-option="9710000"]').click();
     await page.locator('.rt-history-identity').waitFor();
     assert.match(await page.locator('.rt-history-metrics').innerText(),/55分/);
     assert.match(await page.locator('.rt-history-metrics').innerText(),/20分/);

@@ -1,13 +1,13 @@
 import { queueExport } from './export-tasks.js';
 // Statistics hierarchy, detail navigation and filtered queries.
-import { api } from './api.js';
+import { api, json } from './api.js';
 import { mountTrialMedalResults } from './attendance-medals.js';
 import { beginViewRequest, pageTimeout, registerPageCleanup, render } from './context.js';
-import { confirmModal } from './dialogs.js';
+import { confirmModal, formModal } from './dialogs.js';
 import { bindFilePreviews } from './files.js';
 import { actingNoteMarkup, esc, fmt, fmtDeduction, monthNow, portalPath } from './format.js';
 import { memberRecordCard } from './members.js';
-import { menuItems, renderTabs } from './navigation.js';
+import { gotoTab, menuItems, renderTabs } from './navigation.js';
 import { opt } from './records.js';
 import { app, has, state } from './state.js';
 import { toast } from './toast.js';
@@ -110,6 +110,55 @@ function openStatisticsDetail(context,list){
   showStatisticsTab('statisticsDetail');
 }
 
+function bindArchivedScoreActions(body,records,month,isCurrent,reload){
+  if(!has('ARCHIVED_SCORE_CORRECT'))return;
+  const names={recognition:'更正认可分值',deduction:'查看原处分并更正',quarterly:'更正季度名单',attendance:'核对月度缺勤',manual:'作废本条缺勤'};
+  records.forEach((row,index)=>{
+    let kind=row.record_type;
+    if(kind==='recognition'&&row.source==='quarterly_efficiency')kind='quarterly';
+    if(kind==='sick_leave')kind=row.import_source==='manual'?'manual':'attendance';
+    if(!names[kind]||!row.included)return;
+    const button=document.createElement('button');
+    button.type='button';button.className='secondary';button.textContent=names[kind];
+    body.children[index].append(button);
+    button.onclick=async()=>{
+      const assertCurrent=()=>{if(!isCurrent()||!has('ARCHIVED_SCORE_CORRECT'))throw new Error('请重新打开原记录');};
+      try{
+        assertCurrent();
+        if(kind==='deduction'){
+          state.declarationRecordFocus={id:row.record_id,month};gotoTab('declarationStatistics');return;
+        }
+        if(kind==='attendance'){state.absenceCorrectionMonth=month;gotoTab('sickLeaveImport');return;}
+        if(kind==='quarterly'){
+          state.quarterlyCorrection={quarter:row.content.match(/^\d{4}-Q[1-4]/)?.[0],entry:row.content.split(' · ')[1]==='主管名单'?'supervisor':'frontline'};
+          gotoTab('quarterlyEfficiency');return;
+        }
+        const identity=`${esc(row.employee_name)} · ${esc(row.title)} #${row.record_id} · ${esc(month)}`;
+        const reasonField='<label>更正原因<textarea name="reason" maxlength="500" required></textarea></label>';
+        let url,plan;
+        if(kind==='recognition'){
+          url='/api/archived-scores/recognitions/'+row.record_id;
+          const ok=await formModal(names[kind],identity,`<label>登记分值<input name="score" type="number" min="${row.poc_period_type?1:0}" ${row.poc_period_type?'max="5" step="1"':'step="0.01"'} value="${esc(row.registered_score)}" required></label>`,'预览更正',{lockWhileSubmitting:true,onSubmit:async form=>{
+            assertCurrent();
+            if(!form.elements.score.reportValidity())throw new Error('请核对分值');
+            plan=await api(url+'?score='+encodeURIComponent(form.elements.score.value));
+          }});
+          if(!ok||!isCurrent())return;
+        }
+        const impact=plan?`<p>登记分 ${fmt(plan.old_score)} → ${fmt(plan.new_score)}，当月计分 ${fmt(plan.old_credit)} → ${fmt(plan.new_credit)}。活动积点变动 0。</p>`:'<p>作废后，系统会按当月其余有效缺勤重新计算全勤分。</p>';
+        const saved=await formModal(names[kind],identity,impact+reasonField,'确认更正',{lockWhileSubmitting:true,onSubmit:async form=>{
+          assertCurrent();
+          const reason=form.elements.reason.value.trim();
+          if(!reason)throw new Error('请填写更正原因');
+          if(plan)await api(url,json('POST',{score:plan.new_score,confirmation:plan.confirmation,reason}));
+          else await api('/api/sick-leaves/'+row.record_id+'/void',json('POST',{reason}));
+        }});
+        if(saved&&isCurrent()){toast('更正已记录');await reload();}
+      }catch(error){if(isCurrent())toast(error.message,true);}
+    };
+  });
+}
+
 function renderStatisticsDetail(){
   bindStatisticsHistory();
   statisticsDetailLocation=location.href;
@@ -140,6 +189,7 @@ function renderStatisticsDetail(){
       const employeeLabel=rows.length===1?`${rows[0].employee_name} · ${rows[0].employee_no}`:`${rows.length}名员工`;
       heading.textContent=`${employeeLabel} · ${title}`;
       body.innerHTML=records.map(memberRecordCard).join('')||'<div class="empty">当前月份暂无有效记录</div>';
+      bindArchivedScoreActions(body,records,month,()=>request.isCurrent(),load);
       bindFilePreviews(body);
     }catch(error){
       if(!request.isCurrent()||error?.name==='AbortError')return;

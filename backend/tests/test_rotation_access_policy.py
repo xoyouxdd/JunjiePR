@@ -82,6 +82,8 @@ def test_rotation_contacts_follow_tr_roles_and_require_scoped_gsm():
         db.info['rotation_formal'] = True
         cfg = S.load_config(db, aid)
         prior = cfg.settings_json
+        work_day, _ = S.clock_now(cfg)
+        prior_contact_records = db.query(F.RotationEvent).filter_by(attraction_id=aid, event_type='contacts_save').count()
         db.commit()
     try:
         with TestClient(app) as client:
@@ -111,6 +113,14 @@ def test_rotation_contacts_follow_tr_roles_and_require_scoped_gsm():
             refreshed = ok(client.get(endpoint))
             assert trainer_id not in {item['id'] for item in refreshed['items']}
             assert client.put(endpoint, json={**payload, 'revision': saved['revision']}).status_code == 409
+            with SessionLocal() as db:
+                events = db.query(F.RotationEvent).filter_by(attraction_id=aid, event_type='contacts_save')
+                assert events.count() == prior_contact_records + 1
+                event = events.order_by(F.RotationEvent.id.desc()).first()
+                assert event.work_date == work_day and event.actor_type == 'employee'
+                assert json.loads(event.detail_json) == {
+                    'rotation_actor_no': '9710040', 'contact_count': len(order), 'pinned_count': 1,
+                }
     finally:
         with SessionLocal() as db:
             db.info['rotation_formal'] = True

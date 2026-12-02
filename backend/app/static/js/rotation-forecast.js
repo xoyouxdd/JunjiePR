@@ -1,6 +1,6 @@
 'use strict';
 let forecastDrag=null;
-// Version 2 UI. No new timer, animation loop or whole-page polling is introduced.
+// Version 2 forecast board.
 function forecastActive(){return RT.data?.day?.ruleVersion===2;}
 function forecastOperator(){return !forecastScreen()&&typeof isManager==='function'&&isManager();}
 function forecastScreen(){return document.body.classList.contains('rotation-screen');}
@@ -541,48 +541,51 @@ document.addEventListener('keydown',event=>{
     event.preventDefault();event.stopImmediatePropagation();forecastRenamePost(event.target);
   }
 },true);
-document.addEventListener('dragstart',event=>{
-  if(!forecastActive()||!forecastOperator())return;
-  const post=event.target.closest('[data-f-post]');
-  if(post){
-    if(!forecastPostOperator()||RT.editingPost){event.preventDefault();return;}
-    const [line,index]=post.dataset.fPost.split('#');
-    forecastDrag={kind:'post',line,i:Number(index),key:post.dataset.fPostKey,date:RT.data.day.date,snapshot:RT.data.day.forecastSnapshot};
-    event.stopImmediatePropagation();RT.dragging=true;event.dataTransfer.effectAllowed='move';
-    event.dataTransfer.setData('application/x-rotation-post',JSON.stringify(forecastDrag));event.dataTransfer.setData('text/plain','rotation-post:'+JSON.stringify(forecastDrag));return;
+function forecastDragSource(element){
+  if(!element||!forecastActive()||!forecastOperator())return null;
+  const {date,forecastSnapshot:snapshot}=RT.data.day;
+  if(element.hasAttribute('data-f-post')){
+    if(!forecastPostOperator()||RT.editingPost)return null;
+    const [line,index]=element.dataset.fPost.split('#');
+    return {kind:'post',line,i:Number(index),key:element.dataset.fPostKey,date,snapshot};
   }
-  const p=event.target.closest('[data-f-drag]');if(!p)return;
-  const person=forecastPoolPerson(p.dataset.fDrag);if(!person){event.preventDefault();return;}
-  event.stopImmediatePropagation();RT.dragging=true;
-  forecastDrag={kind:'person',pid:p.dataset.fDrag,date:RT.data.day.date,snapshot:RT.data.day.forecastSnapshot,
-    rosterSick:!!person.rosterSick,context:person.rosterSick?null:forecastPersonContext(person)};
-  event.dataTransfer.effectAllowed='move';
-  event.dataTransfer.setData('application/x-rotation-person',p.dataset.fDrag);
-  event.dataTransfer.setData('application/x-rotation-person-context',JSON.stringify(forecastDrag));
-  event.dataTransfer.setData('text/plain','rotation-person:'+p.dataset.fDrag);
+  const pid=element.dataset.fDrag,person=forecastPoolPerson(pid);
+  if(!person)return null;
+  return {kind:'person',pid,date,snapshot,rosterSick:!!person.rosterSick,
+    context:person.rosterSick?null:forecastPersonContext(person)};
+}
+
+document.addEventListener('dragstart',event=>{
+  const element=event.target.closest('[data-f-post],[data-f-drag]');
+  if(!element||!forecastActive()||!forecastOperator())return;
+  const source=rotationDragSourceAtStart(event,element);
+  if(!source||source.kind==='daily'){event.preventDefault();return;}
+  forecastDrag=source;
+  event.stopImmediatePropagation();
+  RT.dragging=true;
+  const transfer=event.dataTransfer;
+  transfer.effectAllowed='move';
+  if(source.kind==='post'){
+    const encoded=JSON.stringify(source);
+    transfer.setData('application/x-rotation-post',encoded);
+    transfer.setData('text/plain','rotation-post:'+encoded);
+  }else{
+    transfer.setData('application/x-rotation-person',source.pid);
+    transfer.setData('application/x-rotation-person-context',JSON.stringify(source));
+    transfer.setData('text/plain','rotation-person:'+source.pid);
+  }
 },true);
 document.addEventListener('dragover',event=>{if(forecastActive()&&forecastOperator()&&event.target.closest('[data-f-slot],[data-f-pool]:not([data-f-pool=exception])'))event.preventDefault();},true);
-document.addEventListener('dragend',()=>{forecastDrag=null;RT.dragging=false;RT.pressing=false;},true);
-document.addEventListener('drop',event=>{
-  if(!forecastActive()||!forecastOperator())return;
-  if(forecastDrag&&forecastDrag.date!==RT.data.day.date){forecastDrag=null;RT.dragging=false;RT.pressing=false;toast('轮岗日期已变化，请重新拖拽',true);return;}
-  const raw=event.dataTransfer.getData('text/plain');
-  const postRaw=event.dataTransfer.getData('application/x-rotation-post')||(raw.startsWith('rotation-post:')?raw.slice(14):'');
-  if(postRaw||forecastDrag?.kind==='post'){
-    const slot=event.target.closest('[data-f-slot]');let source=forecastDrag;
-    event.preventDefault();event.stopImmediatePropagation();forecastDrag=null;RT.dragging=false;RT.pressing=false;
-    if(postRaw){try{source=JSON.parse(postRaw);}catch{toast('岗位拖拽信息无效，请重新拖拽',true);return;}}
-    if(!slot||!forecastPostOperator()||source?.kind!=='post'){toast('请将岗位拖到另一个岗位',true);return;}
-    const [line,index]=slot.dataset.fSlot.split('#');forecastPostSwap(source,line,Number(index),slot.dataset.fSlotKey);return;
+document.addEventListener('dragend',()=>{if(!forecastTouch){forecastDrag=null;RT.dragging=false;RT.pressing=false;}},true);
+function forecastDropGesture(gesture,pid,target){
+  if(!target||!forecastActive()||!forecastOperator())return;
+  const slot=target.closest('[data-f-slot]'),pool=target.closest('[data-f-pool]');
+  if(!pid){
+    if(!slot||!forecastPostOperator()||gesture?.kind!=='post'){toast('请将岗位拖到另一个岗位',true);return;}
+    const [line,index]=slot.dataset.fSlot.split('#');forecastPostSwap(gesture,line,Number(index),slot.dataset.fSlotKey);return;
   }
-  let gesture=forecastDrag;
-  const encoded=event.dataTransfer.getData('application/x-rotation-person-context');
-  if(encoded){try{gesture=JSON.parse(encoded);}catch{gesture=null;}}
-  const pid=event.dataTransfer.getData('application/x-rotation-person')||(raw.startsWith('rotation-person:')?raw.slice(16):'')||gesture?.pid;
-  if(!pid)return;
-  const slot=event.target.closest('[data-f-slot]'),pool=event.target.closest('[data-f-pool]');if(!slot&&!pool)return;
+  if(!slot&&!pool)return;
   const dragSnapshot=gesture?.snapshot;
-  event.preventDefault();event.stopImmediatePropagation();forecastDrag=null;RT.dragging=false;RT.pressing=false;
   const person=forecastPoolPerson(pid);
   if(!person)return;
   if(gesture?.kind!=='person'||gesture.pid!==pid||gesture.date!==RT.data.day.date||
@@ -598,4 +601,96 @@ document.addEventListener('drop',event=>{
     if(!forecastMode101Drop(person,line,Number(i),dragSnapshot))forecastPlace(pid,line,Number(i));
   }
   else if(pool.dataset.fPool!=='exception')void forecastPoolMove(person,pool.dataset.fPool,undefined,undefined,gesture.context);
+}
+document.addEventListener('drop',event=>{
+  if(forecastTouch||!forecastActive()||!forecastOperator())return;
+  if(forecastDrag&&forecastDrag.date!==RT.data.day.date){forecastDrag=null;RT.dragging=false;RT.pressing=false;toast('轮岗日期已变化，请重新拖拽',true);return;}
+  const transfer=event.dataTransfer,raw=transfer.getData('text/plain');
+  const postRaw=transfer.getData('application/x-rotation-post')||(raw.startsWith('rotation-post:')?raw.slice(14):'');
+  const post=!!postRaw||forecastDrag?.kind==='post';
+  const encoded=post?postRaw:transfer.getData('application/x-rotation-person-context');
+  let gesture=forecastDrag;
+  if(encoded){try{gesture=JSON.parse(encoded);}catch{gesture=null;}}
+  const pid=post?null:transfer.getData('application/x-rotation-person')||(raw.startsWith('rotation-person:')?raw.slice(16):'')||gesture?.pid;
+  if(!post&&!pid)return;
+  event.preventDefault();event.stopImmediatePropagation();forecastDrag=null;RT.dragging=false;RT.pressing=false;
+  forecastDropGesture(gesture,pid,event.target);
 },true);
+
+// Native HTML drag does not consistently start from a finger. Track its original
+// source and hit-test its destination, then use the same drop rules as the mouse.
+let forecastTouch=null;
+function forecastTouchTarget(touch){
+  return document.elementFromPoint(touch.clientX,touch.clientY)?.closest('[data-f-slot],[data-f-pool]');
+}
+function updateForecastTouchTarget(drag){
+  let target=forecastTouchTarget(drag);
+  if(target===drag.origin||target?.dataset.fPool==='exception'||(drag.source.kind==='post'&&!target?.hasAttribute('data-f-slot')))target=null;
+  if(drag.target!==target){
+    drag.target?.classList.remove('rt-touch-target');
+    target?.classList.add('rt-touch-target');
+    drag.target=target;
+  }
+}
+function scrollForecastTouch(){
+  const drag=forecastTouch;
+  if(!drag?.moved)return;
+  drag.frame=0;
+  const edge=52,y=drag.clientY;
+  const distance=y<edge?y-edge:Math.max(0,y-(innerHeight-edge));
+  if(!distance)return;
+  const previous=window.scrollY;
+  window.scrollBy({top:Math.sign(distance)*Math.ceil(Math.abs(distance)/3),behavior:'instant'});
+  if(window.scrollY!==previous){
+    updateForecastTouchTarget(drag);
+    drag.frame=requestAnimationFrame(scrollForecastTouch);
+  }
+}
+function clearForecastTouch(){
+  const drag=forecastTouch;
+  if(!drag)return;
+  document.removeEventListener('touchmove',moveForecastTouch,true);
+  cancelAnimationFrame(drag.frame);
+  drag.target?.classList.remove('rt-touch-target');
+  forecastTouch=null;RT.dragging=false;
+}
+document.addEventListener('touchstart',event=>{
+  if(event.touches.length!==1){clearForecastTouch();return;}
+  const sourceEl=event.target.closest('[data-f-post],[data-f-drag]');
+  const control=event.target.closest('button,input,select,textarea,a');
+  if(!sourceEl||forecastDrag||RT.modalOpen||(control&&control!==sourceEl&&!control.hasAttribute('data-f-person')))return;
+  const source=forecastDragSource(sourceEl);
+  if(!source)return;
+  const touch=event.changedTouches[0];
+  forecastTouch={id:touch.identifier,source,origin:sourceEl.closest('[data-f-slot],[data-f-pool]'),
+    startX:touch.clientX,startY:touch.clientY,clientX:touch.clientX,clientY:touch.clientY,moved:false,frame:0};
+  RT.dragging=true;
+  document.addEventListener('touchmove',moveForecastTouch,{capture:true,passive:false});
+},{capture:true,passive:true});
+function moveForecastTouch(event){
+  const drag=forecastTouch,touch=event.changedTouches[0];
+  if(!drag||touch.identifier!==drag.id)return;
+  if(!drag.moved&&Math.hypot(touch.clientX-drag.startX,touch.clientY-drag.startY)<10)return;
+  if(event.cancelable)event.preventDefault();
+  drag.moved=true;drag.clientX=touch.clientX;drag.clientY=touch.clientY;
+  updateForecastTouchTarget(drag);
+  if(!drag.frame)scrollForecastTouch();
+}
+// Some touch browsers also start HTML drag on a long press. Only one gesture
+// may own the drop; this touch sequence is already handled below.
+window.addEventListener('dragstart',event=>{
+  if(forecastTouch){event.preventDefault();event.stopImmediatePropagation();}
+},true);
+window.addEventListener('contextmenu',event=>{if(forecastTouch)event.preventDefault();},true);
+document.addEventListener('touchend',event=>{
+  const drag=forecastTouch,touch=event.changedTouches[0];
+  if(!drag||touch.identifier!==drag.id)return;
+  clearForecastTouch();
+  if(!drag.moved)return;
+  // Cancel the compatibility click on the card or the newly opened dialog.
+  if(event.cancelable)event.preventDefault();
+  const target=forecastTouchTarget(touch);
+  if(target&&target!==drag.origin&&!RT.modalOpen)forecastDropGesture(drag.source,drag.source.pid,target);
+},{capture:true,passive:false});
+document.addEventListener('touchcancel',clearForecastTouch,{capture:true,passive:true});
+window.addEventListener('blur',clearForecastTouch);

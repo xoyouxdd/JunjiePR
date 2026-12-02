@@ -12,7 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.database.connection import Base
 from app.v2_crypto import hash_password, verify_password, new_session_token, token_hash
 from app.v2_models import Employee, UserAccount, EmployeeNumberHistory, Attraction
-from app.rotation.roster import classify, name_and_remark
+from app.rotation.roster import classify, name_and_remark, unrecognized_weekly_shifts
 from app.security import request_is_https
 
 COOKIE = 'rc_rotation_temporary'
@@ -72,6 +72,11 @@ def preflight(db, parsed, attraction_id, scope, only_date, skip=None):
         selected=only_date or (dates[0] if len(dates)==1 else None)
         if not selected or selected not in dates:raise HTTPException(400,'按天上传请选择名单中存在的日期')
         dates=[selected]
+    shift_errors = unrecognized_weekly_shifts(parsed, dates)
+    if shift_errors:
+        raise HTTPException(400, {'code': 'ROSTER_SHIFT_UNRECOGNIZED',
+                                  'message': '周表含无法识别的班次，本次未导入。',
+                                  'rows': shift_errors})
     numbers=sorted({no for day in dates for no in parsed['days'][day]})
     if not numbers:raise HTTPException(400,'名单没有人员')
     existing={e.employee_no:e for e in db.query(Employee).filter(Employee.employee_no.in_(numbers))}

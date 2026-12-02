@@ -435,6 +435,9 @@ def test_concurrent_confirmation_consistent_status_and_account_revocation(monkey
                 finish_lock.set()
             assert commit.result(15).status_code == 401
         assert shared_status(supervisor, quarter=quarter)["batch"]["revision"] == 2
+        with SessionLocal() as db:
+            db.query(UserAccount).filter_by(login_account="GSMTEST01").one().enabled = True
+            db.commit()
 
 
 def test_xlsx_upload_accepts_30_mb_and_keeps_previous_file_on_rejection():
@@ -463,3 +466,65 @@ def test_xlsx_upload_accepts_30_mb_and_keeps_previous_file_on_rejection():
         status = shared_status(client, quarter=quarter)
         assert status["file_limit_mb"] == 30
         assert status["files"]["heat"]["token"] == previous
+
+
+def test_independent_credit_month_keeps_reviewed_files_and_controls_posting():
+    quarter = f"{TODAY.year + 5}-Q1"
+    default_month, selected_month = f"{TODAY.year + 5}-03", f"{TODAY.year + 4}-11"
+    scope = {"quarter": quarter, "entry": "frontline"}
+    selection = {**scope, "month": selected_month, "previous_month": default_month}
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            member = db.query(Employee).join(UserAccount).filter(UserAccount.login_account == "CMTEST01").one()
+            member.employee_no, member.name = "6854321", "测试员工"
+            member_id, circle_id = member.id, member.attraction_id
+            db.commit()
+        login(client, "SUPTEST01")
+        first = upload(client, "frontline", "heat", ("6854321", "姓名录错", 3), quarter=quarter)
+        first = review(client, "heat", first, {2: "use"}, quarter=quarter)
+        other = upload(client, "frontline", "dwarf", ("6854321", "测试员工", 2), quarter=quarter)
+        assert client.put(API + "/month", json=selection).status_code == 403
+
+        login(client, "GSMTEST01")
+        assert client.put(API + "/month", json={**selection, "month": "2026-13"}).status_code == 400
+        assert client.put(API + "/month", json=selection).json() == {"month": selected_month}
+        assert client.put(API + "/month", json=selection).status_code == 200
+        assert client.put(API + "/month", json={**selection, "month": "2026-12"}).status_code == 409
+        after = shared_status(client, quarter=quarter)
+        assert (after["month"], after["batch"], after["files"]) == (selected_month, None, {"heat": first, "dwarf": other})
+        assert shared_status(client, entry="supervisor", quarter=quarter)["month"] == default_month
+
+        issue = first["issues"][0]
+        stale_review = {**scope, "month": default_month, "token": first["token"],
+                        "decisions": {2: {"choice": "use", "fingerprint": issue["fingerprint"]}}}
+        assert client.post(API + "/files/heat/review", json=stale_review).status_code == 409
+        for slot in ("bear", "pot"):
+            upload(client, "frontline", slot, quarter=quarter)
+        files = shared_status(client, quarter=quarter)["files"]
+        payload = {**scope, "files": {slot: file["token"] for slot, file in files.items()}}
+        saved_preview = preview(client, payload)
+        assert (saved_preview["month"], saved_preview["close_date"], saved_preview["total_score"]) == (
+            selected_month, f"{selected_month}-30", 3,
+        )
+        alternate = {**scope, "month": default_month, "previous_month": selected_month}
+        assert client.put(API + "/month", json=alternate).status_code == 200
+        assert client.post(API + "/commit", json={**payload, "confirmation": saved_preview["confirmation"]}).status_code == 409
+        assert client.put(API + "/month", json=selection).status_code == 200
+        with SessionLocal() as db:
+            operator = db.query(Employee).filter_by(employee_no="GSMTEST01").one()
+            closure = MonthClosure(closure_month=selected_month, attraction_id=circle_id, status="closed",
+                                   closed_by=operator.id, closed_by_name=operator.name, close_reason="测试月结")
+            db.add(closure)
+            db.commit()
+            blocked = client.post(API + "/commit", json={**payload, "confirmation": saved_preview["confirmation"]})
+            assert blocked.status_code == 423
+            db.delete(closure)
+            db.commit()
+        receipt = confirm(client, {**payload, "month": selected_month}, saved_preview)
+        assert receipt["month"] == selected_month
+        assert client.put(API + "/month", json=alternate).status_code == 409
+        assert client.get(API + "/history", params={"quarter": quarter}).json()["records"][0]["month"] == selected_month
+        with SessionLocal() as db:
+            record = db.query(RecognitionRecord).filter_by(employee_id=member_id, recognition_month=selected_month).one()
+            assert record.recognition_date == f"{selected_month}-30"
+            assert db.query(ActivityPointsEntry).filter_by(employee_id=member_id, business_date=record.recognition_date).one().delta == 6

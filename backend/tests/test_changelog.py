@@ -24,7 +24,9 @@ ROTATION_RELEASE_NOTE = "轮岗待办与看板同步"
 QUARTERLY_RELEASE_NOTE = "季度效率加分"
 ARCHIVE_STATS_RELEASE_NOTE = "景点数据归档统计"
 ANNOUNCEMENT_RELEASE_NOTE = "公告修订提示"
-CURRENT_RELEASE_NOTES = [ROTATION_RELEASE_NOTE, QUARTERLY_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
+DECEMBER_FEATURE_VERSION = "2026.12.01.1"
+DECEMBER_FEATURE_NOTES = [ROTATION_RELEASE_NOTE, QUARTERLY_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
+MONTH_SELECTION_NOTE = "季度效率加分支持选择计入月份"
 HR_ACCOUNT_RELEASE_NOTE = "员工工号与账号变更核对"
 WAREHOUSE_ADMIN_RELEASE_NOTE = "仓库负责人交接补照待办"
 
@@ -97,6 +99,10 @@ def test_current_covered_sick_history_note_is_visible_to_every_role() -> None:
 
 
 def test_changelog_filters_by_role() -> None:
+    def december_feature_summaries(releases):
+        feature_release = next(release for release in releases if release["version"] == DECEMBER_FEATURE_VERSION)
+        return [item["summary"] for item in feature_release["items"]]
+
     cm = visible_releases("CM", {"SELF_RECOGNITION"})
     admin = visible_releases("SYSTEM_ADMIN", {"SYSTEM_ADMIN", "DECLARATION_STATS_VIEW", "HR_MONTHLY_REPORT", "HR_MANAGE"})
     gsm = visible_releases("GSM", {"POC_ISSUE", "DATA_EXPORT"})
@@ -109,11 +115,11 @@ def test_changelog_filters_by_role() -> None:
     assert "全局月结" not in cm_text
     assert "全局月结" in admin_text
     assert "POC" in gsm_text
-    assert cm[0]["current"] is True
+    assert not any(release["current"] for release in cm)
     assert "公告中心阅读与操作体验升级" in cm_text
     assert gsm[0]["current"] is True
     assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is True
-    assert [item["summary"] for item in cm[0]["items"]] == [ROTATION_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
+    assert december_feature_summaries(cm) == [ROTATION_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
     assert [item["summary"] for release in cm if release["version"] == "2026.11.10.1" for item in release["items"]] == ["个人积点卡"]
     assert "我的信息新增个人月结游戏段位" not in gsm_text
     assert "我的信息新增个人月结游戏段位" not in admin_text
@@ -125,17 +131,17 @@ def test_changelog_filters_by_role() -> None:
     assert "手机底部栏按角色放常用功能" in cm_text
     assert "新增HR月报制作与PPTX导出" not in cm_text
     assert "新增HR月报制作与PPTX导出" in admin_text
-    assert admin[0]["current"] is True
-    assert [item["summary"] for item in admin[0]["items"]] == [HR_ACCOUNT_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
+    assert not any(release["current"] for release in admin)
+    assert december_feature_summaries(admin) == [HR_ACCOUNT_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
     assert [item["summary"] for release in admin if release["version"] == "2026.11.24.2" for item in release["items"]] == [
         WAREHOUSE_ADMIN_RELEASE_NOTE,
     ]
-    assert [item["summary"] for item in visible_releases("SYSTEM_ADMIN", set())[0]["items"]] == [ANNOUNCEMENT_RELEASE_NOTE]
-    assert [item["summary"] for item in visible_releases("HR_CIRCLE", {"SYSTEM_ADMIN"})[0]["items"]] == [ANNOUNCEMENT_RELEASE_NOTE]
-    assert [item["summary"] for item in visible_releases("HR_CIRCLE", {"HR_MANAGE"})[0]["items"]] == [HR_ACCOUNT_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
-    assert [item["summary"] for item in visible_releases("SUPERVISOR", {"REVIEW_DIRECT"})[0]["items"]] == CURRENT_RELEASE_NOTES
-    assert [item["summary"] for item in gsm[0]["items"]] == CURRENT_RELEASE_NOTES
-    assert [item["summary"] for item in visible_releases("TR", set())[0]["items"]] == [ROTATION_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
+    assert december_feature_summaries(visible_releases("SYSTEM_ADMIN", set())) == [ANNOUNCEMENT_RELEASE_NOTE]
+    assert december_feature_summaries(visible_releases("HR_CIRCLE", {"SYSTEM_ADMIN"})) == [ANNOUNCEMENT_RELEASE_NOTE]
+    assert december_feature_summaries(visible_releases("HR_CIRCLE", {"HR_MANAGE"})) == [HR_ACCOUNT_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
+    assert december_feature_summaries(visible_releases("SUPERVISOR", {"REVIEW_DIRECT"})) == DECEMBER_FEATURE_NOTES
+    assert december_feature_summaries(gsm) == DECEMBER_FEATURE_NOTES
+    assert december_feature_summaries(visible_releases("TR", set())) == [ROTATION_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
     assert "POC 特别贡献支持批量发放" not in {
         item["summary"] for release in visible_releases("GSM", set()) for item in release["items"]
     }
@@ -144,7 +150,8 @@ def test_changelog_filters_by_role() -> None:
 
 
 def test_archive_statistics_note_matches_statistics_menu_access() -> None:
-    item = next(item for item in RELEASES[0]["items"] if item["summary"] == ARCHIVE_STATS_RELEASE_NOTE)
+    release = next(release for release in RELEASES if release["version"] == DECEMBER_FEATURE_VERSION)
+    item = next(item for item in release["items"] if item["summary"] == ARCHIVE_STATS_RELEASE_NOTE)
     for role in ("TA_GSM", "GSM", "AM", "OM", "HR_CIRCLE", "SYSTEM_ADMIN"):
         assert item_visible(item, role, {"DATA_VIEW"})
         assert not item_visible(item, role, {"DATA_EXPORT"})
@@ -195,8 +202,10 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
     with TestClient(app) as client:
         login(client, "HR01", "HR123")
         admin = client.get("/api/changelog/announcement").json()
-        assert admin["read"] is False
-        assert [item["summary"] for item in admin["release"]["items"]] == [
+        assert admin == {"release": None, "read": True}
+        history = client.get("/api/changelog").json()["releases"]
+        previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)
+        assert [item["summary"] for item in previous["items"]] == [
             HR_ACCOUNT_RELEASE_NOTE, ARCHIVE_STATS_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE,
         ]
         client.post("/api/logout")
@@ -208,14 +217,16 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert first["release"]["version"] == APP_VERSION
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
-        assert [item["summary"] for item in first["release"]["items"]] == [
+        assert [item["summary"] for item in first["release"]["items"]] == [MONTH_SELECTION_NOTE]
+        previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)
+        assert [item["summary"] for item in previous["items"]] == [
             ROTATION_RELEASE_NOTE, QUARTERLY_RELEASE_NOTE, ARCHIVE_STATS_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE,
         ]
         client.post("/api/logout")
         login(client, "SUPTEST01")
         supervisor = client.get("/api/changelog/announcement").json()
         assert supervisor["read"] is False
-        assert [item["summary"] for item in supervisor["release"]["items"]] == CURRENT_RELEASE_NOTES
+        assert [item["summary"] for item in supervisor["release"]["items"]] == [MONTH_SELECTION_NOTE]
         assert client.post("/api/changelog/announcement/read", json={"version": APP_VERSION}).status_code == 200
         assert client.get("/api/changelog/announcement").json()["read"] is True
         client.post("/api/logout")

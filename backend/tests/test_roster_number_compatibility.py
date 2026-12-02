@@ -6,7 +6,7 @@ from openpyxl import Workbook
 from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.cell.text import InlineFont
 from openpyxl.styles import Font
-from app.rotation.roster import classify, parse_any, parse_roster
+from app.rotation.roster import classify, parse_any, parse_roster, unrecognized_weekly_shifts
 
 
 def workbook(rows):
@@ -96,3 +96,19 @@ def test_ztp_sick_shift_accepts_cell_font_rich_text_and_attached_sl():
     assert all(x['kind'] == 'off' for x in shifts[:3])
     assert shifts[3]['kind'] == 'rotation'
     assert shifts[4] == {'kind': 'off', 'label': 'OFF'}
+
+
+def test_ztp_preflight_retains_raw_values_and_checks_only_selected_dates():
+    weekly = ztp([
+        ['甲', '01234567', 'CM', '', ' 08点半到十七点 ', '08:60-16:00', '08:00-16:000',
+         '08:00-25:00', '16:15-00:30', '16:00-24:00', '09:00-18:00 1030-1100 固定出圈'],
+        ['乙', '1234568', 'CM', '', '', ' off ', 'TA LEAD', 'CCL', 'MAZE', 'TBD', 'SL'],
+    ])
+    parsed = parse_any(weekly)
+    dates = sorted(parsed['days'])
+
+    assert unrecognized_weekly_shifts(parsed, dates) == [
+        {'date': day, 'employee_no': '1234567', 'raw': raw}
+        for day, raw in zip(dates[:4], [' 08点半到十七点 ', '08:60-16:00', '08:00-16:000', '08:00-25:00'])
+    ]
+    assert unrecognized_weekly_shifts(parsed, dates[4:]) == []

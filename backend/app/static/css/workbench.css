@@ -155,7 +155,9 @@
 .quarterly-efficiency-period,.quarterly-efficiency-files{display:grid;gap:10px}
 .quarterly-efficiency-period{grid-template-columns:repeat(3,minmax(0,1fr));align-items:end}
 .quarterly-efficiency-period>label{min-width:0}
-.quarterly-efficiency-month>input[readonly]{line-height:normal}
+.quarterly-efficiency-month[data-month-form]{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.quarterly-efficiency-month input{min-width:0}
+.quarterly-efficiency-month button{min-height:44px;white-space:nowrap}
 .quarterly-efficiency-files{grid-template-columns:repeat(2,minmax(0,1fr))}
 .quarterly-efficiency-files:has(> :only-child){grid-template-columns:1fr}
 .quarterly-efficiency-files>.panel{min-width:0;margin:0;display:flex;flex-direction:column;gap:8px}
@@ -177,6 +179,7 @@
 @media(max-width:560px){
   .quarterly-efficiency-period{grid-template-columns:repeat(2,minmax(0,1fr))}
   .quarterly-efficiency-month{grid-column:1/-1}
+  .quarterly-efficiency-month button{min-height:48px}
   .quarterly-efficiency-files,.quarterly-efficiency-template{grid-template-columns:1fr}
   .quarterly-efficiency-dialog .modal-actions>button{width:100%}
 }

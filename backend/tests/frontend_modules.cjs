@@ -118,7 +118,6 @@ async function fixtureRequest(request, response) {
   else if (route === '/api/about-system') sendJson(response, {maintainers:'赵君杰',feedback:'张森',can_edit:false,revision:1});
   else if (route === '/api/export-tasks') sendJson(response, {items: []});
   else if (route === '/api/action-center') sendJson(response, {month: '2026-10', items: [], total: 0});
-  else if (route === '/api/quarterly-efficiency/status') sendJson(response, {batch: null, files: {}, file_limit_mb: 30});
   else if (route === '/api/recognition-inbox') sendJson(response, {items:[],unread_count:0,total:0,page:1,page_size:20});
   else if (route === '/api/activity-points/me') sendJson(response, {eligible:false,items:[],total:0,page:1,page_size:20});
   else if (/^\/api\/attendance-medals\/employees\/\d+$/.test(route)) sendJson(response, {visible:false,items:[],count:0});
@@ -311,13 +310,31 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [window.fixtureTimerFired, window.fixtureCleanupFired]), [false, true]);
       assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/warehouse.js')));
       assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/quarterly-efficiency.js')));
+      const months = new Map();
+      const defaultMonth = quarter => quarter.slice(0, 4) + '-' + String(Number(quarter.at(-1)) * 3).padStart(2, '0');
+      const efficiencyFile = {token:'synthetic', name:'已核对名单.xlsx', count:114, issues:[], uploader:'测试主管',
+        uploaded_at:'2026-12-02T10:46:00', reviewer:'测试主管', reviewed_at:'2026-12-02T10:46:00', posted:false};
+      await page.route('**/api/quarterly-efficiency/status?*', route => {
+        const quarter = new URL(route.request().url()).searchParams.get('quarter');
+        return route.fulfill({json:{month:months.get(quarter)??defaultMonth(quarter), batch:null,
+          files:{heat:efficiencyFile}, file_limit_mb:30}});
+      });
+      await page.route('**/api/quarterly-efficiency/month', route => {
+        assert.equal(route.request().method(), 'PUT');
+        const body = route.request().postDataJSON();
+        assert.equal(body.entry, 'frontline');
+        assert.equal(body.previous_month, defaultMonth(body.quarter));
+        assert.equal(body.month, '2026-11');
+        months.set(body.quarter, body.month);
+        return route.fulfill({json:{month:body.month}});
+      });
       await page.evaluate(async () => {
         const imports = JSON.parse(document.querySelector('script[type="importmap"]').textContent).imports;
         const {state} = await import(imports['./static/js/app/state.js']);
         const {render} = await import(imports['./static/js/app/context.js']);
         const previousRole = state.me.role_code;
         try {
-          state.me.role_code = 'SUPERVISOR';
+          state.me.role_code = 'GSM';
           state.tab = 'quarterlyEfficiency';
           await render();
         } finally {
@@ -325,6 +342,23 @@ async function main() {
         }
       });
       await page.getByRole('link', {name: '下载导入模板'}).waitFor();
+      const period = page.locator('[data-quarter]'), creditMonth = page.locator('[data-month]');
+      const savedQuarter = await period.inputValue(), savedYear = await page.locator('[data-year]').inputValue();
+      assert.equal(await creditMonth.inputValue(), defaultMonth(savedYear + '-Q' + savedQuarter));
+      await creditMonth.fill('2026-11');
+      await page.getByRole('button', {name:'保存月份'}).click();
+      await page.waitForFunction(() => document.querySelector('[data-month]')?.value === '2026-11' &&
+        document.querySelector('[data-slot="heat"]')?.textContent.includes('114 行 · 已核对'));
+      assert.equal(await period.inputValue(), savedQuarter);
+      await period.selectOption(savedQuarter === '1' ? '4' : '1');
+      await creditMonth.waitFor();
+      assert.notEqual(await creditMonth.inputValue(), '2026-11');
+      await period.selectOption(savedQuarter);
+      await creditMonth.waitFor();
+      assert.equal(await creditMonth.inputValue(), '2026-11');
+      await page.setViewportSize({width:390,height:844});
+      assert.equal(await page.locator('.quarterly-efficiency-period').evaluate(node => node.scrollWidth > node.clientWidth), false);
+      await page.setViewportSize({width:1280,height:900});
       await page.evaluate(async () => {
         const imports = JSON.parse(document.querySelector('script[type="importmap"]').textContent).imports;
         const {state} = await import(imports['./static/js/app/state.js']);

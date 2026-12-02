@@ -479,6 +479,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act in {'sick', 'leave', 'away'}:
         p = eng.person(pid)
         purpose = 'out' if act == 'away' else 'sick'
+        detail = {}
         if eng.held(pid):
             raise ActionError('请先解除定岗')
         if p['state'] == 'onpost':
@@ -489,9 +490,12 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             F.remove(eng, p, now)
             p.update(state='sick', manualPaused=True, away=None, readyAt=None,
                      breakStart=None, breakKind=None, timeoutAt=None)
-            p.pop('exception', None)
+            ended_exception = p.pop('exception', None)
+            F.resolve_exception_report(eng, p, ended_exception, now)
             p.pop('requestedExit', None)
-        eng.h.log('request_' + purpose, actor, pid, p.get('line'), None, {})
+            if ended_exception:
+                detail['endedException'] = ended_exception
+        eng.h.log('request_' + purpose, actor, pid, p.get('line'), None, detail)
     elif act == 'back':
         if eng.person(pid)['state'] != 'away':
             raise ActionError('此人不在圈外')
@@ -608,7 +612,8 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
                         raise S.ConfirmationConflict('撤岗顺推路线已变化，请刷新看板后重新确认')
                 F.withdraw_post(eng, L, i, now, actor, close_mode, plan)
         eng.h.log('post_create' if act == 'post_create' else 'post_schedule',
-                   actor, None, L['id'], post['name'], {'open': opened, 'position': i + 1})
+                   actor, None, L['id'], post['name'], {'open': opened, 'position': i + 1,
+                   'effective_at': at if opened or body.get('closeAt') else now})
     elif act == 'line':
         L = eng.line(body.get('line'))
         from app.rotation import daily as D

@@ -7,8 +7,9 @@ from datetime import datetime, timedelta
 from io import BytesIO
 import json
 import zipfile
+from typing import Literal
 from weakref import WeakKeyDictionary
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -19,6 +20,7 @@ from app.rotation import contacts
 from app.rotation import service as S
 from app.rotation import daily as D
 from app.rotation import forecast as F
+from app.rotation import records
 from app.rotation.access import RotationActor, ROTATION_ATTRACTION_NAME, rotation_attraction_id
 from app.rotation.namespace import runtime_for
 from app.rotation.roster import classify, parse_any
@@ -113,6 +115,13 @@ def actor(user, *, personal=False):
                          entered_by=user.employee, formal=True, temporary=user.rotation_identity_temporary)
 
 
+def _log_management_action(db, aid, clock, user, kind, detail):
+    work_date, minute = clock
+    hooks = S.DbHooks(db, aid, work_date)
+    hooks.now = minute
+    hooks.log(kind, actor(user), None, None, None, detail)
+
+
 def identity(user):
     return {'kind':'supervisor' if capabilities(user)['can_operate'] else 'member',
             'kind_label':user.display_role_name,'name':user.name,'employee_no':user.employee.employee_no,
@@ -175,7 +184,12 @@ def update_rotation_contacts(payload: contacts.ContactOrder, db: Session = Depen
         aid = rotation_attraction_id(db)
         if not contacts.can_edit(db, aid, user):
             raise HTTPException(403, '只有负责热力追踪的 GSM 可以编辑轮岗联系人')
-        return call(contacts.save_order, db, aid, S.load_config(db, aid), payload, user.id)
+        cfg = S.load_config(db, aid)
+        saved = call(contacts.save_order, db, aid, cfg, payload, user.id)
+        _log_management_action(db, aid, S.clock_now(cfg), user, 'contacts_save', {
+            'contact_count': len(saved['items']), 'pinned_count': sum(item['pinned'] for item in saved['items']),
+        })
+        return saved
 
 
 @router.get('/me')
@@ -401,9 +415,19 @@ def save_config(payload: dict, db: Session = Depends(formal_db), user: V2User = 
         with S.transaction(db):
             aid = board_attraction_id(db, user)
             cfg = S.load_config(db, aid)
+            before_settings = S.settings_of(cfg) if payload.get('settings') is not None else {}
             S.update_config(cfg,payload.get('lines'),payload.get('settings'),user.id)
+            clock = S.clock_now(cfg)
+            detail = {}
+            if payload.get('settings') is not None:
+                after_settings = S.settings_of(cfg)
+                detail['setting_keys'] = sorted(key for key in S.E.DEFAULT_SETTINGS
+                                                if before_settings.get(key) != after_settings.get(key))
+            if payload.get('lines') is not None:
+                lines = S.lines_of(cfg)
+                detail.update(line_count=len(lines), post_count=sum(len(line['posts']) for line in lines))
             if 'late_shifts' in payload:
-                day, now = S.clock_now(cfg)
+                day, now = clock
                 if payload.get('work_date') != day:
                     raise S.ActionError('轮岗工作日已变化，请刷新设置')
                 row = S.day_row(db, aid, day)
@@ -432,12 +456,15 @@ def save_config(payload: dict, db: Session = Depends(formal_db), user: V2User = 
                 if not overrides:
                     saved.pop('lateShiftsByDay')
                 cfg.settings_json = S._dumps(saved)
+                detail['late_shifts'] = overrides.get(day)
                 if row and row.status == 'live':
                     eng, hooks = S.engine_for(db, cfg, row, state)
                     hooks.now = now
                     F.tick(eng, now)
                     S.sync_notices(db, aid, state, eng, now)
                     S.save_day(db, row, state)
+            if detail:
+                _log_management_action(db, aid, clock, user, 'config_save', detail)
             S.mark_changed(db)
     except S.ActionError as exc:
         raise HTTPException(409 if isinstance(exc, S.ConfirmationConflict) else 400, str(exc)) from exc
@@ -508,7 +535,8 @@ def _save_uploaded_roster(parsed, scope, date, preview, expected_digest, filenam
                          uploader_id=user.id,uploader_name=user.name,only_date=date or None)
                 save_metadata(db,row,batch)
                 db.flush()
-                today, _ = S.clock_now(S.load_config(db, aid))
+                clock = S.clock_now(S.load_config(db, aid))
+                today, _ = clock
                 stale_draft_dates = []
                 # Refresh only identity facts for an already-running participant.
                 # Imported rosters never silently move posts or restart live shifts.
@@ -525,6 +553,11 @@ def _save_uploaded_roster(parsed, scope, date, preview, expected_digest, filenam
                         if facts:
                             state.setdefault('rosterIdentities',{}).update(facts)
                             S.save_day(db,running,state)
+                _log_management_action(db, aid, clock, user, 'roster_import', {
+                    'scope': row.scope, 'start_date': row.start_date, 'end_date': row.end_date,
+                    'entry_count': row.entry_count, 'people_count': len(batch['identities']),
+                    'skipped_count': len(batch['skipped']), 'temporary_created': len(batch['new']),
+                })
             return {'ok':True,'scope':row.scope,'start_date':row.start_date,'end_date':row.end_date,
                     'entry_count':row.entry_count,'temporary_created':len(batch['new']),'skipped':batch['skipped'],
                     'stale_draft_dates':stale_draft_dates}
@@ -539,6 +572,30 @@ def _save_uploaded_roster(parsed, scope, date, preview, expected_digest, filenam
 @router.get('/log')
 def log(date: str, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
     return {'items':S.day_log(db,board_attraction_id(db,user),parse_iso_date(date).isoformat())}
+
+
+@router.get('/records/events')
+def record_events(date: str = '', scope: Literal['all', 'account'] = 'all', actor_key: str = Query('', max_length=150),
+                  employee_no: str = Query('', max_length=50), before_id: int | None = Query(None, gt=0),
+                  limit: int = Query(40, ge=1, le=100), db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    day = parse_iso_date(date).isoformat() if date or scope != 'account' else None
+    return call(records.event_page, db, board_attraction_id(db, user), day,
+                scope, actor_key, employee_number(employee_no), before_id, limit)
+
+
+@router.get('/records/actors')
+def record_actors(date: str = '', q: str = Query('', max_length=100), db: Session = Depends(formal_db),
+                  user: V2User = Depends(manager)):
+    return {'items': records.actors(db, board_attraction_id(db, user), parse_iso_date(date).isoformat() if date else None, q.strip())}
+
+
+@router.get('/records/exceptions')
+def record_exceptions(date: str, employee_no: str = Query('', max_length=50), group_people: bool = False,
+                      status: Literal['', 'pending', 'reported', 'manager_resolved', 'self_resolved', 'unknown'] = '',
+                      offset: int = Query(0, ge=0), limit: int = Query(40, ge=1, le=100),
+                      db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    return records.exception_page(db, board_attraction_id(db, user), parse_iso_date(date).isoformat(),
+                                  employee_number(employee_no), status, offset, limit, group_people)
 
 
 @router.get('/person')

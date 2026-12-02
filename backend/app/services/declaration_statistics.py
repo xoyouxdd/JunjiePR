@@ -165,6 +165,7 @@ def declaration_payload(
         for role, rid in members:
             if rid in all_rows:
                 links[rid].append({"request_id": work.id, "status": work.status, "status_name": status_name, "role": role,
+                                   "confirmed_month": work.resolved_at.strftime("%Y-%m") if work.resolved_at else None,
                                    "records": [{"id": mid, "role": kind, "level_name": all_rows[mid].deduction_level_name}
                                                for kind, mid in members if mid in all_rows]})
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.routers import (
+    archived_scores,
     activities,
     activity_points,
     attendance_medals,
@@ -48,6 +49,7 @@ from app.warehouse.core import router as warehouse_router
 router = APIRouter(prefix="/api", tags=["v2"])
 
 for _module in (
+    archived_scores,
     activities,
     activity_points,
     attendance_medals,

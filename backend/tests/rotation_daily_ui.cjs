@@ -127,10 +127,25 @@ async function main(){try{
       const source=page.locator('[data-daily-person="A#0"]'),target=page.locator('[data-daily-person="A#1"]');
       await source.scrollIntoViewIfNeeded();const start=await source.boundingBox(),point=await target.boundingBox();
       const cdp=await context.newCDPSession(page);
+      const beforeTouch=await data();
       await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:start.x+20,y:start.y+20}]});
-      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:point.x+20,y:point.y+20}]});
+      for(let step=1;step<=5;step++){
+        const x=start.x+20+(point.x-start.x)*step/5,y=start.y+20+(point.y-start.y)*step/5;
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y}]});
+      }
       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-      await page.getByRole('button',{name:'确认交换',exact:true}).click();await page.waitForFunction(()=>!daily.busy&&!daily.loading&&!RT.loading);
+      const confirm=page.getByRole('button',{name:'确认交换',exact:true});
+      await confirm.waitFor();
+      const [saved]=await Promise.all([
+        page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/daily/2026-10-06')&&r.request().postDataJSON()?.action==='draft_swap_people'),
+        confirm.tap()
+      ]);
+      assert(saved.ok());await page.waitForFunction(()=>!daily.busy&&!daily.loading&&!RT.loading&&!RT.modalOpen);
+      const afterTouch=await data();
+      assert.equal(afterTouch.revision,beforeTouch.revision+1);
+      assert.equal(afterTouch.draft.plan.crew['A#0'],beforeTouch.draft.plan.crew['A#1']);
+      assert.equal(afterTouch.draft.plan.crew['A#1'],beforeTouch.draft.plan.crew['A#0']);
+      await cdp.detach();
     }
     for(const width of [320,360,390,430,768,1440]){
       await page.setViewportSize({width,height:900});

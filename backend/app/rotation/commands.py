@@ -14,10 +14,12 @@ def configure_mode101(eng, body, now, actor):
         if not post.get('occ'):
             raise ActionError('此岗位没有需要调整的人员')
         key = body.get('target_post_key')
-        if key is not None and (not isinstance(key, str) or key not in {candidate['key'] for candidate in mode101.target_options(line, index)}):
+        options = {candidate['key']: candidate['name'] for candidate in mode101.target_options(line, index)}
+        if key is not None and (not isinstance(key, str) or key not in options):
             raise ActionError('请选择本线路的开放岗位或待下线')
         post['mode101']['target'] = key
-        eng.h.log('mode101_target', actor, post['occ'], line['id'], post['name'], {'target': key})
+        eng.h.log('mode101_target', actor, post['occ'], line['id'], post['name'],
+                  {'target': key, 'target_name': options.get(key) if key else None})
         return
 
     if not mode101.fixed(post) or post.get('hold'):

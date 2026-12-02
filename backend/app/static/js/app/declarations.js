@@ -86,7 +86,11 @@ function declarationRecordDetails(row,levels,types,related,group){
   const work=currentDeclarationUpgrade(row);
   const member=role=>related.get(work?.records.find(item=>item.role===role)?.id);
   const left=member('source_first')||row;
+  const result=member('result');
+  const correctMonth=has('ARCHIVED_SCORE_CORRECT')&&work?.status==='approved'&&work.confirmed_month&&
+    result?.raw_status==='active'&&result.deduction_month!==work.confirmed_month;
   const right=work?`<header class="declaration-upgrade-heading"><strong>工单 #${work.request_id}</strong><span class="badge warn">${esc(declarationWorkLabel(work))}</span></header>
+    ${correctMonth?`<button type="button" class="secondary" data-correct-work-month="${work.request_id}">更正计分月份</button>`:''}
     <div class="declaration-upgrade-records" data-declaration-upgrade-records>${['source_second','result'].map(role=>{
       const record=member(role);
       if(!record||record.id===left.id)return '';
@@ -207,6 +211,23 @@ async function renderDeclarationStatistics(){
           if(!item.open||content.hasChildNodes())return;
           content.innerHTML=declarationRecordDetails(rows[index],data.levels,data.types,related,group);
           bindFilePreviews(content);bindLevelCorrections(content,data);bindRelations(content);
+          const monthButton=content.querySelector('[data-correct-work-month]');
+          if(monthButton)monthButton.onclick=async()=>{
+            const url='/api/archived-scores/upgrades/'+monthButton.dataset.correctWorkMonth+'/month';
+            try{
+              const p=await api(url);
+              if(!isCurrent())return;
+              const saved=await formModal('更正计分月份',`工单 #${p.work_id} · ${esc(p.employee_name)} · 升级结果 #${p.record_id}`,
+                `<p>原审核确认日 ${esc(p.resolved_at.slice(0,10))}</p><p>${esc(p.old_month)} 移出扣分 ${fmt(p.old_deduction)} 分，${esc(p.new_month)} 计入扣分 ${fmt(p.new_deduction)} 分。</p><label>更正原因<textarea name="reason" maxlength="500" required></textarea></label>`,
+                '确认更正',{lockWhileSubmitting:true,onSubmit:async form=>{
+                  ensureCurrentEdit();
+                  const reason=form.elements.reason.value.trim();
+                  if(!reason)throw new Error('请填写更正原因');
+                  await api(url,json('POST',{reason,confirmation:p.confirmation}));
+                }});
+              if(saved&&isCurrent()){toast('计分月份已更正');await load(rows[index].id);}
+            }catch(error){if(isCurrent())toast(error.message,true);}
+          };
           const upgrade=content.querySelector('[data-original-upgrade]');
           if(upgrade)upgrade.onclick=async()=>{
             try{

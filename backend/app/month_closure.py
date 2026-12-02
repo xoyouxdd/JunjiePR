@@ -5,7 +5,7 @@ from app.access_policy import scoped_hr_attraction_ids
 from app.date_utils import parse_score_month
 from app.services.organization import managed_attraction_ids
 from app.v2_auth import V2User
-from app.v2_models import Attraction, CircleTransferRequest, DeductionFollowUp, DeductionRecord, DeductionUpgradeRequest, Employee, MonthClosure, RecognitionRecord
+from app.v2_models import Attraction, CircleTransferRequest, DeductionFollowUp, DeductionRecord, DeductionUpgradeRequest, Employee, EmployeeMonthOrganizationSnapshot, MonthClosure, RecognitionRecord
 from datetime import date, datetime, timedelta
 from fastapi import HTTPException
 from sqlalchemy import and_, event, or_, text
@@ -53,6 +53,22 @@ def ensure_month_open(db: Session, month: str, attraction_id: int | None, operat
     # Reads/uploads need not reserve SQLite's writer. Validate again under the
     # actual write transaction, including callers which use SQL UPDATE directly.
     db.info.setdefault('_month_write_checks', {})[(month, attraction_id)] = operation
+
+
+def ensure_employee_score_months_open(db: Session, employee_id: int, recorded_circle: int | None,
+                                     months: tuple[str, ...], operation: str) -> None:
+    employee = db.get(Employee, employee_id)
+    current_circle = employee.attraction_id if employee else None
+    record_circle = recorded_circle or current_circle
+    months = tuple(dict.fromkeys(months))
+    score_circles = dict(db.query(EmployeeMonthOrganizationSnapshot.score_month, EmployeeMonthOrganizationSnapshot.attraction_id)
+                         .filter_by(employee_id=employee_id)
+                         .filter(EmployeeMonthOrganizationSnapshot.score_month.in_(months)).all())
+    for month in months:
+        ensure_month_open(db, month, record_circle, operation)
+        score_circle = score_circles.get(month, current_circle)
+        if score_circle is not None and score_circle != record_circle:
+            ensure_month_open(db, month, score_circle, operation)
 
 
 def reserve_month_write(db: Session) -> None:

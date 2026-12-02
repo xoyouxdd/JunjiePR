@@ -191,7 +191,7 @@ def reserve_count(db, row, policy):
         raise HTTPException(409, f"本类别每名员工每月最多计分{policy['count']}次，已达到限制")
 
 
-def apply_credit(db, row):
+def apply_credit(db, row, *, already_counted=False):
     policy = json.loads(row.scoring_policy_json) if row.scoring_policy_json else None
     if not policy or not policy.get('configured'):
         return False
@@ -202,7 +202,7 @@ def apply_credit(db, row):
     count = len(rows)
     raw = Decimal(row.fraction or 0)
     credit = raw
-    if policy['count'] is not None and count >= policy['count']:
+    if not already_counted and policy['count'] is not None and count >= policy['count']:
         credit = Decimal(0)
     if policy['cap'] is not None:
         credit = min(credit, max(Decimal(0), Decimal(str(policy['cap'])) - prior))

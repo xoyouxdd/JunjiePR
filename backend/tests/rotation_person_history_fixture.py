@@ -10,6 +10,7 @@ from test_rotation_person_insights import state
 from rotation_test_clock import install_rotation_test_clock
 from app.rotation.namespace import tables_for
 from app.rotation.daily import capture_snapshot
+from app.v2_models import Employee
 
 patch = pytest.MonkeyPatch()
 install_rotation_test_clock(patch)
@@ -53,6 +54,15 @@ with SessionLocal() as db:
                 db.add(row)
             else:
                 row.state_json = S._dumps(sample); row.status = sample['status']
+        operator = db.query(Employee).filter_by(employee_no='9710040').one()
+        db.add(T.RotationEvent(attraction_id=aid, work_date=today, minute=498, actor_type='system',
+                               actor_name='系统', event_type='forecast_timeout', employee_no='9710000', line='A',
+                               detail_json=S._dumps({'at':498, 'deadlineAt':498})))
+        db.add(T.RotationEvent(attraction_id=aid, work_date=today, minute=500, actor_type='employee',
+                               actor_id=operator.id, actor_name=operator.name, event_type='pool_move',
+                               employee_no='9710000', line='A', detail_json=S._dumps({
+                                   'pool':'rest', 'endedException':{'at':498},
+                               })))
         S.set_sim_clock(cfg, today, 600, paused=True)
 
 import uvicorn

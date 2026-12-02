@@ -21,7 +21,9 @@ from app.employee_numbers import employee_number_aliases
 from app.http_utils import client_ip
 from app.json_digest import json_digest
 from app.month_closure import ensure_month_open
-from app.quarterly_efficiency_models import EFFICIENCY_SOURCE, EFFICIENCY_TYPE, QuarterlyEfficiencyBatch, QuarterlyEfficiencyFile
+from app.quarterly_efficiency_models import (
+    EFFICIENCY_SOURCE, EFFICIENCY_TYPE, QuarterlyEfficiencyBatch, QuarterlyEfficiencyFile, QuarterlyEfficiencyMonth,
+)
 from app.quarterly_efficiency_xlsx import FILE_LIMIT, FILE_LIMIT_MB, read_workbook
 from app.role_constants import FRONTLINE_CODES
 from app.routers.sick_leave_import import _import_name_matches
@@ -30,13 +32,13 @@ from app.services.activities import available_points_for_employees
 from app.services.audit import write_audit
 from app.services.identity import base_roles_at, duties_at_bulk
 from app.services.quarterly_efficiency_points import bounded_points_change, excluded_employees
-from app.v2_auth import V2User, require_roles, revalidate_user
+from app.v2_auth import V2User, can_correct_archived_scores, require_roles, revalidate_user
 from app.v2_models import Attraction, Employee, EmployeeMonthOrganizationSnapshot, RecognitionRecord, RecognitionType, Role
 
 
 router = APIRouter(prefix="/quarterly-efficiency")
-issuer = require_roles("GSM", "TA_GSM")
-editor = require_roles("SUPERVISOR", "GSM", "TA_GSM")
+issuer = require_roles("GSM", "TA_GSM", "SYSTEM_ADMIN")
+editor = require_roles("SUPERVISOR", "GSM", "TA_GSM", "SYSTEM_ADMIN")
 SLOTS = {
     "frontline": {"heat": "热力", "dwarf": "矮人", "bear": "小熊", "pot": "罐子"},
     "supervisor": {"supervisors": "主管名单"},
@@ -50,10 +52,12 @@ class ImportPlan(BaseModel):
     quarter: str
     entry: str
     files: dict[str, str]
+    month: str | None = None
 
 
 class ImportConfirmation(ImportPlan):
     confirmation: str = Field(min_length=64, max_length=64)
+    reason: str = Field(default="", max_length=500)
 
 
 class IssueDecision(BaseModel):
@@ -66,29 +70,52 @@ class FileReview(BaseModel):
     entry: str
     token: str
     decisions: dict[int, IssueDecision]
+    month: str | None = None
 
 
-def period(quarter: str, entry: str) -> tuple[str, str]:
+class MonthSelection(BaseModel):
+    quarter: str
+    entry: str
+    month: str
+    previous_month: str
+
+
+def _default_month(quarter: str, entry: str) -> str:
     match = re.fullmatch(r"(20[0-9]{2})-Q([1-4])", quarter)
     if not match or entry not in SLOTS:
         raise HTTPException(400, "请选择有效的年份、季度和导入入口。")
     year, q = map(int, match.groups())
-    last_month = q * 3
-    return f"{year}-{last_month:02d}", date(year, last_month, monthrange(year, last_month)[1]).isoformat()
+    return f"{year}-{q * 3:02d}"
+
+
+def _configured_month(db, quarter, entry):
+    default = _default_month(quarter, entry)
+    selection = db.get(QuarterlyEfficiencyMonth, (quarter, entry))
+    return selection.month if selection else default
+
+
+def _close_date(month):
+    year, number = map(int, month.split("-"))
+    return date(year, number, monthrange(year, number)[1]).isoformat()
+
+
+def _check_month(expected, actual):
+    if expected is not None and expected != actual:
+        raise HTTPException(409, "计入月份已变化，请刷新后再操作。")
 
 
 def latest_batch(db, quarter, entry):
     return db.query(QuarterlyEfficiencyBatch).filter_by(quarter=quarter, entry=entry).order_by(QuarterlyEfficiencyBatch.revision.desc()).first()
 
 
-def batch_summary(batch, db=None):
+def batch_summary(batch, month, db=None):
     rows = json.loads(batch.records_json)
     score = sum(row.get("score", row["points"] / 2) for row in rows)
     if db is not None and rows:
         score = float(db.query(func.sum(RecognitionRecord.credited_fraction)).filter(
             RecognitionRecord.id.in_([row["recognition_id"] for row in rows]), RecognitionRecord.status == "confirmed",
             ~loa_month_exclusion(RecognitionRecord.employee_id, RecognitionRecord.recognition_month)).scalar() or 0)
-    return {"id": batch.id, "revision": batch.revision, "count": len(rows),
+    return {"id": batch.id, "revision": batch.revision, "month": month, "count": len(rows),
             "score": score, "operator": batch.operator_name,
             "created_at": batch.created_at.isoformat()}
 
@@ -98,8 +125,14 @@ def _can_post(user):
 
 
 def _check_file_scope(user, entry):
-    if not _can_post(user) and not (entry == "frontline" and user.has_role("SUPERVISOR")):
+    if not (_can_post(user) or can_correct_archived_scores(user) or (entry == "frontline" and user.has_role("SUPERVISOR"))):
         raise HTTPException(403, "当前账号没有本入口的文件处理权限。")
+
+
+def _require_archived_batch(db, user, quarter, entry):
+    if user.base_role.code == "SYSTEM_ADMIN":
+        if not can_correct_archived_scores(user) or not latest_batch(db, quarter, entry):
+            raise HTTPException(403, "最高管理员仅可更正已入账的季度名单")
 
 
 def _shared_files(db, quarter, entry):
@@ -194,8 +227,9 @@ def _match_shared(db, entry, close_date, files):
                         {slot: json.loads(file.decisions_json) for slot, file in files.items()})
 
 
-def _plan(db, user, payload, shared):
-    month, close_date = period(payload.quarter, payload.entry)
+def _plan(db, user, payload, shared, month):
+    _check_month(payload.month, month)
+    close_date = _close_date(month)
     if set(shared) != set(SLOTS[payload.entry]):
         raise HTTPException(400, "请先提交当前入口要求的全部文件。")
     if payload.files != {slot: file.token for slot, file in shared.items()}:
@@ -230,31 +264,60 @@ def _plan(db, user, payload, shared):
                         "file_score": (new or old)["points"] / 2, "loa_excluded": new is not None and employee_id in excluded,
                         "score": new_credit / 2, "credited_points": new_credit, "points_due": delta, "points_delta": actual,
                         "shortfall": actual - delta if delta < 0 else 0})
-    confirmation = json_digest({"owner": user.id, "quarter": payload.quarter, "entry": payload.entry,
+    confirmation = json_digest({"owner": user.id, "quarter": payload.quarter, "entry": payload.entry, "month": month,
                                 "prior": current.id if current else None, "files": payload.files, "issues": issues, "rows": changes})
     return {"month": month, "close_date": close_date, "confirmation": confirmation, "pending": 0,
-            "issues": issues, "rows": changes, "previous": batch_summary(current, db) if current else None,
+            "issues": issues, "rows": changes, "previous": batch_summary(current, month, db) if current else None,
             "count": len(upcoming), "total_score": sum(new_points.values()) / 2,
             "points_delta": sum(row["points_delta"] for row in changes)}
 
 
 @router.get("/status")
 def status(quarter: str, entry: str, db: Session = Depends(get_db), user: V2User = Depends(editor)):
-    month, close_date = period(quarter, entry)
     _check_file_scope(user, entry)
     with read_transaction(db):
+        month = _configured_month(db, quarter, entry)
         batch = latest_batch(db, quarter, entry)
+        if can_correct_archived_scores(user) and not batch:
+            return {"month": month, "file_limit_mb": FILE_LIMIT_MB, "batch": None, "files": {}}
         files = _shared_files(db, quarter, entry)
-        _, issues = _match_shared(db, entry, close_date, files) if files else ({}, [])
-        return {"month": month, "file_limit_mb": FILE_LIMIT_MB, "batch": batch_summary(batch, db) if batch else None,
+        _, issues = _match_shared(db, entry, _close_date(month), files)
+        return {"month": month, "file_limit_mb": FILE_LIMIT_MB, "batch": batch_summary(batch, month, db) if batch else None,
                 "files": {slot: _file_summary(item, [issue for issue in issues if issue["slot"] == slot]) for slot, item in files.items()}}
+
+
+@router.put("/month")
+def set_month(payload: MonthSelection, request: Request, db: Session = Depends(get_db), user: V2User = Depends(issuer)):
+    if not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])", payload.month):
+        raise HTTPException(400, "请选择有效的计入月份。")
+    with write_transaction(db):
+        user = revalidate_user(db, request)
+        if not _can_post(user):
+            raise HTTPException(403, "当前账号没有调整计入月份的权限。")
+        current = _configured_month(db, payload.quarter, payload.entry)
+        if current != payload.month:
+            _check_month(payload.previous_month, current)
+            if latest_batch(db, payload.quarter, payload.entry):
+                raise HTTPException(409, "该入口已入账，计入月份已锁定。")
+            selection = db.get(QuarterlyEfficiencyMonth, (payload.quarter, payload.entry))
+            if selection is None:
+                selection = QuarterlyEfficiencyMonth(quarter=payload.quarter, entry=payload.entry)
+                db.add(selection)
+            selection.month = payload.month
+            write_audit(db, user.employee, "调整季度效率计入月份", EFFICIENCY_SOURCE, None,
+                        before={"month": current},
+                        after={"quarter": payload.quarter, "entry": payload.entry, "month": payload.month},
+                        ip_address=client_ip(request))
+        db.commit()
+    return {"month": payload.month}
 
 
 @router.get("/history")
 def history(quarter: str, db: Session = Depends(get_db), user: V2User = Depends(editor)):
-    month, _ = period(quarter, "frontline")
-    entries = tuple(SLOTS) if _can_post(user) else ("frontline",)
+    _check_file_scope(user, "frontline")
+    entries = tuple(SLOTS) if _can_post(user) or can_correct_archived_scores(user) else ("frontline",)
     with read_transaction(db):
+        months = {entry: _configured_month(db, quarter, entry) for entry in entries}
         batches = db.query(QuarterlyEfficiencyBatch).filter(
             QuarterlyEfficiencyBatch.quarter == quarter, QuarterlyEfficiencyBatch.entry.in_(entries)
         ).order_by(QuarterlyEfficiencyBatch.id.desc()).all()
@@ -262,11 +325,11 @@ def history(quarter: str, db: Session = Depends(get_db), user: V2User = Depends(
         for batch in batches:
             latest_revision[batch.entry] = max(batch.revision, latest_revision.get(batch.entry, 0))
         records = [
-            {**batch_summary(batch), "entry": batch.entry,
+            {**batch_summary(batch, months[batch.entry]), "entry": batch.entry,
              "effective": batch.revision == latest_revision[batch.entry]}
             for batch in batches
         ]
-    return {"month": month, "records": records}
+    return {"month": months["frontline"], "records": records}
 
 
 @router.get("/template")
@@ -283,8 +346,9 @@ def download_template(entry: str, user: V2User = Depends(editor)):
 
 @router.post("/files")
 def check_file(request: Request, quarter: str = Form(), entry: str = Form(), slot: str = Form(), file: UploadFile = File(),
-               previous_token: str = Form(""), db: Session = Depends(get_db), user: V2User = Depends(editor)):
-    _, close_date = period(quarter, entry)
+               previous_token: str = Form(""), month: str | None = Form(None),
+               db: Session = Depends(get_db), user: V2User = Depends(editor)):
+    _default_month(quarter, entry)
     _check_file_scope(user, entry)
     if slot not in SLOTS[entry]:
         raise HTTPException(400, "请选择当前入口对应的文件位置。")
@@ -294,6 +358,9 @@ def check_file(request: Request, quarter: str = Form(), entry: str = Form(), slo
     with write_transaction(db):
         user = revalidate_user(db, request)
         _check_file_scope(user, entry)
+        _require_archived_batch(db, user, quarter, entry)
+        current_month = _configured_month(db, quarter, entry)
+        _check_month(month, current_month)
         stored = db.get(QuarterlyEfficiencyFile, (quarter, entry, slot))
         if (stored.token if stored else "") != previous_token:
             raise HTTPException(409, "这份文件刚被其他账号更新，请刷新后再提交。")
@@ -305,7 +372,7 @@ def check_file(request: Request, quarter: str = Form(), entry: str = Form(), slo
         stored.rows_json, stored.decisions_json = json.dumps(rows, ensure_ascii=False), "{}"
         stored.uploader_id, stored.uploader_name, stored.uploaded_at = user.id, user.name, datetime.now()
         stored.reviewer_name = stored.reviewed_at = stored.posted_batch_id = None
-        _, issues = _match_files(db, entry, close_date, {slot: rows}, {})
+        _, issues = _match_files(db, entry, _close_date(current_month), {slot: rows}, {})
         result = _file_summary(stored, issues)
         _audit_file(db, request, user, stored, "覆盖季度效率文件" if before else "提交季度效率文件", before)
         db.commit()
@@ -325,13 +392,17 @@ def _audit_file(db, request, user, stored, action, before):
 
 @router.post("/files/{slot}/review")
 def review_file(slot: str, payload: FileReview, request: Request, db: Session = Depends(get_db), user: V2User = Depends(editor)):
-    _, close_date = period(payload.quarter, payload.entry)
+    _default_month(payload.quarter, payload.entry)
     _check_file_scope(user, payload.entry)
     if slot not in SLOTS[payload.entry]:
         raise HTTPException(400, "请选择当前入口对应的文件位置。")
     with write_transaction(db):
         user = revalidate_user(db, request)
         _check_file_scope(user, payload.entry)
+        _require_archived_batch(db, user, payload.quarter, payload.entry)
+        month = _configured_month(db, payload.quarter, payload.entry)
+        _check_month(payload.month, month)
+        close_date = _close_date(month)
         stored = db.get(QuarterlyEfficiencyFile, (payload.quarter, payload.entry, slot))
         if not stored or stored.token != payload.token:
             raise HTTPException(409, "文件或异常处理刚被更新，请刷新后重新核对。")
@@ -361,7 +432,9 @@ def review_file(slot: str, payload: FileReview, request: Request, db: Session = 
 @router.post("/preview")
 def preview(payload: ImportPlan, db: Session = Depends(get_db), user: V2User = Depends(issuer)):
     with read_transaction(db):
-        return _plan(db, user, payload, _shared_files(db, payload.quarter, payload.entry))
+        _require_archived_batch(db, user, payload.quarter, payload.entry)
+        month = _configured_month(db, payload.quarter, payload.entry)
+        return _plan(db, user, payload, _shared_files(db, payload.quarter, payload.entry), month)
 
 
 def _recognition(row, user, kind, month, close_date, quarter):
@@ -388,16 +461,21 @@ def _recognition(row, user, kind, month, close_date, quarter):
 def commit(payload: ImportConfirmation, request: Request, db: Session = Depends(get_db), user: V2User = Depends(issuer)):
     with write_transaction(db):
         user = revalidate_user(db, request)
-        if not _can_post(user):
+        if not (_can_post(user) or can_correct_archived_scores(user)):
             raise HTTPException(403, "当前账号没有季度效率加分权限。")
+        _require_archived_batch(db, user, payload.quarter, payload.entry)
+        if can_correct_archived_scores(user) and not payload.reason.strip():
+            raise HTTPException(400, "请填写更正已入账名单的原因")
+        month = _configured_month(db, payload.quarter, payload.entry)
+        _check_month(payload.month, month)
         receipt = db.query(QuarterlyEfficiencyBatch).filter_by(confirmation=payload.confirmation, operator_id=user.id,
                                                                quarter=payload.quarter, entry=payload.entry).first()
         if receipt:
-            result = batch_summary(receipt)
+            result = batch_summary(receipt, month)
             db.rollback()
             return result
         shared = _shared_files(db, payload.quarter, payload.entry)
-        plan = _plan(db, user, payload, shared)
+        plan = _plan(db, user, payload, shared, month)
         if not plan.get("confirmation") or plan["confirmation"] != payload.confirmation:
             raise HTTPException(409, "名单、上一批记录或可用积点已变化，请重新预览确认。")
         old = latest_batch(db, payload.quarter, payload.entry)
@@ -438,13 +516,13 @@ def commit(payload: ImportConfirmation, request: Request, db: Session = Depends(
                     "points_due": row["points_due"], "shortfall": row["shortfall"], "overwritten": old is not None,
                 }, ensure_ascii=False),
             ))
-        result = batch_summary(batch)
+        result = batch_summary(batch, month)
         for item in shared.values():
             item.posted_batch_id = batch.id
             item.token = uuid4().hex
         write_audit(db, user.employee, "覆盖季度效率加分" if old else "导入季度效率加分", EFFICIENCY_SOURCE, batch.id,
                     before=plan["previous"], after={**result, "files": [_file_audit(item) for item in shared.values()]},
-                    ip_address=client_ip(request))
+                    ip_address=client_ip(request), reason=payload.reason.strip() or None)
         db.commit()
     invalidate_data_caches()
     return result
