@@ -8,7 +8,7 @@ const html=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="
 const circles=[{id:1,name:'热力追踪'},{id:2,name:'矮人迷宫'},{id:3,name:'小熊罐子'}];
 const venues=circles.map(circle=>({key:String(circle.id),name:circle.name}));
 const row={employee_id:11,employee_no:'1234567',employee_name:'本圈员工',role_name:'CM',rank:1,
- venue_counts:{'1':1,'2':0,'3':1},group_label:'本圈A组',count:2,score:1,recognition_score:1,
+ venue_counts:{'1':1,'2':0,'3':1},group_label:'本圈A组',count:2,supervisor_count:1,score:1,recognition_score:1,
  deduction_score:0,attendance_score:12,total_score:13,leave_days:0,charged_days:0,recent_date:'2026-11-01'};
 
 (async()=>{const browser=await chromium.launch({channel:'msedge',headless:true});try{
@@ -140,10 +140,14 @@ for(const width of [320,390,1280]){
  await selectCategory('gsm_leader');
  assert.equal(await page.locator('[name=population]').inputValue(),'all');
  assert.match(await page.locator('#prResults').textContent(),/认可次数（总数）/);
- assert.deepEqual((await page.locator('.pr-ranking-table th').allTextContents()).slice(3,7),['认可次数（总数）','热力追踪','矮人迷宫','小熊罐子']);
- const counts=(await page.locator('.pr-ranking-table tbody tr').first().locator('td').allTextContents()).slice(3,7).map(Number);
- assert.equal(counts[0],counts.slice(1).reduce((a,b)=>a+b,0));
- assert.deepEqual((await page.locator('.pr-ranking-card dt').allTextContents()).slice(1,5),['认可次数（总数）','热力追踪','矮人迷宫','小熊罐子']);
+ const countLabels=['认可次数（总数）','发给主管','热力追踪','矮人迷宫','小熊罐子'];
+ assert.deepEqual((await page.locator('.pr-ranking-table th').allTextContents()).slice(3,8),countLabels);
+ const cells=page.locator('.pr-ranking-table tbody tr').first().locator('td');
+ const total=Number(await cells.nth(3).textContent());
+ const venueCounts=(await cells.allTextContents()).slice(5,8).map(Number);
+ assert.equal(total,venueCounts.reduce((a,b)=>a+b,0));
+ assert.equal(await cells.nth(4).locator('[data-pr-supervisor]').getAttribute('aria-label'),'查看本圈员工发给主管的1条认可');
+ assert.deepEqual((await page.locator('.pr-ranking-card dt').allTextContents()).slice(1,6),countLabels);
  const queryRanking=async()=>{
    const response=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/pr-rankings');
    await page.locator('#prFilter button.primary').click();
@@ -153,7 +157,7 @@ for(const width of [320,390,1280]){
  await queryRanking();
  const empty=page.locator('.pr-ranking-table tbody td.empty');
  await empty.waitFor({state:'attached'});
- assert.equal(await empty.getAttribute('colspan'),'9');
+ assert.equal(await empty.getAttribute('colspan'),'10');
  emptyRanking=false;deferCategory='leader';
  const leaderRequest=page.waitForRequest(request=>new URL(request.url()).searchParams.get('category')==='leader');
  await page.locator('[data-pr-category=leader]').click();
