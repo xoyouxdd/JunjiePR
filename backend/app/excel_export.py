@@ -245,7 +245,7 @@ def write_organization_score_sheet(ws, data: dict, export_roles: dict[int, Role]
             cell.fill = loa_fill
             cell.font = Font(bold=True, color="666666")
         for row in sorted(data["loa_rows"], key=lambda item: (str(item.get("attraction_name") or ""), str(item.get("employee_name") or ""), str(item.get("employee_no") or ""))):
-            row_number = write_monthly_score_row(ws, row, loa_roles.get(int(row["employee_id"])), "LOA（当月不参与计分）")
+            row_number = write_monthly_score_row(ws, row, loa_roles.get(int(row["employee_id"])), row.get("employment_status") or "LOA（当月不参与计分）")
             ws.cell(row_number, 1).value, ws.cell(row_number, 2).value = ws.cell(row_number, 2).value, ws.cell(row_number, 1).value
             ws.row_dimensions[row_number].outlineLevel = 1
             for cell in ws[row_number]:
@@ -283,7 +283,7 @@ def write_monthly_score_detail_sheet(ws, rows: list[dict], loa_rows: list[dict],
     for row in rows:
         write_monthly_score_row(ws, row, export_roles.get(int(row["employee_id"])))
     for row in loa_rows:
-        write_monthly_score_row(ws, row, loa_roles.get(int(row["employee_id"])), "LOA（当月不参与计分）")
+        write_monthly_score_row(ws, row, loa_roles.get(int(row["employee_id"])), row.get("employment_status") or "LOA（当月不参与计分）")
     for row in archive_rows:
         write_monthly_score_row(ws, row, export_roles.get(int(row["employee_id"])))
     apply_score_format(ws, (5, 6, 7, 8))
@@ -292,7 +292,7 @@ def write_monthly_score_detail_sheet(ws, rows: list[dict], loa_rows: list[dict],
 
 def write_loa_detail_sheet(ws, rows: list[dict], employees: dict[int, Employee], roles: dict[int, Role]) -> None:
     """Keep the source LOA dates visible while making their exclusion obvious."""
-    ws.append(["员工号", "姓名", "Title", "景点圈", "LOA开始日期", "LOA结束日期", "备注", "计分状态"])
+    ws.append(["员工号", "姓名", "Title", "景点圈", "开始日期", "结束日期", "备注", "计分状态", "登记类型"])
     grey = PatternFill("solid", fgColor="D9D9D9")
     for row in rows:
         employee = employees.get(int(row["employee_id"]))
@@ -306,6 +306,7 @@ def write_loa_detail_sheet(ws, rows: list[dict], employees: dict[int, Employee],
             row["ends_on"],
             row.get("note") or "",
             "当月不参与计分",
+            row.get("period_type", "LOA"),
         ]))
         for cell in ws[ws.max_row]:
             cell.fill = grey
@@ -656,7 +657,7 @@ def build_statistics_workbook(
             ("导出账号角色", f"{exporter_role_name}（{exporter_role_code}）"),
             ("导出时间", exported_at.strftime("%Y-%m-%d %H:%M:%S")),
             ("在职计分人数", len(data["scores"])),
-            ("整月LOA人数", len(data["loa_rows"])),
+            ("整月LOA/STA排除人数", len(data["loa_rows"])),
             ("停用后已删除（不计分）", len(archives)),
             ("小组平均分口径", f"{title_label}筛选后小组综合分 ÷ 参与计分人数"),
             ("组织归属依据", data.get("organization_basis") or "未提供"),
@@ -714,7 +715,8 @@ def build_statistics_workbook(
     ws_monthly_detail = wb.create_sheet("月度综合分明细")
     write_monthly_score_detail_sheet(ws_monthly_detail, ordered_scores, data["loa_rows"], export_roles, loa_roles, archives)
     add_personnel_groups(ws_monthly_detail, data)
-    ws_loa = wb.create_sheet("LOA明细")
+    contains_sta = any(row.get("period_type") == "STA" for row in data.get("loa_periods", []))
+    ws_loa = wb.create_sheet("LOA与STA明细" if contains_sta else "LOA明细")
     write_loa_detail_sheet(ws_loa, data.get("loa_periods", []), export_employees, export_roles)
     ws_hierarchy = wb.create_sheet("层级绩效明细")
     write_hierarchical_performance_sheet(ws_hierarchy, data)

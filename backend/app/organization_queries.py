@@ -224,6 +224,7 @@ def employee_payloads(db: Session, employees: list[Employee], on_date: str | Non
         db.query(EmployeeLOAPeriod)
         .filter(
             EmployeeLOAPeriod.employee_id.in_(employee_ids),
+            EmployeeLOAPeriod.period_type == "LOA",
             EmployeeLOAPeriod.status != "cancelled",
             EmployeeLOAPeriod.starts_on <= value,
             or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= value),

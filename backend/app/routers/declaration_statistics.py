@@ -20,7 +20,7 @@ from app.excel_presentation import present_detail, save_export_workbook
 from app.services.declaration_statistics import (
     MATERIAL_LABELS, STATUS_LABELS, UPGRADE_LABELS, checked_month, declaration_payload,
 )
-from app.v2_auth import V2User, current_user, require_permissions
+from app.v2_auth import V2User, can_correct_archived_scores, current_user, require_permissions
 from app.database.connection import get_db
 from app.services.audit import write_audit
 from app.services.original_deduction_upgrade import can_upgrade_original
@@ -50,6 +50,7 @@ def get_declaration_statistics(
         db, month or date.today().strftime("%Y-%m"), attraction_id, level_id, type_id, status, keyword,
         include_upgrade_slots=True, allow_original_upgrade=formal_gsm,
         gsm_correction_operator_id=user.id if formal_gsm else None,
+        date_correction_operator=user if can_correct_archived_scores(user) else None,
     )
 
 
@@ -66,9 +67,9 @@ def build_declaration_workbook(data: dict) -> Workbook:
             subset = [row for row in rows if row["level_id"] == level["id"]]
             summary.append(excel_row([circle["attraction_name"], level["name"], len(subset), len({row["employee_id"] for row in subset}), *[sum(row["business_status"] == state for row in subset) for state in ("已生效", "待补材料", "审核中", "已作废")]]))
     detail = wb.create_sheet("逐条明细")
-    detail.append(["员工", "工号", "原景点圈", "事件日期 / 生效日", "处分类型", "处分等级", "内容", "登记人", "登记时间", "材料状态", "审核或升级状态", "业务状态", "升级工单号", "材料入口"])
+    detail.append(["员工", "工号", "原景点圈", "扣分生效日", "处分类型", "处分等级", "内容", "登记人", "登记时间", "材料状态", "审核或升级状态", "业务状态", "升级工单号", "材料入口", "原事件日期"])
     for row in data["records"]:
-        detail.append(excel_row([row["employee_name"], row["employee_no"], row["attraction_name"], row["occurred_on"], row["type_name"], row["level_name"], row["description"], row["submitter_name"], row["submitted_at"], row["material_status"], row["upgrade_status"], row["business_status"], row["upgrade_request_id"] or "", "系统内查看" if row["document_url"] else "无可查看材料"]))
+        detail.append(excel_row([row["employee_name"], row["employee_no"], row["attraction_name"], row["occurred_on"], row["type_name"], row["level_name"], row["description"], row["submitter_name"], row["submitted_at"], row["material_status"], row["upgrade_status"], row["business_status"], row["upgrade_request_id"] or "", "系统内查看" if row["document_url"] else "无可查看材料", row.get("incident_on") or row["occurred_on"]]))
     for ws in wb:
         ws.freeze_panes = "A4" if ws is summary else "A2"
         ws.auto_filter.ref = f"A{3 if ws is summary else 1}:{get_column_letter(ws.max_column)}{ws.max_row}"

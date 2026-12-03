@@ -7,5 +7,5 @@ drop cached CSS/JS whenever a new edition ships.
 Same day → increment N. New day → YYYY.MM.DD.1.
 """
 
-APP_VERSION = "2026.12.02.1"
+APP_VERSION = "2026.12.03.1"
 STATIC_CACHE_VERSION = APP_VERSION

@@ -156,7 +156,7 @@ def member_score_detail_payload(
                 "status_name": row["status_name"],
                 "reason": row["void_reason"],
                 "score": -row["points"] if included else 0,
-                "score_text": f"-{row['points']:.2f}" if included else "0.00",
+                "score_text": f"-{row['points']:.2f}" if included and row["points"] != 0 else "0.00",
                 "included": included,
                 "included_name": "LOA（当月不计分）" if loa_excluded else ("是" if included else "否"),
                 "attachment_url": row["document_url"],

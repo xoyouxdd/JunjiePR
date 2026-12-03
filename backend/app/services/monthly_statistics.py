@@ -16,8 +16,9 @@ from app.organization_queries import group_display_metadata_bulk
 from app.record_payloads import deduction_payload, recognition_payload, sick_leave_payloads
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, SCORED_BASE_CODES
 from app.month_rank_policy import monthly_ranks_enabled
+from app.score_policy import score_exclusion_periods
 from app.score_queries import employee_month_scores
-from app.v2_models import Attraction, AttendanceMonthlyScore, DeductionRecord, Employee, EmployeeMonthOrganizationSnapshot, EmployeeLOAPeriod, GroupMembership, ManagementScope, RecognitionAttachment, RecognitionInboxItem, RecognitionRecord, Role, SickLeaveRecord, WorkGroup
+from app.v2_models import Attraction, AttendanceMonthlyScore, DeductionRecord, Employee, EmployeeMonthOrganizationSnapshot, GroupMembership, ManagementScope, RecognitionAttachment, RecognitionInboxItem, RecognitionRecord, Role, SickLeaveRecord, WorkGroup
 from app.services.attendance import ensure_month_attendance, recalculate_attendance
 from app.services.employment import monthly_archive_cutoffs
 from app.services.identity import acting_period_notes, base_roles_at, identity_labels, roles_at
@@ -394,13 +395,11 @@ def statistics_payload(
     # Missing attendance is calculated transiently. Statistics/export reads
     # must not acquire a SQLite write lock merely to roll the rows back.
     attendance = ensure_month_attendance(db, month, candidate_ids, persist=False)
-    loa_employee_ids = {
-        eid for (eid,) in db.query(EmployeeLOAPeriod.employee_id).filter(
-            EmployeeLOAPeriod.employee_id.in_(candidate_ids) if candidate_ids else EmployeeLOAPeriod.employee_id == -1,
-            EmployeeLOAPeriod.status != 'cancelled', EmployeeLOAPeriod.starts_on <= month_end,
-            or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= month_start.isoformat()),
-        ).all()
-    }
+    periods = sorted(score_exclusion_periods(db, candidate_ids, month_start.isoformat(), month_end),
+                     key=lambda period: (period.starts_on, period.period_type, period.id))
+    excluded_by_employee: dict[int, set[str]] = {}
+    for period in periods:
+        excluded_by_employee.setdefault(period.employee_id, set()).add(period.period_type)
     scores_by_employee = {
         int(row["employee_id"]): row
         for row in employee_month_scores(db, month, candidate_ids, attendance_overrides={
@@ -434,37 +433,25 @@ def statistics_payload(
     for row in score_rows:
         if row["archive_disabled_on"]:
             archive_rows.append(row)
-        elif int(row["employee_id"]) in loa_employee_ids:
+        elif int(row["employee_id"]) in excluded_by_employee:
             loa_rows.append({
                 **row,
                 "recognition_score": 0,
                 "attendance_score": 0,
                 "deduction_score": 0,
                 "total_score": 0,
-                "employment_status": "LOA（当月不参与计分）",
+                "employment_status": " / ".join(sorted(excluded_by_employee[int(row["employee_id"])])) + "（当月不参与计分）",
             })
         else:
             filtered_score_rows.append(row)
     score_rows = filtered_score_rows
-    loa_period_payloads = []
-    if candidate_ids:
-        for period in (
-            db.query(EmployeeLOAPeriod)
-            .filter(
-                EmployeeLOAPeriod.employee_id.in_(candidate_ids),
-                EmployeeLOAPeriod.status != "cancelled",
-                EmployeeLOAPeriod.starts_on <= month_end,
-                or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= month_start.isoformat()),
-            )
-            .order_by(EmployeeLOAPeriod.starts_on, EmployeeLOAPeriod.id)
-            .all()
-        ):
-            loa_period_payloads.append({
-                "employee_id": period.employee_id,
-                "starts_on": max(period.starts_on, month_start.isoformat()),
-                "ends_on": min(period.ends_on or month_end, month_end),
-                "note": period.note or "",
-            })
+    loa_period_payloads = [{
+        "employee_id": period.employee_id,
+        "period_type": period.period_type,
+        "starts_on": max(period.starts_on, month_start.isoformat()),
+        "ends_on": min(period.ends_on or month_end, month_end),
+        "note": period.note or "",
+    } for period in periods]
     visible_employee_ids = {
         int(row["employee_id"])
         for row in [*score_rows, *loa_rows, *archive_rows]

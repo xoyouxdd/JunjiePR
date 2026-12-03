@@ -152,6 +152,20 @@ def test_summary_and_statistics_details_share_employee_scoped_output(db):
     assert not empty.recognitions and not empty.deductions and not empty.sick_leaves
 
 
+def test_shared_details_display_active_zero_point_deduction_without_minus(db):
+    db.query(DeductionRecord).filter_by(employee_id=1).one().points = 0
+    db.query(DeductionRecord).filter_by(employee_id=2).one().points = 3
+    db.flush()
+
+    details = statistics_details_payload(db, MONTH, [1, 2])
+    zero, charged = (
+        next(record for record in details[key]["all_records"] if record["record_type"] == "deduction")
+        for key in ("1", "2")
+    )
+    assert (zero["score_text"], zero["score"], zero["included"]) == ("0.00", 0, True)
+    assert (charged["score_text"], charged["score"], charged["included"]) == ("-3.00", -3, True)
+
+
 def test_shared_details_keep_loa_records_but_exclude_their_scores(db):
     db.add(EmployeeLOAPeriod(
         employee_id=2, starts_on=f"{MONTH}-20", ends_on=f"{MONTH}-20",

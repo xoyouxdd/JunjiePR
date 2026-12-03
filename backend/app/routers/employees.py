@@ -13,11 +13,12 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from app.v2_auth import V2User, current_user, require_permissions
+from app.v2_auth import V2User, current_user, require_permissions, revalidate_user
 from app.v2_crypto import default_initial_password, hash_password
 from app.database.connection import get_db
 from app.services.management_scopes import synchronize_gsm_management_scope
-from app.v2_models import Attraction, Employee, EmployeeAccountChange, EmployeeNumberHistory, EmployeeLOAPeriod, EmployeeRoleAssignment, Role, UserAccount, UserSession
+from app.v2_models import Attraction, Employee, EmployeeAccountChange, EmployeeNumberHistory, EmployeeScoreExclusionPeriod, EmployeeRoleAssignment, Role, UserAccount, UserSession
+from app.score_policy import SCORE_EXCLUSION_MODELS
 from app.role_constants import FRONTLINE_CODES, LEADER_CODES
 from app.services.audit import write_audit
 from app.services.identity import base_role_at, duties_at_bulk, role_at
@@ -65,6 +66,14 @@ def save_temporary_recognizer(employee_id: int, payload: dict, request: Request,
     return result
 
 LOA_REGISTRAR_ROLE_CODES = {"TA_GSM", "GSM", "AM", "OM", "HR_CIRCLE"}
+
+
+def checked_period_type(user: V2User, value: str) -> str:
+    if not isinstance(value, str) or value not in {"LOA", "STA"}:
+        raise HTTPException(400, "请选择 LOA 或 STA")
+    if value == "STA" and (user.base_role.code != "HR_CIRCLE" or "LOA_REGISTER" not in user.permissions):
+        raise HTTPException(403, "仅景点圈HR可以登记或查看STA")
+    return value
 
 
 def ensure_employee_number_change_target(db: Session, user: V2User, employee: Employee, role: Role | None = None) -> Role:
@@ -156,7 +165,8 @@ def employee_targets(
                 circle = db.get(Attraction, item.attraction_id) if item.attraction_id else None
                 rows.append({"id": item.id, "employee_no": item.employee_no, "name": item.name, "role_code": role.code, "role_name": role.name, "attraction_id": item.attraction_id, "attraction_name": circle.name if circle else "", "group_id": None, "group_name": ""})
         return {"items": rows[:max(1, min(limit, 50))], "total": len(rows), "limit": max(1, min(limit, 50))}
-    if usage == "loa":
+    if usage in {"loa", "sta"}:
+        period_type = checked_period_type(user, usage.upper())
         # LOA registration deliberately permits its three authorized roles to
         # locate every active employee.  This expands lookup only, not any
         # other HR management scope.
@@ -171,18 +181,21 @@ def employee_targets(
         )
         if attraction_id is not None:
             query = query.filter(Employee.attraction_id == attraction_id)
+        if period_type == "STA":
+            query = query.filter(Employee.attraction_id.in_(scoped_hr_attraction_ids(db, user) or set()))
+        model = SCORE_EXCLUSION_MODELS[period_type]
         rows = []
         for item in query.order_by(Employee.name, Employee.employee_no).limit(max(1, min(limit, 50)) * 2).all():
             role = role_at(db, item.id)
             circle = db.get(Attraction, item.attraction_id) if item.attraction_id else None
             active_loa = (
-                db.query(EmployeeLOAPeriod)
+                db.query(model)
                 .filter(
-                    EmployeeLOAPeriod.employee_id == item.id,
-                    EmployeeLOAPeriod.status == "active",
-                    or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= date.today().isoformat()),
+                    model.employee_id == item.id,
+                    model.status == "active",
+                    or_(model.ends_on.is_(None), model.ends_on >= date.today().isoformat()),
                 )
-                .order_by(EmployeeLOAPeriod.starts_on.desc(), EmployeeLOAPeriod.id.desc())
+                .order_by(model.starts_on.desc(), model.id.desc())
                 .first()
             )
             rows.append({"id": item.id, "employee_no": item.employee_no, "name": item.name, "role_code": role.code if role else "", "role_name": role.name if role else "未分配角色", "attraction_id": item.attraction_id, "attraction_name": circle.name if circle else "", "group_id": None, "group_name": "", "loa_active": bool(active_loa), "loa_period_id": active_loa.id if active_loa else None, "loa_starts_on": active_loa.starts_on if active_loa else "", "loa_ends_on": active_loa.ends_on if active_loa else ""})
@@ -219,9 +232,10 @@ def employee_targets(
     return result
 
 
-def loa_period_payload(row: EmployeeLOAPeriod, employee: Employee | None = None) -> dict:
+def loa_period_payload(row: EmployeeScoreExclusionPeriod, employee: Employee | None = None) -> dict:
     return {
         "id": row.id,
+        "period_type": row.period_type,
         "employee_id": row.employee_id,
         "employee_no": employee.employee_no if employee else "",
         "employee_name": employee.name if employee else "",
@@ -239,106 +253,160 @@ def loa_today() -> date:
     return date.today()
 
 
-@router.get("/loa-periods")
-def list_loa_periods(month: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("LOA_REGISTER"))):
-    query = db.query(EmployeeLOAPeriod).filter(EmployeeLOAPeriod.status != "cancelled")
+def _list_score_periods(db: Session, user: V2User, month: str | None, period_type: str):
+    checked_period_type(user, period_type)
+    model = SCORE_EXCLUSION_MODELS[period_type]
+    query = db.query(model).filter(model.status != "cancelled")
+    if period_type == "STA":
+        query = query.join(Employee, Employee.id == model.employee_id).filter(
+            Employee.attraction_id.in_(scoped_hr_attraction_ids(db, user) or set()))
     if month:
         start = parse_iso_date(f"{month}-01", "月份")
         finish = start.replace(day=28) + timedelta(days=4)
-        finish = finish - timedelta(days=finish.day)
-        query = query.filter(EmployeeLOAPeriod.starts_on <= finish.isoformat(), or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= start.isoformat()))
-    rows = query.order_by(EmployeeLOAPeriod.starts_on.desc(), EmployeeLOAPeriod.id.desc()).limit(200).all()
+        finish -= timedelta(days=finish.day)
+        query = query.filter(model.starts_on <= finish.isoformat(), or_(model.ends_on.is_(None), model.ends_on >= start.isoformat()))
+    rows = query.order_by(model.starts_on.desc(), model.id.desc()).limit(200).all()
     employees = {row.id: row for row in db.query(Employee).filter(Employee.id.in_({row.employee_id for row in rows})).all()} if rows else {}
     return {"items": [loa_period_payload(row, employees.get(row.employee_id)) for row in rows]}
 
 
-@router.post("/loa-periods")
-def create_loa_period(payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("LOA_REGISTER"))):
-    try:
-        # Authentication may have opened a read transaction.  Reserve the
-        # SQLite writer before reading the employee or testing date conflicts.
-        reserve_writer(db)
-        return _create_loa_period(payload, request, db, user)
-    except Exception:
-        db.rollback()
-        raise
+@router.get("/loa-periods")
+def list_loa_periods(month: str | None = None, db: Session = Depends(get_db),
+                     user: V2User = Depends(require_permissions("LOA_REGISTER")), period_type: str = "LOA"):
+    if period_type != "LOA":
+        raise HTTPException(409, "登记入口已更新，请刷新页面")
+    return _list_score_periods(db, user, month, "LOA")
 
 
-def _create_loa_period(payload: dict, request: Request, db: Session, user: V2User):
+@router.get("/sta-periods")
+def list_sta_periods(month: str | None = None, db: Session = Depends(get_db),
+                     user: V2User = Depends(require_permissions("LOA_REGISTER"))):
+    return _list_score_periods(db, user, month, "STA")
+
+
+def _score_period_target(db, user, employee_id, kind, *, require_active=True):
     if user.role.code not in LOA_REGISTRAR_ROLE_CODES:
-        raise HTTPException(403, "仅TA GSM、GSM、AM、OM、景点圈HR可以登记LOA")
+        raise HTTPException(403, "当前角色没有登记权限")
+    employee = db.get(Employee, employee_id)
+    if not employee or (require_active and not employee.is_active):
+        raise HTTPException(400, "请选择在职员工")
+    if kind == "STA":
+        ensure_scoped_hr_employee(db, user, employee)
+    if employee.id == user.id:
+        raise HTTPException(403, f"不能操作本人的{kind}")
+    return employee
+
+
+def _save_score_period(db, user, request, employee, change, action, before=None, reason=None):
+    row = change.period
+    loa_commands.recalculate_changed_months(db, employee, change.changed_months)
+    write_audit(db, user.employee, action, f"employee_{row.period_type.lower()}_period", row.id,
+                before=before, after=loa_period_payload(row, employee), reason=reason, ip_address=client_ip(request))
+    db.commit()
+    invalidate_data_caches()
+    return {"ok": True, "record": loa_period_payload(row, employee), "excluded_months": list(change.excluded_months),
+            "completed": bool(row.ends_on)}
+
+
+def _create_score_period(payload, request, db, user, kind):
+    checked_period_type(user, kind)
+    if payload.get("period_type", kind) != kind or payload.get("expected_period_id") is not None:
+        raise HTTPException(409, "登记入口已更新，请刷新页面")
     try:
         employee_id = int(payload.get("employee_id") or 0)
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, "请选择员工") from exc
-    employee = db.get(Employee, employee_id)
-    if not employee or not employee.is_active:
-        raise HTTPException(400, "请选择在职员工")
-    if employee.id == user.id:
-        raise HTTPException(403, "不能为本人登记LOA")
-    starts_on = parse_iso_date(str(payload.get("starts_on") or ""), "LOA进入日期")
+    employee = _score_period_target(db, user, employee_id, kind)
+    starts_on = parse_iso_date(str(payload.get("starts_on") or ""), f"{kind}进入日期")
     ends_value = str(payload.get("ends_on") or "").strip()
-    ends_on = parse_iso_date(ends_value, "LOA结束日期") if ends_value else None
-    try:
-        open_period = loa_commands.current_open_period(db, employee.id)
-        note = str(payload.get("note") or "").strip() or None
-        before = None
-        if open_period:
-            if not ends_on:
-                raise HTTPException(409, "该员工已处于LOA，请填写结束日期完成登记")
-            before = loa_period_payload(open_period, employee)
-            change = loa_commands.close_period(
-                db, employee, open_period, ends_on, actor_id=user.id, actor_name=user.name,
-                today=loa_today(), gate=ensure_month_open, note=note,
-            )
-        else:
-            change = loa_commands.create_period(
-                db, employee, starts_on, ends_on, actor_id=user.id, actor_name=user.name,
-                note=note, today=loa_today(), gate=ensure_month_open,
-            )
-        row = change.period
-        loa_commands.recalculate_changed_months(db, employee, change.changed_months)
-        write_audit(db, user.employee, "登记LOA结束" if open_period else "登记LOA", "employee_loa_period", row.id, before=before, after=loa_period_payload(row, employee), ip_address=client_ip(request))
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    invalidate_data_caches()
-    return {"ok": True, "record": loa_period_payload(row, employee), "excluded_months": list(change.excluded_months), "completed": bool(ends_on)}
+    ends_on = parse_iso_date(ends_value, f"{kind}结束日期") if ends_value else None
+    if loa_commands.current_open_period(db, employee.id, kind):
+        raise HTTPException(409, f"该员工已有进行中的{kind}登记，请刷新后从原记录补登记结束")
+    action = f"登记{kind}"
+    change = loa_commands.create_period(
+        db, employee, starts_on, ends_on, actor_id=user.id, actor_name=user.name,
+        note=str(payload.get("note") or "").strip() or None,
+        today=loa_today(), gate=ensure_month_open, operation=action, period_type=kind,
+    )
+    return _save_score_period(db, user, request, employee, change, action)
 
 
-@router.delete("/loa-periods/{period_id}")
-def cancel_loa_period(period_id: int, payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("LOA_REGISTER"))):
+@router.post("/loa-periods")
+def create_loa_period(payload: dict, request: Request, db: Session = Depends(get_db),
+                      user: V2User = Depends(require_permissions("LOA_REGISTER"))):
     with write_transaction(db):
-        return _cancel_loa_period(period_id, payload, request, db, user)
+        return _create_score_period(payload, request, db, user, "LOA")
 
 
-def _cancel_loa_period(period_id: int, payload: dict, request: Request, db: Session, user: V2User):
-    if user.role.code not in LOA_REGISTRAR_ROLE_CODES:
-        raise HTTPException(403, "仅TA GSM、GSM、AM、OM、景点圈HR可以撤销LOA")
-    row = db.get(EmployeeLOAPeriod, period_id)
+@router.post("/sta-periods")
+def create_sta_period(payload: dict, request: Request, db: Session = Depends(get_db),
+                      user: V2User = Depends(require_permissions("LOA_REGISTER"))):
+    with write_transaction(db):
+        return _create_score_period(payload, request, db, revalidate_user(db, request), "STA")
+
+
+def _get_score_period(db, user, period_id, kind, *, ending=False):
+    checked_period_type(user, kind)
+    row = db.get(SCORE_EXCLUSION_MODELS[kind], period_id)
+    if ending and (not row or row.status != "active" or row.ends_on):
+        raise HTTPException(409, "登记状态已变化，请刷新后再操作")
     if not row or row.status == "cancelled":
-        raise HTTPException(404, "LOA记录不存在或已撤销")
-    employee = db.get(Employee, row.employee_id)
-    if not employee:
-        raise HTTPException(404, "员工不存在")
-    if employee.id == user.id:
-        raise HTTPException(403, "不能撤销本人的LOA")
+        raise HTTPException(404, f"{kind}记录不存在或已撤销")
+    employee = _score_period_target(db, user, row.employee_id, kind, require_active=False)
+    return row, employee
+
+
+def _end_score_period(period_id, payload, request, db, user, kind):
+    row, employee = _get_score_period(db, user, period_id, kind, ending=True)
+    ends_on = parse_iso_date(str(payload.get("ends_on") or ""), f"{kind}结束日期")
+    before = loa_period_payload(row, employee)
+    action = f"登记{kind}结束"
+    change = loa_commands.close_period(
+        db, employee, row, ends_on, actor_id=user.id, actor_name=user.name,
+        today=loa_today(), gate=ensure_month_open, operation=action,
+        note=str(payload.get("note") or "").strip() or None,
+    )
+    return _save_score_period(db, user, request, employee, change, action, before=before)
+
+
+@router.post("/loa-periods/{period_id}/end")
+def end_loa_period(period_id: int, payload: dict, request: Request, db: Session = Depends(get_db),
+                   user: V2User = Depends(require_permissions("LOA_REGISTER"))):
+    with write_transaction(db):
+        return _end_score_period(period_id, payload, request, db, user, "LOA")
+
+
+@router.post("/sta-periods/{period_id}/end")
+def end_sta_period(period_id: int, payload: dict, request: Request, db: Session = Depends(get_db),
+                   user: V2User = Depends(require_permissions("LOA_REGISTER"))):
+    with write_transaction(db):
+        return _end_score_period(period_id, payload, request, db, revalidate_user(db, request), "STA")
+
+
+def _cancel_score_period(period_id, payload, request, db, user, kind):
+    row, employee = _get_score_period(db, user, period_id, kind)
     reason = str(payload.get("reason") or "").strip()
     if not reason:
         raise HTTPException(400, "请填写撤销原因")
-    try:
-        before = loa_period_payload(row, employee)
-        # ended_* keeps the end registrar; cancellation is recorded in audit.
-        change = loa_commands.cancel_period(db, employee, row, today=loa_today(), gate=ensure_month_open, reason=reason)
-        loa_commands.recalculate_changed_months(db, employee, change.changed_months)
-        write_audit(db, user.employee, "撤销LOA", "employee_loa_period", row.id, before=before, after=loa_period_payload(row, employee), reason=reason, ip_address=client_ip(request))
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    invalidate_data_caches()
-    return {"ok": True}
+    before = loa_period_payload(row, employee)
+    action = f"撤销{kind}"
+    change = loa_commands.cancel_period(db, employee, row, today=loa_today(), gate=ensure_month_open,
+                                        reason=reason, operation=action)
+    return _save_score_period(db, user, request, employee, change, action, before=before, reason=reason)
+
+
+@router.delete("/loa-periods/{period_id}")
+def cancel_loa_period(period_id: int, payload: dict, request: Request, db: Session = Depends(get_db),
+                      user: V2User = Depends(require_permissions("LOA_REGISTER"))):
+    with write_transaction(db):
+        return _cancel_score_period(period_id, payload, request, db, user, "LOA")
+
+
+@router.delete("/sta-periods/{period_id}")
+def cancel_sta_period(period_id: int, payload: dict, request: Request, db: Session = Depends(get_db),
+                      user: V2User = Depends(require_permissions("LOA_REGISTER"))):
+    with write_transaction(db):
+        return _cancel_score_period(period_id, payload, request, db, revalidate_user(db, request), "STA")
 
 
 @router.get("/hr/employees")

@@ -21,6 +21,8 @@ from app.database.migrations.schema import (
     ensure_deduction_incident_date,
     ensure_deduction_employee_type_snapshot,
     ensure_scoring_policy_snapshots,
+    ensure_score_exclusion_period_type,
+    separate_sta_periods,
     ensure_about_system_credit_columns,
     ensure_month_rank_comment_column,
     ensure_learning_categories,
@@ -106,6 +108,8 @@ MIGRATION_RUNNERS: tuple[tuple[str, Callable[[Session], None]], ...] = (
     ('2026-11-activity-auction-rules', ensure_activity_auction_rules),
     ('2026-12-archive-statistics-close-policy', ensure_archive_statistics_close_policy),
     ('2026-12-rotation-operator-time-indexes', ensure_rotation_operator_time_indexes),
+    ('2026-12-score-exclusion-period-type', ensure_score_exclusion_period_type),
+    ('2026-12-separate-sta-periods', separate_sta_periods),
 )
 SCHEMA_MIGRATION_STEPS = [(key, runner.__name__) for key, runner in MIGRATION_RUNNERS]
 

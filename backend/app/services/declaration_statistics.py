@@ -14,9 +14,11 @@ from app.deduction_policy import GSM_CORRECTION_LEVEL_CODES, deduction_counts_fo
 from app.role_constants import FRONTLINE_CODES
 from app.score_policy import loa_month_exclusion
 from app.services.audit import historical_material_uploaders
+from app.services.deduction_dates import correction_controls
 from app.services.identity import base_roles_at
 from app.services.scoring_policies import category
 from app.services.upgrade_recovery import upgrade_work_status_name
+from app.v2_auth import V2User
 
 from app.v2_models import (
     Attraction, DeductionLevel, DeductionOriginalUpgrade, DeductionRecord, DeductionType,
@@ -49,7 +51,7 @@ def _open_statement_slots(db, selected_ids, levels, types):
         .filter(
             DeductionRecord.id.in_(selected_ids),
             *unused_statement_upgrade_filters(statement.id),
-            DeductionRecord.occurred_on.between(subtract_calendar_months(today, 3).isoformat(), day),
+            DeductionRecord.incident_date.between(subtract_calendar_months(today, 3).isoformat(), day),
             Employee.is_active.is_(True),
             UserAccount.enabled.is_(True),
         ).all()
@@ -72,6 +74,7 @@ def declaration_payload(
     db: Session, month: str, attraction_id: int | None, level_id: int | None,
     type_id: int | None, status: str, keyword: str, *, include_upgrade_slots: bool = False,
     allow_original_upgrade: bool = False, gsm_correction_operator_id: int | None = None,
+    date_correction_operator: V2User | None = None,
 ) -> dict:
     checked_month(month)
     if status and status not in {*STATUS_LABELS.values(), "current"}:
@@ -122,6 +125,7 @@ def declaration_payload(
     # own upgrade_request_id was not populated. Resolve outside the current
     # month/level/type filters so a source can always reach its actual result.
     selected_ids = {row.id for row in selected}
+    date_controls = correction_controls(db, date_correction_operator, selected) if date_correction_operator else {}
     open_slots = _open_statement_slots(db, selected_ids, levels, types) if include_upgrade_slots else set()
     upgrades = db.query(DeductionUpgradeRequest).filter(or_(
         DeductionUpgradeRequest.first_deduction_id.in_(selected_ids),
@@ -224,6 +228,7 @@ def declaration_payload(
             "void_reason": row.void_reason or "", "upgrade_links": links[row.id],
             "upgrade_slot_open": row.id in open_slots,
             "original_upgrade": original_details, "original_month_history": history_only,
+            **({"effective_date_correction": date_controls[row.id]} if row.id in date_controls else {}),
             "can_gsm_correct": bool(
                 gsm_correction_operator_id is not None and row.employee_id != gsm_correction_operator_id
                 and not original and not links[row.id] and not row.upgrade_request_id

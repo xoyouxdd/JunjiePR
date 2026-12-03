@@ -5,7 +5,7 @@ from sqlalchemy import and_, or_
 
 from app.services.identity import base_roles_at, duties_at_bulk
 from app.v2_models import (AuditLog, Employee, UserAccount, RecognitionRecord, SickLeaveRecord,
-                          EmployeeLOAPeriod, EmployeeActingDuty)
+                          EmployeeLOAPeriod, EmployeeSTAPeriod, EmployeeActingDuty)
 from app.services.audit import AUDIT_EMPLOYEE_ENTITY_TYPES
 
 
@@ -42,7 +42,8 @@ def circle_hr_logs(db, circles, limit):
     target_current = dict(current)
     employee_models = {'recognition': RecognitionRecord, 'deduction': DeductionRecord,
                        'sick_leave': SickLeaveRecord, 'user_account': UserAccount,
-                       'employee_loa_period': EmployeeLOAPeriod, 'acting_duty': EmployeeActingDuty,
+                       'employee_loa_period': EmployeeLOAPeriod, 'employee_sta_period': EmployeeSTAPeriod,
+                       'acting_duty': EmployeeActingDuty,
                        'deduction_upgrade': DeductionUpgradeRequest, 'deduction_follow_up': DeductionFollowUp,
                        'circle_transfer': CircleTransferRequest}
 

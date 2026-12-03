@@ -144,7 +144,7 @@ def audience_context(db):
     ids = [e.id for e in employees]
     bases, duties = base_roles_at(db, ids), duties_at_bulk(db, ids)
     loa = {r.employee_id for r in db.query(EmployeeLOAPeriod).filter(
-        EmployeeLOAPeriod.status == "active", EmployeeLOAPeriod.starts_on <= today,
+        EmployeeLOAPeriod.period_type == "LOA", EmployeeLOAPeriod.status == "active", EmployeeLOAPeriod.starts_on <= today,
         or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= today))}
     projects = {p.id for p in db.query(AnnouncementProject).filter_by(active=True)}
     memberships = {}

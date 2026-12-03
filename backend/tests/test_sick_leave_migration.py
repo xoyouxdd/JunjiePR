@@ -213,7 +213,7 @@ def test_index_repair_precedes_appended_employment_history_step() -> None:
     rotation_posts = ('2026-11-rotation-five-posts', 'ensure_rotation_five_posts')
     scoring_snapshots = ('2026-11-scoring-policy-snapshots', 'ensure_scoring_policy_snapshots')
     rotation_six_posts = ('2026-11-rotation-six-posts', 'ensure_rotation_six_posts')
-    assert SCHEMA_MIGRATION_STEPS[-18:] == [
+    assert SCHEMA_MIGRATION_STEPS[-20:] == [
         repair, employment, employee_type, learning_categories,
         about_system, rotation_posts, scoring_snapshots, rotation_six_posts,
         ("2026-11-rejected-upgrade-claim-release", "ensure_rejected_upgrade_claim_release"),
@@ -226,6 +226,8 @@ def test_index_repair_precedes_appended_employment_history_step() -> None:
         ("2026-11-activity-auction-rules", "ensure_activity_auction_rules"),
         ("2026-12-archive-statistics-close-policy", "ensure_archive_statistics_close_policy"),
         ("2026-12-rotation-operator-time-indexes", "ensure_rotation_operator_time_indexes"),
+        ("2026-12-score-exclusion-period-type", "ensure_score_exclusion_period_type"),
+        ("2026-12-separate-sta-periods", "separate_sta_periods"),
     ]
     assert SCHEMA_MIGRATION_STEPS.count(repair) == 1
     assert SCHEMA_MIGRATION_STEPS.count(employment) == 1

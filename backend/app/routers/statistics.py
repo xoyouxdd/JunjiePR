@@ -322,12 +322,17 @@ def pr_rankings(
     page: int = 1,
     page_size: int = 20,
     population: str = "frontline",
+    supervisor_details_for: Annotated[int | None, Query(gt=0)] = None,
     db: Session = Depends(get_db),
     user: V2User = Depends(current_user),
 ):
     attraction_id = pr_ranking_scope(db, user, attraction_id, population, category)
     page = max(1, page)
     page_size = min(max(10, page_size), 100)
+    if supervisor_details_for is not None:
+        return pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by, keyword,
+                                  page, page_size, attraction_id, population,
+                                  supervisor_details_for=supervisor_details_for)
     cache_key = (user.id, tuple(sorted(user.role_codes)), start_date, end_date, category, subtype_id, sort_by, keyword.strip(), page, page_size, attraction_id, population)
     with _pr_ranking_cache_lock:
         now = monotonic()
@@ -393,6 +398,8 @@ def export_pr_rankings(
 
 @router.get("/statistics")
 def statistics(month: str, attraction_id: int | None = None, keyword: str | None = None, title: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("DATA_VIEW", "DATA_EXPORT")), issuer_keyword: str = "", issuer_population: str = "frontline"):
+    from app.services.recognition_rates import RECOGNITION_RATE_VIEW_ROLES, monthly_recognition_rates
+
     cache_key = (user.id, tuple(sorted(user.role_codes)), month, attraction_id, (keyword or "").strip(), (title or "").strip().upper(), issuer_keyword.strip(), issuer_population)
     with _statistics_cache_lock:
         now = monotonic()
@@ -401,6 +408,8 @@ def statistics(month: str, attraction_id: int | None = None, keyword: str | None
             content = cached[1]
         else:
             payload = statistics_payload(db, month, attraction_id, keyword, title, user, issuer_keyword=issuer_keyword, issuer_population=issuer_population)
+            if user.role.code in RECOGNITION_RATE_VIEW_ROLES:
+                payload["recognition_rates"] = monthly_recognition_rates(db, month)
             content = json.dumps(
                 payload,
                 ensure_ascii=False,

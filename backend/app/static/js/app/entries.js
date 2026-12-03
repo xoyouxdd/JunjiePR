@@ -2,6 +2,7 @@
 import { api, json } from './api.js';
 import { beginViewRequest, captureViewContext, registerPageCleanup } from './context.js';
 import { openDeductionMaterialRetry } from './deduction-materials.js';
+import { openDeductionDateCorrection } from './deduction-dates.js';
 import { confirmModal, promptModal } from './dialogs.js';
 import { bindFilePreviews } from './files.js';
 import { declarationMaterialUploader, esc, monthStart, today } from './format.js';
@@ -25,7 +26,15 @@ async function renderEntries(){
   const form=document.getElementById('entryFilter');let currentPage=1,materialPage=1,materialStatus='',disposeGrid=null;
   registerPageCleanup(()=>disposeGrid?.());
   const page=captureViewContext(form,{latest:false});
-  const load=async()=>{if(!page.isCurrent())return;
+  const focusDeduction=record=>{
+    form.elements.start_date.value=record.occurred_on;
+    form.elements.end_date.value=record.occurred_on;
+    form.elements.record_type.value='deduction';
+    form.elements.status.value='';
+    currentPage=1;
+  };
+  const load=async(record)=>{if(!page.isCurrent())return;
+    if(record)focusDeduction(record);
     const request=beginViewRequest();
     const qs=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));qs.set('page',String(currentPage));qs.set('page_size','100');
     if(qs.get('record_type')==='all_follow_ups'){
@@ -44,6 +53,7 @@ async function renderEntries(){
     document.getElementById('entryResults').innerHTML=`${collaborationPanel}<section class="panel"><div class="mobile-only work-card-list">${visible.map(entryCard).join('')||(!covered.length?'<div class="empty">无匹配记录</div>':'')}</div>${visible.length?table(visible):!covered.length?'<div class="desktop-only empty">无匹配记录</div>':''}${coveredSickDisclosure(covered,coveredContent)}<div class="pagination"><button id="entryPrev" class="secondary" ${data.page<=1?'disabled':''}>上一页</button><span>第${data.page}页，共${data.total}条</span><button id="entryNext" class="secondary" ${data.page*data.page_size>=data.total?'disabled':''}>下一页</button></div></section>`;
     bindFilePreviews(document.getElementById('entryResults'));
     bindEntryActions(load);
+    if(record)document.querySelectorAll(`[data-entry-deduction="${Number(record.id)}"]`).forEach(row=>{if(row.getClientRects().length)row.scrollIntoView({block:'center'});});
     if(visible.length&&visible.every(row=>row.record_type==='recognition')){
       const panel=document.getElementById('entryResults').lastElementChild;
       disposeGrid=mountRecognitionGrid(panel,visible,()=>bindEntryActions(load));
@@ -57,10 +67,16 @@ async function renderEntries(){
   };
   form.onsubmit=e=>{e.preventDefault();currentPage=1;load()};
   document.getElementById('allHistoryBtn').onclick=()=>{form.querySelector('[name=start_date]').value='';form.querySelector('[name=end_date]').value='';currentPage=1;load()};
-  await load();
+  const focus=state.deductionEntryFocus;
+  delete state.deductionEntryFocus;
+  await load(focus);
 }
 
 function bindEntryActions(done){const page=captureViewContext();
+  document.querySelectorAll('[data-correct-deduction-date]').forEach(button=>button.onclick=async()=>{
+    const saved=await openDeductionDateCorrection(Number(button.dataset.correctDeductionDate),()=>page.isCurrent());
+    if(saved)page.refresh(done,saved);
+  });
   document.querySelectorAll('[data-entry-withdraw]').forEach(button=>button.onclick=async()=>{
     const active=button.hasAttribute('data-active-recognition');
     const reason=active?await promptModal('撤回主动认可','撤回后原签卡停止计分，接收人会看到撤回通知。请填写可展示给接收人的原因。','例如：认可内容填写有误','确认撤回'):null;

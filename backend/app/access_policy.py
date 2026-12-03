@@ -39,6 +39,7 @@ EMPLOYEE_TARGET_PERMISSIONS = {
     "deduction": PERFORMANCE_DEDUCTION_PERMISSIONS,
     "attendance": {"SICK_REGISTER"},
     "loa": {"LOA_REGISTER"},
+    "sta": {"LOA_REGISTER"},
     "circle_transfer": {"HR_MANAGE"},
     "poc": {"POC_ISSUE"},
 }

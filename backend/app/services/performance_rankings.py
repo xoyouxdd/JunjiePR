@@ -103,6 +103,8 @@ def pr_ranking_payload(
     page_size: int,
     attraction_id: int | None = None,
     population: str = "frontline",
+    *,
+    supervisor_details_for: int | None = None,
 ) -> dict:
     attraction_id = pr_ranking_scope(db, user, attraction_id, population, category)
     if population not in {"frontline", "supervisor", "all"} or (population == "all" and category != "gsm_leader") or (category == "leader" and population != "frontline"):
@@ -121,6 +123,8 @@ def pr_ranking_payload(
         raise HTTPException(400, "排名依据无效")
     if category == "points" and (subtype_id is not None or sort_by != "score"):
         raise HTTPException(400, "积点榜按区间累计积点排名")
+    if supervisor_details_for is not None and (category != "gsm_leader" or population == "frontline"):
+        raise HTTPException(403, "当前榜单和人群不支持查看主管认可明细")
 
     attraction = None
     if attraction_id is not None:
@@ -136,7 +140,8 @@ def pr_ranking_payload(
         if not attraction:
             raise HTTPException(400, "请选择有效的员工景点圈")
     if category in {"leader", "gsm_leader"}:
-        return issuer_ranking_payload(db, user, start_value, end_value, category, subtype_id, keyword, page, page_size, attraction, population)
+        return issuer_ranking_payload(db, user, start_value, end_value, category, subtype_id, keyword, page, page_size,
+                                      attraction, population, supervisor_details_for=supervisor_details_for)
     keyword_value = employee_number(keyword).lower()
     end_iso = end.isoformat()
     # Score rankings rank one population: CM/TR, or supervisors (主管绩效排行).

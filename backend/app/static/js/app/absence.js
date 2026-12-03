@@ -5,7 +5,7 @@ import { beginViewRequest, captureViewContext } from './context.js';
 import { bindDeductionMaterialPicker, deductionMaterialPickerMarkup } from './deduction-materials.js';
 import { confirmModal, promptModal } from './dialogs.js';
 import { bindEmployeeSearches, employeePicker, requireEmployeeSelection } from './employee-picker.js';
-import { esc, fmt, monthKey, monthNow, portalPath, today } from './format.js';
+import { esc, fmt, monthNow, portalPath, today } from './format.js';
 import { coveredSickDisclosure, splitCoveredSickRecords, statusBadge } from './records.js';
 import { app, has, state } from './state.js';
 import { clearSubmissionKey, submissionData, withSubmitLock } from './submission.js';
@@ -171,37 +171,146 @@ async function renderSickLeaveImport(){
   await loadRecords();
 }
 
-async function renderLoa(){
+async function renderLoa(periodType='LOA'){
   const request=beginViewRequest();
-  if(!has('LOA_REGISTER')){app.innerHTML='<section class="panel"><div class="error">当前账号没有LOA登记权限</div></section>';return;}
-  app.innerHTML=`<div class="section-gap loa-page"><section class="panel loa-workflow"><div class="loa-heading"><div><h2>LOA（长期病假）登记</h2><p>先搜索员工，再根据当前状态登记进入或结束。LOA 涉及的每个自然月均不参与任何计分。</p></div><span class="badge warn">两步登记</span></div><form id="loaForm" class="form-stack"><section class="loa-step"><strong>1. 搜索并选择员工</strong>${employeePicker('员工（必选）','loaEmployee','loa','输入姓名或工号查找全部在职员工')}</section><section id="loaState" class="loa-state notice"><strong>2. 确认 LOA 状态</strong><p>请先搜索并选择员工。</p></section><section id="loaDateStep" class="loa-step" hidden><strong id="loaDateTitle">3. 登记进入日期</strong><div class="grid two"><label id="loaStartField">LOA进入日期<input name="starts_on" type="date" value="${today()}" required></label><label id="loaEndField" hidden>LOA结束日期（必填）<input name="ends_on" type="date" value="${today()}"><span class="field-hint">默认当前日期，可手动选择其他日期；不可早于进入日期。</span></label></div><p id="loaMonthHint" class="field-hint" aria-live="polite"></p></section><label>备注（可选）<textarea name="note" maxlength="300" placeholder="例如：长期病假登记说明"></textarea></label><div class="form-sticky-actions"><button class="warn" id="loaSubmit" disabled>请先选择员工</button></div></form></section><section class="panel"><h2>近期 LOA 记录</h2><p class="field-hint">未填写结束日期的记录，可在下方直接补登记结束日期。</p><div id="loaRecords" class="empty">正在加载…</div></section></div>`;
+  if(!has('LOA_REGISTER')){
+    app.innerHTML='<section class="panel"><div class="error">当前账号没有LOA登记权限</div></section>';
+    return;
+  }
+  const canRegisterSta=(state.me.base_role_code||state.me.role_code)==='HR_CIRCLE';
+  if(!canRegisterSta)periodType='LOA';
+  const isSta=periodType==='STA',title=isSta?'STA（短期任职）登记':'LOA（长期病假）登记';
+  const selector=canRegisterSta?`<label>登记类型<select id="scoreExclusionType"><option value="LOA">LOA 登记</option><option value="STA">STA 登记</option></select></label>`:'';
+  app.innerHTML=`<div class="section-gap loa-page">
+    <section class="panel loa-workflow">
+      <div class="loa-heading"><div><h2>${title}</h2><p>有效期涉及的每个自然月均不参与计分。</p></div>${selector}</div>
+      <form id="loaForm" class="form-stack">
+        <section class="loa-step"><strong>1. 搜索并选择员工</strong>${employeePicker('员工（必选）','loaEmployee',periodType.toLowerCase())}</section>
+        <section id="loaState" class="loa-state notice" aria-live="polite">请先搜索并选择员工。</section>
+        <section id="loaDateStep" class="loa-step" hidden><strong id="loaDateTitle"></strong>
+          <div class="grid two">
+            <label>${periodType}进入日期<input name="starts_on" type="date" value="${today()}" required></label>
+            <label id="loaEndField">结束日期<input name="ends_on" type="date"></label>
+          </div><p id="loaMonthHint" class="field-hint" aria-live="polite"></p>
+        </section>
+        <label>备注（可选）<textarea name="note" maxlength="300"></textarea></label>
+        <div class="form-sticky-actions"><button class="warn" id="loaSubmit" disabled>请先选择员工</button></div>
+      </form>
+    </section>
+    <section class="panel"><h2>近期 ${periodType} 记录</h2><p class="field-hint">未填写结束日期的记录，可在下方补登记结束日期。</p><div id="loaRecords" class="empty">正在加载…</div></section>
+  </div>`;
   bindEmployeeSearches(app);
-  const form=document.getElementById('loaForm'),start=form.elements.starts_on,end=form.elements.ends_on,hint=document.getElementById('loaMonthHint'),employee=form.querySelector('[name=employee_id]'),submit=document.getElementById('loaSubmit'),stateBox=document.getElementById('loaState'),dateStep=document.getElementById('loaDateStep'),dateTitle=document.getElementById('loaDateTitle'),startField=document.getElementById('loaStartField'),endField=document.getElementById('loaEndField');
-  const monthsBetweenDates=()=>{if(!start.value||!end.value||end.value<start.value)return [];const months=[];let cursor=new Date(start.value+'T00:00:00'),last=new Date(end.value+'T00:00:00');cursor.setDate(1);last.setDate(1);while(cursor<=last){months.push(monthKey(cursor));cursor.setMonth(cursor.getMonth()+1);}return months;};
-  const updateMode=()=>{if(!employee.value){dateStep.hidden=true;submit.disabled=true;submit.textContent='请先选择员工';stateBox.innerHTML='<strong>2. 确认 LOA 状态</strong><p>请先搜索并选择员工。</p>';return;}const active=employee.dataset.loaActive==='1',endsOn=employee.dataset.loaEndsOn||'';dateStep.hidden=false;if(active){start.value=employee.dataset.loaStartsOn;start.readOnly=true;startField.classList.add('loa-date-locked');endField.hidden=false;end.min=start.value;if(endsOn){start.disabled=true;end.disabled=true;end.required=false;end.value=endsOn;dateTitle.textContent='3. LOA期间（只读）';submit.disabled=true;submit.textContent='LOA进行中';stateBox.innerHTML=`<strong>2. 当前处于 LOA</strong><p>该员工的 LOA 时间为 <b>${esc(start.value)}</b> 至 <b>${esc(endsOn)}</b>。当前仍在 LOA 期间，不能重复登记。</p>`;hint.textContent='开始日期和结束日期均已登记，当前仅供查看。';}else{start.disabled=false;end.disabled=false;end.required=true;end.value=today();dateTitle.textContent='3. 登记 LOA 结束';submit.disabled=false;submit.textContent='登记LOA结束';stateBox.innerHTML=`<strong>2. 当前处于 LOA</strong><p>该员工于 <b>${esc(start.value)}</b> 进入 LOA。开始日期已锁定；请补登记结束日期。</p>`;updateHint();}}else{start.disabled=false;start.readOnly=false;startField.classList.remove('loa-date-locked');end.required=false;end.value='';end.disabled=true;end.min='';endField.hidden=true;dateTitle.textContent='3. 登记进入 LOA';submit.disabled=false;submit.textContent='登记进入LOA';stateBox.innerHTML='<strong>2. 当前未处于 LOA</strong><p>请选择实际进入日期后登记；结束日期以后再补登记。</p>';hint.textContent='';}};
-  const updateHint=()=>{if(employee.dataset.loaActive!=='1'){hint.textContent='';return;}if(end.value&&end.value<start.value){hint.textContent='结束日期不能早于进入日期。';return;}const months=monthsBetweenDates();hint.textContent=months.length?`涉及月份：${months.join('、')}。这些月份均不参与计分。`:'';};
-  let loadSequence=0;
-  const load=async()=>{
-    if(!request.isCurrent())return;const sequence=++loadSequence;
-    const out=await api('/api/loa-periods'),rows=out.items||[],records=document.getElementById('loaRecords');
-    if(!request.isCurrent()||sequence!==loadSequence)return;
-    records.classList.remove('empty');
-    records.innerHTML=rows.length?`<div class="table-wrap"><table class="loa-record-table"><thead><tr><th>员工</th><th>进入日期</th><th>结束日期</th><th>状态</th><th>备注</th><th>登记人</th><th>操作</th></tr></thead><tbody>${rows.map(row=>{
-      const ongoing=!row.ends_on||row.ends_on>=today(),endControl=row.ends_on?esc(row.ends_on):`<input type="date" value="${today()}" min="${esc(row.starts_on)}" aria-label="${esc(row.employee_name)}的LOA结束日期" data-loa-end-date="${row.id}">`,completeAction=row.ends_on?'':`<button type="button" class="secondary" data-loa-complete="${row.id}" data-employee-id="${row.employee_id}" data-starts-on="${esc(row.starts_on)}" data-employee-name="${esc(row.employee_name)}">登记结束</button>`;
-      return `<tr><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.starts_on)}</td><td>${endControl}</td><td><span class="badge ${ongoing?'warn':'ok'}">${ongoing?'LOA进行中':'已结束'}</span></td><td>${esc(row.note||'—')}</td><td>${esc(row.created_by_name)}</td><td><div class="loa-record-actions">${completeAction}<button type="button" class="secondary" data-loa-cancel="${row.id}">撤销</button></div></td></tr>`;
-    }).join('')}</tbody></table></div>`:'<div class="empty">暂无LOA记录</div>';
-    records.querySelectorAll('[data-loa-complete]').forEach(button=>button.onclick=async()=>{
-      const endDate=records.querySelector(`[data-loa-end-date="${button.dataset.loaComplete}"]`),startsOn=button.dataset.startsOn;
-      if(!endDate?.value){toast('请选择LOA结束日期',true);endDate?.focus();return;}
-      if(endDate.value<startsOn){toast('结束日期不能早于进入日期',true);endDate.focus();return;}
-      const months=[];let cursor=new Date(startsOn+'T00:00:00'),last=new Date(endDate.value+'T00:00:00');cursor.setDate(1);last.setDate(1);while(cursor<=last){months.push(monthKey(cursor));cursor.setMonth(cursor.getMonth()+1);}
-      if(!(await confirmModal('确认登记LOA结束',`<p>${esc(button.dataset.employeeName)} 的结束日期为 ${esc(endDate.value)}。</p><p>涉及月份：${esc(months.join('、'))}</p><p>这些月份只保留记录，不参与计分。</p>`,'确认登记')))return;
-      try{const result=await api('/api/loa-periods',json('POST',{employee_id:Number(button.dataset.employeeId),starts_on:startsOn,ends_on:endDate.value}));toast(`LOA结束已登记，已排除 ${result.excluded_months.join('、')} 的计分`);await load();}catch(error){toast(error.message,true);}
-    });
-    records.querySelectorAll('[data-loa-cancel]').forEach(button=>button.onclick=async()=>{const reason=await promptModal('撤销LOA','撤销后将重新计算涉及月份。','请填写撤销原因','确认撤销');if(!reason?.trim())return;try{await api('/api/loa-periods/'+button.dataset.loaCancel,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({reason})});toast('LOA已撤销并重新计算涉及月份');await load();}catch(error){toast(error.message,true)}});
+  const picker=document.getElementById('scoreExclusionType');
+  const form=document.getElementById('loaForm'), {starts_on:start,ends_on:end,employee_id:employee}=form.elements;
+  const submit=document.getElementById('loaSubmit'),records=document.getElementById('loaRecords');
+  const stateBox=document.getElementById('loaState'),dateStep=document.getElementById('loaDateStep');
+  const dateTitle=document.getElementById('loaDateTitle'),endField=document.getElementById('loaEndField');
+  const hint=document.getElementById('loaMonthHint'),endpoint=isSta?'/api/sta-periods':'/api/loa-periods';
+  let saving=false,loadSequence=0;
+  if(picker){
+    picker.value=periodType;
+    picker.onchange=()=>{void renderLoa(picker.value);};
+  }
+  function updateHint(){
+    if(!employee.value||!start.value){hint.textContent='';return;}
+    if(end.value&&end.value<start.value){hint.textContent='结束日期不能早于进入日期。';return;}
+    hint.textContent=end.value
+      ? `${start.value.slice(0,7)} 至 ${end.value.slice(0,7)} 涉及的月份均不参与计分。`
+      : '结束日期可在之后补登记。';
+  }
+  function updateMode(){
+    const selected=Boolean(employee.value),active=employee.dataset.loaActive==='1',endsOn=employee.dataset.loaEndsOn||'';
+    dateStep.hidden=!selected;
+    start.value=active?employee.dataset.loaStartsOn:today();
+    start.readOnly=active;
+    endField.hidden=!active&&!isSta;
+    end.required=active&&!endsOn;
+    end.min=start.value;
+    end.value=endsOn||(active?today():'');
+    end.disabled=Boolean(endsOn)||endField.hidden;
+    submit.disabled=saving||!selected||Boolean(endsOn);
+    submit.textContent=!selected?'请先选择员工':endsOn?`${periodType}进行中`:active?'登记结束':`登记进入${periodType}`;
+    dateTitle.textContent=endsOn?`${periodType}期间（只读）`:active?'登记结束日期':'登记进入日期';
+    stateBox.textContent=!selected?'请先搜索并选择员工。':!active?`暂无进行中的${periodType}登记。`:
+      `该员工已登记${periodType}，${start.value}${endsOn?' 至 '+endsOn:' 起，待补登记结束日期'}。`;
+    updateHint();
+  }
+  function confirmPeriod(starts,ends){
+    return confirmModal(`确认${periodType}登记`,`<p>${esc(starts)}${ends?' 至 '+esc(ends):' 起'}</p>
+      <p>涉及的每个自然月均不参与计分。</p>`,'确认登记');
+  }
+  async function save(payload,periodId){
+    if(saving||!request.isCurrent())return false;
+    saving=true;
+    submit.disabled=true;
+    if(picker)picker.disabled=true;
+    try{
+      const url=periodId?`${endpoint}/${periodId}/end`:endpoint;
+      const result=await api(url,json('POST',payload));
+      if(!request.isCurrent())return false;
+      toast(`${periodType}已登记${result.excluded_months.length?'，涉及 '+result.excluded_months.join('、'):''}`);
+      return true;
+    }catch(error){
+      if(request.isCurrent())toast(error.message,true);
+      return false;
+    }finally{
+      saving=false;
+      if(request.isCurrent()){
+        if(picker)picker.disabled=false;
+        submit.disabled=!employee.value||Boolean(employee.dataset.loaEndsOn);
+      }
+    }
+  }
+  async function load(){
+    const sequence=++loadSequence;
+    try{
+      const {items}=await api(endpoint);
+      if(!request.isCurrent()||sequence!==loadSequence)return;
+      records.classList.remove('empty');
+      records.innerHTML=items.length?`<div class="table-wrap"><table class="loa-record-table">
+        <thead><tr><th>员工</th><th>进入日期</th><th>结束日期</th><th>状态</th><th>备注</th><th>登记人</th><th>操作</th></tr></thead>
+        <tbody>${items.map(row=>`<tr><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td>
+          <td>${esc(row.starts_on)}</td><td>${row.ends_on?esc(row.ends_on):`<input type="date" value="${today()}" min="${esc(row.starts_on)}" aria-label="${esc(row.employee_name)}的结束日期" data-loa-end-date="${row.id}">`}</td>
+          <td>${row.starts_on>today()?'未开始':!row.ends_on||row.ends_on>=today()?'进行中':'已结束'}</td><td>${esc(row.note||'—')}</td><td>${esc(row.created_by_name)}</td>
+          <td><div class="loa-record-actions">${row.ends_on?'':`<button type="button" class="secondary" data-loa-complete="${row.id}">登记结束</button>`}
+          <button type="button" class="secondary" data-loa-cancel="${row.id}">撤销</button></div></td></tr>`).join('')}</tbody></table></div>`:`<div class="empty">暂无${periodType}记录</div>`;
+      for(const row of items){
+        const complete=records.querySelector(`[data-loa-complete="${row.id}"]`);
+        if(complete)complete.onclick=async()=>{
+          const input=records.querySelector(`[data-loa-end-date="${row.id}"]`);
+          if(!input.value||!input.reportValidity())return;
+          if(await confirmPeriod(row.starts_on,input.value)&&await save({ends_on:input.value},row.id))await load();
+        };
+        records.querySelector(`[data-loa-cancel="${row.id}"]`).onclick=async()=>{
+          const reason=await promptModal(`撤销${periodType}`,'撤销后将重新核对涉及月份。','请填写撤销原因','确认撤销');
+          if(!reason?.trim()||!request.isCurrent())return;
+          try{
+            await api(endpoint+'/'+row.id,json('DELETE',{reason}));
+            if(!request.isCurrent())return;
+            toast(`${periodType}已撤销`);
+            await load();
+          }catch(error){if(request.isCurrent())toast(error.message,true);}
+        };
+      }
+    }catch(error){if(request.isCurrent()&&sequence===loadSequence)records.textContent=error.message;}
+  }
+  employee.addEventListener('change',updateMode);
+  start.onchange=()=>{end.min=start.value;updateHint();};
+  end.onchange=updateHint;
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(!requireEmployeeSelection(form)||!form.reportValidity())return;
+    const payload=Object.fromEntries(new FormData(form));
+    const periodId=employee.dataset.loaActive==='1'?employee.dataset.loaPeriodId:null;
+    if(await confirmPeriod(payload.starts_on,payload.ends_on)&&await save(payload,periodId)){
+      form.querySelector('[data-employee-clear]')?.click();
+      form.reset();
+      updateMode();
+      await load();
+    }
   };
-  employee.addEventListener('change',updateMode);[start,end].forEach(input=>input.addEventListener('change',updateHint));updateMode();await load();
-  form.onsubmit=async event=>{event.preventDefault();if(!requireEmployeeSelection(form))return;const ending=employee.dataset.loaActive==='1';if(ending&&!end.value){toast('请手动选择LOA结束日期',true);end.focus();return;}if(ending&&end.value<start.value){toast('结束日期不能早于进入日期',true);return;}const months=monthsBetweenDates();const content=ending?`<p>涉及月份：${esc(months.join('、'))}</p><p>这些月份的全勤、绩效加扣分和各类汇总均只保留记录，不参与计分。</p>`:'<p>将登记该员工进入 LOA。结束日期未登记前，记录状态为“LOA进行中”。</p>';if(!(await confirmModal(ending?'确认登记LOA结束':'确认登记进入LOA',content,'确认登记')))return;try{const out=await api('/api/loa-periods',json('POST',Object.fromEntries(new FormData(form))));toast(out.completed?`LOA结束已登记，已排除 ${out.excluded_months.join('、')} 的计分`:'已登记进入LOA，状态为进行中');if(!request.isCurrent())return;form.reset();form.querySelector('[name=employee_id]').value='';form.querySelector('.employee-selected').hidden=true;form.querySelector('[data-employee-search]').value='';delete employee.dataset.loaActive;delete employee.dataset.loaStartsOn;delete employee.dataset.loaEndsOn;updateMode();await load();}catch(error){toast(error.message,true)}};
+  updateMode();
+  await load();
 }
 
 export { renderAbsence, renderLoa, renderSickLeaveImport };

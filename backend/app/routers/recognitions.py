@@ -47,6 +47,7 @@ from app.services.identity import (
 from app.services.organization import current_leader_for_employee, direct_member_ids
 from app.upload_storage import save_image_upload
 from app.services.audit import historical_material_uploaders, write_audit
+from app.services.deduction_dates import correction_controls
 from app.record_payloads import (
     ATTENDANCE_FILTER_STATUSES,
     DEDUCTION_FILTER_STATUSES,
@@ -1473,6 +1474,14 @@ def my_entries(
     historical_uploaders = historical_material_uploaders(db, (row["id"] for row in missing_uploaders))
     for row in missing_uploaders:
         row["material_uploaded_by_name"] = historical_uploaders.get(row["id"], "")
+    if scope == "mine":
+        own_deduction_ids = [row["id"] for row in page_items if row["record_type"] == "deduction"]
+        if own_deduction_ids:
+            rows = db.query(DeductionRecord).filter(DeductionRecord.id.in_(own_deduction_ids)).all()
+            controls = correction_controls(db, user, rows)
+            for row in page_items:
+                if row["record_type"] == "deduction" and row["id"] in controls:
+                    row["effective_date_correction"] = controls[row["id"]]
     active_deductions = sum(row["actual_points"] for row in items if row["record_type"] == "deduction")
     recognition_score = sum(row.get("credited_fraction", row["fraction"]) for row in items if row["record_type"] == "recognition" and row["status"] == "confirmed")
     active_sick_days = sum(row["leave_days"] for row in items if row["record_type"] == "sick_leave" and row["status"] == "active")

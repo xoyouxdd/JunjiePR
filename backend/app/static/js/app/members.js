@@ -4,14 +4,29 @@ import { mountMedalCollection } from './attendance-medals.js';
 import { beginViewRequest, captureViewContext } from './context.js';
 import { attachmentControl, bindFilePreviews } from './files.js';
 import { declarationMaterialUploader, esc, fmt, fmtDeduction, monthNow, prefersReducedMotion } from './format.js';
-import { updateIdentityMemberCount } from './navigation.js';
+import { navIcon, updateIdentityMemberCount } from './navigation.js';
 import { coveredSickDisclosure, splitCoveredSickRecords } from './records.js';
 import { app } from './state.js';
 import { avatarMarkup } from './avatars.js';
 
 function memberScoreRow(row){
-  const button=(kind,label,value,scoreClass='')=>`<button type="button" class="member-score-link ${scoreClass}" data-member-detail="${kind}" data-employee-id="${row.employee_id}" aria-expanded="false" title="查看${label}明细">${value}</button>`;
-  return `<tr class="member-score-row" data-member-row="${row.employee_id}"><th>${avatarMarkup(row.avatar_key,row.employee_name)}<strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)} · ${esc(row.role_name)}</small></th><td>${button('recognition','加分','+'+fmt(row.recognition_score),'score-positive')}</td><td>${button('deduction','扣分',fmtDeduction(row.deduction_score),'score-negative')}</td><td>${button('attendance','全勤分',fmt(row.attendance_score))}</td><td>${button('all','综合分',fmt(row.total_score),'member-total-link')}</td></tr>`;
+  const name=esc(row.employee_name);
+  const button=(kind,label,value,scoreClass='')=>{
+    const action=kind==='all'?'查看当月全部记录':`查看${label}明细`;
+    return `<button type="button" class="member-score-link ${scoreClass}" data-member-detail="${kind}" data-employee-id="${row.employee_id}" aria-controls="memberDetail" aria-expanded="false" aria-label="${name}，${label} ${value}，${action}" title="${action}"><span>${value}</span></button>`;
+  };
+  return `<tr class="member-score-row" data-member-row="${row.employee_id}">
+    <th scope="row">
+      <div class="member-score-person">
+        <span class="member-score-avatar" aria-hidden="true">${avatarMarkup(row.avatar_key,row.employee_name)}</span>
+        <div><strong>${name}</strong><small><span>${esc(row.employee_no)}</span><span>· ${esc(row.role_name)}</span></small></div>
+      </div>
+    </th>
+    <td>${button('recognition','加分','+'+fmt(row.recognition_score),row.recognition_score>0?'score-positive':'')}</td>
+    <td>${button('deduction','扣分',fmtDeduction(row.deduction_score),row.deduction_score>0?'score-negative':'')}</td>
+    <td>${button('attendance','全勤分',fmt(row.attendance_score))}</td>
+    <td>${button('all','综合分',fmt(row.total_score),'member-total-link')}</td>
+  </tr>`;
 }
 
 function memberAttachment(record){
@@ -46,24 +61,45 @@ function bindMemberScoreDetails(data){
 }
 
 async function renderMembers(){
-  const request=beginViewRequest();
-  app.innerHTML=`<div class="section-gap"><section class="panel"><h2 id="memberOverviewTitle">组员记录</h2><p id="memberOverviewHint">每名直属CM/TR一行汇总，按综合分从高到低排列，同分按工号排序。点击加分、扣分、全勤分查看分类明细；点击综合分查看当月所有记录。</p><form id="memberFilter" class="entry-filter member-score-filter"><label>月份<input name="month" type="month" value="${monthNow()}" required></label><label>员工搜索<input name="keyword" placeholder="姓名/员工号"></label><button class="primary">查询</button></form></section><section class="panel"><div id="memberResults"></div></section><div id="memberDetail"></div></div>`;
+  beginViewRequest();
+  app.innerHTML=`<div class="section-gap member-records-page">
+    <section class="panel member-overview" aria-labelledby="memberOverviewTitle">
+      <h2 id="memberOverviewTitle">组员记录</h2>
+      <form id="memberFilter" class="member-score-filter" role="search" aria-label="组员筛选">
+        <label><span class="member-filter-label">月份</span><input name="month" type="month" value="${monthNow()}" required></label>
+        <label><span class="member-filter-label">员工搜索</span><span class="member-filter-search"><span class="member-filter-icon">${navIcon('search')}</span><input name="keyword" type="search" placeholder="姓名/工号"></span></label>
+        <button type="submit" class="primary">查询</button>
+      </form>
+    </section>
+    <section class="panel member-results-panel" aria-label="组员月度积分"><div id="memberResults"></div></section>
+    <div id="memberDetail"></div>
+  </div>`;
   const form=document.getElementById('memberFilter');
+  const results=document.getElementById('memberResults');
   const page=captureViewContext(form,{latest:false});
   const load=async()=>{
     if(!page.isCurrent())return;
     const request=beginViewRequest();
     const qs=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));
-    document.getElementById('memberResults').innerHTML='<p class="empty" role="status" aria-busy="true">正在查询组员信息…</p>';
+    results.innerHTML='<p class="empty" role="status" aria-busy="true">正在查询组员信息…</p>';
     document.getElementById('memberDetail').innerHTML='';
     try{
       const data=await api('/api/member-score-summary?'+qs);
       if(!request.isCurrent())return;
       updateIdentityMemberCount(data.member_count);
-      document.getElementById('memberResults').innerHTML=`<div class="table-wrap member-score-wrap"><table class="member-score-table"><thead><tr><th>员工</th><th>加分</th><th>扣分</th><th>全勤分</th><th>综合分</th></tr></thead><tbody>${data.rows.map(memberScoreRow).join('')||'<tr><td colspan="5" class="empty">无直属CM/TR或无匹配员工</td></tr>'}</tbody></table></div>`;
+      results.innerHTML=`<div class="member-results-context">
+        <span role="status">${data.rows.length} 名组员</span>
+        <span id="memberOverviewHint" title="点综合分查看当月全部记录">点分数看明细</span>
+      </div>
+      <div class="table-wrap member-score-wrap">
+        <table class="member-score-table" aria-labelledby="memberOverviewTitle" aria-describedby="memberOverviewHint">
+          <thead><tr><th scope="col">员工</th><th scope="col">加分</th><th scope="col">扣分</th><th scope="col">全勤分</th><th scope="col" aria-sort="descending">综合分 <span aria-hidden="true">↓</span></th></tr></thead>
+          <tbody>${data.rows.map(memberScoreRow).join('')||'<tr><td colspan="5" class="empty">无直属CM/TR或无匹配员工</td></tr>'}</tbody>
+        </table>
+      </div>`;
       bindMemberScoreDetails(data);
     }catch(error){
-      if(request.isCurrent()&&error.name!=='AbortError')document.getElementById('memberResults').innerHTML=`<p class="error" role="alert">查询失败：${esc(error.message)} 请重新查询。</p>`;
+      if(request.isCurrent()&&error.name!=='AbortError')results.innerHTML=`<p class="error" role="alert">查询失败：${esc(error.message)} 请重新查询。</p>`;
     }
   };
   form.onsubmit=e=>{e.preventDefault();load()};

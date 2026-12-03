@@ -18,7 +18,7 @@ def prepare_export_data(db, data):
     accounts = {a.employee_id: a for a in db.query(UserAccount).filter(UserAccount.employee_id.in_(ids))} if ids else {}
     today = date.today().isoformat()
     loa_ids = {p.employee_id for p in db.query(EmployeeLOAPeriod).filter(
-        EmployeeLOAPeriod.employee_id.in_(ids), EmployeeLOAPeriod.status == "active",
+        EmployeeLOAPeriod.employee_id.in_(ids), EmployeeLOAPeriod.period_type == "LOA", EmployeeLOAPeriod.status == "active",
         EmployeeLOAPeriod.starts_on <= today,
         or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= today))} if ids else set()
     published = data["announcement"].get("updated_at") or data["announcement"].get("published_at")

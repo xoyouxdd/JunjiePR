@@ -139,10 +139,10 @@ def statement_upgrade_candidate(db: Session, employee_id: int, deduction_type_id
             DeductionRecord.employee_id == employee_id,
             DeductionType.code.in_(repeat_codes(db, deduction_type, occurred_on)),
             *unused_statement_upgrade_filters(statement.id),
-            DeductionRecord.occurred_on >= window_start,
-            DeductionRecord.occurred_on <= window_end,
+            DeductionRecord.incident_date >= window_start,
+            DeductionRecord.incident_date <= window_end,
         )
-        .order_by(DeductionRecord.occurred_on.asc(), DeductionRecord.id.asc())
+        .order_by(DeductionRecord.incident_date.asc(), DeductionRecord.id.asc())
         .first()
     )
 

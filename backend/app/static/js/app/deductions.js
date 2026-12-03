@@ -10,9 +10,12 @@ import { opt } from './records.js';
 import { has, state } from './state.js';
 import { clearSubmissionKey, requireSubmittedDate, submissionData } from './submission.js';
 import { checkDeductionEvent, showExistingDeductionEvent } from './deduction-event.js';
+import { confirmDeductionEntryDate } from './deduction-dates.js';
+import { gotoTab } from './navigation.js';
 import { toast } from './toast.js';
 
 const canRegisterAllDeductionLevels=()=>has('DEDUCTION_ALL')||has('HR_PERFORMANCE_REGISTER');
+const canChooseEffectiveDate=code=>(state.options?.deduction_effective_date_levels||[]).includes(code);
 
 async function handlePendingMaterialConflict(error,page,stateBox){
   const detail=error?.detail;
@@ -90,7 +93,12 @@ function bindDeductionUpgradeHint(){
    }
  };
  const decisionDateIssuer=has('HR_PERFORMANCE_REGISTER')||['TA_GSM','GSM','AM','OM'].includes(state.me?.role_code);
- const syncEffectiveDate=()=>{effectiveHint.hidden=!(decisionDateIssuer&&['MEMO','WARNING_1','WARNING_2'].includes(level.selectedOptions[0]?.dataset.code));};
+  const legacyHint=effectiveHint.textContent;
+  const syncEffectiveDate=()=>{
+    const code=level.selectedOptions[0]?.dataset.code,selectable=canChooseEffectiveDate(code);
+    effectiveHint.hidden=!(selectable||decisionDateIssuer&&['MEMO','WARNING_1','WARNING_2'].includes(code));
+    effectiveHint.textContent=selectable?'提交确认时可选择扣分生效日，原事件日期会单独保留。':legacyHint;
+  };
  const sync=()=>{syncEffectiveDate();const row=(select._typeRows||state.options.deduction_types||[]).find(item=>String(item.id)===select.value),group=deductionUpgradeGroup(row);hint.textContent=row?.fixed_points!=null?`本类别每次固定扣${fmt(row.fixed_points)}分，处分等级仍按权限记录。`:group?`对应升级项：${group.items}。仅提示归类；选定员工及事件日期后，按该事件日期前后各3个月内已登记的有效声明判断是否触发升级。`:'该类型按有效记录逐条计分，不触发此处的重复升级判断。';};
  let sequence=0;const context=captureViewContext();
  form.querySelector('[name=occurred_on]')?.addEventListener('change',async event=>{const seq=++sequence;if(!event.target.value)return;try{const options=await api('/api/scoring/deduction-options?'+new URLSearchParams({on_date:event.target.value}));if(seq!==sequence||!context.isCurrent())return;const previous=select.value,level=document.getElementById('deductionLevelSelect'),previousLevel=level.value;select._disposeTypePicker?.();select._typeRows=options.types;select.innerHTML=opt(options.types,'id',deductionUpgradeOptionName);if(options.types.some(row=>String(row.id)===previous))select.value=previous;const levels=canRegisterAllDeductionLevels()||form.querySelector('[data-target-scope="supervisor"]')?options.levels:options.levels.filter(row=>row.code==='STATEMENT');level.innerHTML=deductionLevelOptions(levels);if(levels.some(row=>String(row.id)===previousLevel))level.value=previousLevel;bindDeductionTypePicker(select);sync();select.dispatchEvent(new Event('change',{bubbles:true}));}catch(error){if(context.isCurrent())toast(error.message,true);}});
@@ -109,6 +117,8 @@ function bindDeductionV2244(){
     form.dataset.submitting='true';submit.disabled=true;
     try{
       const data=submissionData(form),occurredOn=form.querySelector('[name=occurred_on]'),direct=has('DEDUCTION_DIRECT')&&!canRegisterAllDeductionLevels(),materialMode=material.appendTo(data);
+      const selectedLevel=form.elements.deduction_level_id.selectedOptions?.[0];
+      const levelCode=selectedLevel?.dataset.code,levelLabel=selectedLevel?.textContent.split(' · ')[0];
       requireSubmittedDate(data,occurredOn,'事件日期');
       if(!await checkDeductionEvent(data,page)||!page.isCurrent())return;
       if(!supervisorTarget&&(direct||canRegisterAllDeductionLevels())&&materialMode&&String(data.get('deduction_level_id'))===String(state.options.deduction_levels.find(x=>x.code==='STATEMENT')?.id)){
@@ -126,10 +136,32 @@ function bindDeductionV2244(){
           return;
         }
       }
-      if(!await confirmModal('确认提交声明',materialMode==='photos'?'确认提交照片材料？PDF生成成功后才会正式扣分。':materialMode==='pdf'?'确认提交PDF材料？系统会后台优化后生效。':'未上传材料：将创建待补充记录，TA主管、主管、TA GSM和GSM均可补充；在材料就绪前不扣分。是否继续？','确认提交'))return;
-      const out=await api('/api/deductions',{method:'POST',body:data});clearSubmissionKey(form);form.reset();material.reset();if(!page.isCurrent()){toast('声明已登记');return;}
+      const materialMessage=materialMode==='photos'?'PDF生成成功后才会正式扣分。':materialMode==='pdf'?'PDF材料就绪后生效。':'未上传材料：将创建待补充记录，TA主管、主管、TA GSM和GSM均可补充；在材料就绪前不扣分。';
+      const post=()=>api('/api/deductions',{method:'POST',body:data});
+      let out;
+      if(canChooseEffectiveDate(levelCode)){
+        let previousDate;
+        while(!out&&page.isCurrent()){
+          const selected=await confirmDeductionEntryDate(data,levelCode,levelLabel,materialMessage,previousDate);
+          if(!selected||!page.isCurrent())return;
+          previousDate=selected.effective_on;
+          data.set('effective_on',previousDate);
+          data.set('effective_date_confirmation',selected.confirmation);
+          try{out=await post();}
+          catch(error){
+            if(error.detail?.code!=='DEDUCTION_ENTRY_PREVIEW_CHANGED')throw error;
+            toast(error.message,true);
+          }
+        }
+        if(!out)return;
+      }else{
+        if(!await confirmModal('确认提交声明',materialMessage,'确认提交'))return;
+        out=await post();
+      }
+      clearSubmissionKey(form);form.reset();material.reset();if(!page.isCurrent()){toast('声明已登记');return;}
       if(out.record?.material_status==='processing')showDeductionMaterialState(stateBox,out.record);
-      if(!showPerformanceRegistrationFeedback('deduction',out)){if(out.record?.material_status==='processing')toast('扣分登记已提交，材料正在后台处理。');else if(out.record?.material_status==='missing'){await confirmModal('声明已登记', '<p>该声明尚未上传材料，已登记为“待补充材料”。</p><p><strong>暂不扣分。</strong>请在“待办”或“我的登记记录”中点击“补充材料”完成上传。</p>', '我知道了');}else toast('扣分已生效');}
+      const feedbackOptions=canChooseEffectiveDate(levelCode)?{onViewRecord:record=>{state.deductionEntryFocus=record;gotoTab('entries');}}:undefined;
+      if(!showPerformanceRegistrationFeedback('deduction',out,feedbackOptions)){if(out.record?.material_status==='processing')toast('扣分登记已提交，材料正在后台处理。');else if(out.record?.material_status==='missing'){await confirmModal('声明已登记', '<p>该声明尚未上传材料，已登记为“待补充材料”。</p><p><strong>暂不扣分。</strong>请在“待办”或“我的登记记录”中点击“补充材料”完成上传。</p>', '我知道了');}else toast('扣分已生效');}
     }catch(error){
       const detail=error?.detail;
       if(detail?.code==='SAME_DEDUCTION_EVENT'&&detail.record&&page.isCurrent())await showExistingDeductionEvent(detail.record,page);

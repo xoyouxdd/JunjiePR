@@ -1,4 +1,8 @@
 [
+  {"version": "2026.12.03.1", "date": "2026-12-03", "status": "candidate", "items": [
+    {"summary": "扣分生效日选择与更正", "detail": "符合权限的登记人可核对原事件日期和扣分生效日，在允许的月份办理日期更正。", "audiences": ["SUPERVISOR", "GSM"]},
+    {"summary": "月度认可率与 STA 统计", "detail": "有权查看统计的账号可核对月度认可覆盖人数及对应人员范围。", "audiences": ["GSM", "TA_GSM", "AM", "OM", "SYSTEM_ADMIN"], "permissions": ["DATA_VIEW", "DATA_EXPORT"]}
+  ]},
   {"version": "2026.12.02.1", "date": "2026-12-02", "status": "candidate", "items": [
     {"summary": "季度效率加分支持选择计入月份", "detail": "季度与计入月份可独立选择。GSM 和代理 GSM 可在入账前保存计入月份，已提交文件和仍适用的异常处理决定可继续使用。", "audiences": ["SUPERVISOR", "GSM", "TA_GSM"]}
   ]},

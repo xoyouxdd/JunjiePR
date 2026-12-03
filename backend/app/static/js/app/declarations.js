@@ -6,6 +6,7 @@ import { beginViewRequest, registerPageCleanup, unregisterPageCleanup } from './
 import { confirmModal, formModal } from './dialogs.js';
 import { bindFilePreviews } from './files.js';
 import { openOriginalUpgrade } from './deduction-event.js';
+import { deductionDateAction, openDeductionDateCorrection } from './deduction-dates.js';
 import { declarationMaterialUploader, deductionLevelLabel, esc, fmt, monthNow, portalPath } from './format.js';
 import { app, has, state } from './state.js';
 
@@ -73,11 +74,12 @@ function declarationRecordCard(row,levels=[],types=[],readOnly=false){
     <div class="declaration-operations"><div class="declaration-material-actions">${material(row)}</div>
       ${!readOnly&&row.can_upgrade_original?`<button type="button" class="secondary declaration-original-upgrade-button" data-original-upgrade="${row.id}">原单升级 <span aria-hidden="true">›</span></button>`:''}
       ${!readOnly&&row.can_gsm_correct&&row.raw_status!=='void'?`<button type="button" class="secondary" data-gsm-correct-level="${row.id}">更正扣分</button>`:''}
+      ${!readOnly?deductionDateAction(row):''}
       ${actions(row)}
     </div>
     ${originalHistory}
     ${uploader?`<p class="field-hint">${uploader}</p>`:''}
-    <details class="declaration-card-details"><summary>详情${history?'及审核历史':''}</summary><div class="declaration-record-context"><span>${esc(row.attraction_name)}</span>${row.incident_on&&row.incident_on!==row.occurred_on?`<span>原事件日期 ${esc(row.incident_on)}</span>`:'' }<span>登记人：${esc(row.submitter_name)} · ${esc(row.submitted_at)}</span><span>${esc(row.material_status)}</span></div>
+    <details class="declaration-card-details"><summary>详情${history?'及审核历史':''}</summary><div class="declaration-record-context"><span>${esc(row.attraction_name)}</span>${row.incident_on?`<span>原事件日期 ${esc(row.incident_on)}</span>`:'' }<span>登记人：${esc(row.submitter_name)} · ${esc(row.submitted_at)}</span><span>${esc(row.material_status)}</span></div>
     <p class="declaration-score-reason">${esc(reason)}</p><p class="declaration-registered-score">原登记分数 ${original?esc(original.original_points):Number.isFinite(row.registered_points)?esc(row.registered_points):'—'} 分</p>
     ${row.void_reason?`<p class="declaration-void-note">作废原因：${esc(row.void_reason)}</p>`:''}${history}</details></article>`;
 }
@@ -262,6 +264,14 @@ async function renderDeclarationStatistics(){
     }
   };
   const bindLevelCorrections=(detail,data)=>{
+    detail.querySelectorAll('[data-correct-deduction-date]').forEach(button=>button.onclick=async()=>{
+      const rowId=Number(button.dataset.correctDeductionDate);
+      const saved=await openDeductionDateCorrection(rowId,()=>isCurrent()&&button.isConnected);
+      if(saved&&isCurrent()){
+        form.elements.month.value=saved.deduction_month;
+        await load(rowId);
+      }
+    });
     detail.querySelectorAll('[data-correct-type]').forEach(select=>select.onchange=async()=>{
       const row=(data.detail_records||data.records).find(x=>x.id===Number(select.dataset.correctType)),typeId=Number(select.value);
       select.value=String(row.type_id);if(typeId===row.type_id)return;

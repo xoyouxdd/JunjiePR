@@ -15,6 +15,7 @@ from app.database.connection import FILE_DIR, get_db
 from app.v2_models import AnnouncementAsset, AnnouncementDelivery, AnnouncementMedia, Attraction, DeductionLevel, DeductionRecord, DeductionType, Employee, RecognitionRecord, RecognitionAttachment, RecognitionInboxItem, RecognitionType, Role, SickLeaveRecord, StoredFile
 from app.services.organization import direct_member_ids
 from app.services.audit import write_audit
+from app.services.deduction_dates import selectable_deduction_levels
 from app.v2_watermark import watermark_image, watermark_pdf
 from app.v2_preview_cache import watermarked_preview_cache
 from app.access_policy import CIRCLE_HR_MANAGED_ROLE_CODES, HR_PERFORMANCE_REGISTER, SCOPED_HR_ROLE_CODE, scoped_hr_attraction_ids
@@ -32,7 +33,7 @@ router = APIRouter()
 
 def deduction_download_name(record: DeductionRecord, suffix: str) -> str:
     """Use event snapshots without changing the stored material or its original name."""
-    parts = (record.occurred_on, record.employee_name, record.deduction_type_name)
+    parts = (record.incident_date, record.employee_name, record.deduction_type_name)
     safe = [re.sub(r'[<>:"/\\|?*\x00-\x1f]', '-', str(value)).strip(' .') or '未记录' for value in parts]
     return '_'.join(safe) + suffix
 
@@ -96,6 +97,7 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
             for row in deduction_types
         ],
         "deduction_levels": [{"id": row.id, "code": row.code, "name": row.name, "points": float(scoring_config.level_score(db,row,day))} for row in db.query(DeductionLevel).filter(DeductionLevel.active.is_(True)).order_by(DeductionLevel.points).all()],
+        "deduction_effective_date_levels": selectable_deduction_levels(db, user),
     }
 
 

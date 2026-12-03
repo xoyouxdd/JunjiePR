@@ -1,7 +1,7 @@
 import { queueExport } from './export-tasks.js';
 // PR ranking filters and presentation.
 import { api } from './api.js';
-import { beginViewRequest } from './context.js';
+import { beginViewRequest, registerPageCleanup } from './context.js';
 import { actingNoteMarkup, esc, fmt, fmtDeduction, monthStart, portalPath, today } from './format.js';
 import { opt } from './records.js';
 import { app, state } from './state.js';
@@ -14,6 +14,132 @@ function prRankBadge(rank){return `<span class="pr-rank-badge ${rank<=3?`top-${r
 function prEmployeeCell(row,label='员工'){return `<strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)} · ${esc(row.role_name||label)}</small>${actingNoteMarkup(row)}`;}
 
 function prRecognitionCount(row,data){return `${esc(row.count)}${data.uncapped_ranking&&Number(row.score)>=5?` <small>（未封顶${fmt(row.uncapped_score)}分）</small>`:''}`;}
+
+function supervisorCount(row){
+  return row.supervisor_count?`<button type="button" class="secondary pr-supervisor-count" data-pr-supervisor="${row.employee_id}" aria-expanded="false" aria-label="查看${esc(row.employee_name)}发给主管的${row.supervisor_count}条认可">${row.supervisor_count} <span aria-hidden="true">▾</span></button>`:'0';
+}
+
+let supervisorHistorySequence=0;
+
+function supervisorDetailHistory(){
+  const entry=`${Date.now()}-${++supervisorHistorySequence}`;
+  let active,reopen,backPending=false,disposed=false;
+  const ownsEntry=()=>history.state?.prSupervisorDetail===entry;
+  let scrollRestoration;
+  function close(restorePosition=false){
+    if(!active)return;
+    const {button,host,restore}=active;
+    active=null;
+    button.setAttribute('aria-expanded','false');
+    host.remove();
+    if(restorePosition)restore();
+  }
+  function back(){
+    if(!backPending&&ownsEntry()){
+      backPending=true;
+      history.back();
+    }
+  }
+  function onPop(){
+    backPending=false;
+    if(ownsEntry()){
+      if(!active&&!reopen?.()){
+        back();
+      }
+      return;
+    }
+    close(true);
+    if(scrollRestoration!==undefined)history.scrollRestoration=scrollRestoration;
+    if(disposed)window.removeEventListener('popstate',onPop);
+  }
+  function dismiss(){
+    reopen=null;
+    close();
+    back();
+  }
+  window.addEventListener('popstate',onPop);
+  registerPageCleanup(()=>{
+    disposed=true;
+    dismiss();
+    if(!backPending)window.removeEventListener('popstate',onPop);
+  });
+  return {
+    dismiss,
+    isOpen:host=>active?.host===host,
+    toggle(button,show){
+      if(backPending)return;
+      if(active?.button===button){back();return;}
+      const previousTop=button.getBoundingClientRect().top;
+      const switching=Boolean(active);
+      close();
+      if(switching)window.scrollBy({top:button.getBoundingClientRect().top-previousTop,behavior:'instant'});
+      if(!ownsEntry()){
+        scrollRestoration=history.scrollRestoration;
+        history.scrollRestoration='manual';
+        history.pushState({...history.state,prSupervisorDetail:entry},'');
+      }
+      reopen=()=>{
+        if(!button.isConnected)return false;
+        const {scrollX,scrollY}=window;
+        const shell=button.closest('.app-shell');
+        const shellScroll=shell?.scrollTop;
+        const scroller=button.closest('.pr-ranking-wrap');
+        const tableScroll=scroller?.scrollLeft;
+        history.scrollRestoration='manual';
+        const host=show(back);
+        active={button,host,restore(){
+          button.focus({preventScroll:true});
+          if(shell)shell.scrollTop=shellScroll;
+          if(scroller)scroller.scrollLeft=tableScroll;
+          window.scrollTo({left:scrollX,top:scrollY,behavior:'instant'});
+        }};
+        return true;
+      };
+      reopen();
+    },
+  };
+}
+
+function bindSupervisorDetails(results,data,filters,isCurrent,detailHistory){
+  function show(button,close){
+    const row=data.rows.find(item=>String(item.employee_id)===button.dataset.prSupervisor);
+    const tableRow=button.closest('tr'),card=button.closest('.pr-ranking-card');
+    const host=document.createElement(tableRow?'tr':'div');
+    host.className='pr-supervisor-detail-row';
+    if(tableRow){
+      const cell=host.insertCell();
+      cell.colSpan=tableRow.cells.length;
+      tableRow.after(host);
+    }else card.append(host);
+    const container=tableRow?host.firstElementChild:host;
+    container.innerHTML=`<section class="pr-supervisor-detail" aria-label="发给主管的认可明细">
+      <div class="pr-supervisor-heading"><strong>${esc(row.employee_name)} · 发给主管</strong><button type="button" class="secondary" data-pr-close>收起</button></div>
+      <div data-pr-detail-body aria-live="polite">正在加载认可明细…</div></section>`;
+    button.setAttribute('aria-expanded','true');
+    container.querySelector('[data-pr-close]').onclick=close;
+    const body=container.querySelector('[data-pr-detail-body]');
+    const query=new URLSearchParams(filters);
+    query.set('supervisor_details_for',row.employee_id);
+    async function loadDetails(){
+      try{
+        const {records}=await api('/api/pr-rankings?'+query);
+        if(!isCurrent()||!detailHistory.isOpen(host))return;
+        if(records.length!==row.supervisor_count){
+          body.textContent='认可记录刚有更新，请重新查询榜单后再展开。';
+          return;
+        }
+        body.innerHTML=`<p class="field-hint">共 ${records.length} 条已确认认可</p><div class="pr-supervisor-records">
+          ${records.map(record=>`<div class="pr-supervisor-record"><div><strong>${esc(record.employee_name)}</strong><small>${esc(record.employee_no)}</small></div>
+          <time datetime="${esc(record.date)}">${esc(record.date)}</time><span>${esc(record.content)}</span><strong>+${fmt(record.score)} 分</strong></div>`).join('')}</div>`;
+      }catch(error){if(isCurrent()&&detailHistory.isOpen(host))body.textContent=error.message;}
+    }
+    void loadDetails();
+    return host;
+  }
+  for(const button of results.querySelectorAll('[data-pr-supervisor]')){
+    button.onclick=()=>detailHistory.toggle(button,close=>show(button,close));
+  }
+}
 
 function prRankingCards(data){
   if(data.category==='points'){
@@ -29,7 +155,7 @@ function prRankingCards(data){
     let fields=[];
     if(data.category==='overall')fields=[field('角色',esc(row.role_name)),field('小组',esc(row.group_label||'未分组')),field('加分',`+${fmt(row.recognition_score)}`,'score-positive'),field('扣分',fmtDeduction(row.deduction_score),'score-negative'),field('全勤分',fmt(row.attendance_score)),field('综合分',fmt(row.total_score),'pr-total-score')];
     else if(data.category==='absence')fields=[field('角色',esc(row.role_name)),field('小组',esc(row.group_label||'未分组')),field('登记次数',esc(row.count)),field('缺勤天数',Number(row.leave_days||0).toFixed(1)),field('扣减全勤分',fmtDeduction(row.score),'score-negative'),field('最近缺勤',esc(row.recent_date||'—'))];
-    else if(['leader','gsm_leader'].includes(data.category))fields=[field('角色',esc(row.role_name)),field('认可次数（总数）',esc(row.count)),...(data.venue_columns||[]).map(c=>field(esc(c.name),esc(row.venue_counts?.[c.key]||0))),field('累计加分',`+${fmt(row.score)}`,'score-positive'),field('最近一次认可',esc(row.recent_date||'—'))];
+    else if(['leader','gsm_leader'].includes(data.category))fields=[field('角色',esc(row.role_name)),field('认可次数（总数）',esc(row.count)),...(data.category==='gsm_leader'?[field('发给主管',supervisorCount(row))]:[]),...(data.venue_columns||[]).map(c=>field(esc(c.name),esc(row.venue_counts?.[c.key]||0))),field('累计加分',`+${fmt(row.score)}`,'score-positive'),field('最近一次认可',esc(row.recent_date||'—'))];
     else {const recognition=data.category==='recognition';fields=[field('角色',esc(row.role_name)),field('小组',esc(row.group_label||'未分组')),field('登记次数',prRecognitionCount(row,data)),field(recognition?'累计加分':'累计扣分',recognition?`+${fmt(row.score)}`:fmtDeduction(row.score),recognition?'score-positive':'score-negative'),field(recognition?'最近加分':'最近扣分',esc(row.recent_date||'—'))]}
     return `<article class="pr-ranking-card ${row.rank<=3?'pr-top-card':''}" role="listitem"><header><div>${prRankBadge(row.rank)}<span>第 ${row.rank} 名</span></div><div class="pr-card-employee">${prEmployeeCell(row,data.category==='leader'?'主管':'员工')}</div></header><dl>${fields.join('')}</dl></article>`;
   }).join('');
@@ -54,8 +180,9 @@ function prRankingTable(data){
     rows=data.rows.map(row=>`<tr class="${row.rank<=3?'pr-top-row':''}"><td>${prRankBadge(row.rank)}</td><td>${prEmployeeCell(row)}</td><td>${esc(row.role_name)}</td><td>${esc(row.group_label||'未分组')}</td><td>${row.count}</td><td>${Number(row.leave_days||0).toFixed(1)}</td><td class="score-negative">${fmtDeduction(row.score)}</td><td>${esc(row.recent_date||'—')}</td></tr>`).join('');
   }else if(['leader','gsm_leader'].includes(data.category)){
     const personLabel=data.category==='gsm_leader'?'GSM / TA GSM / AM / OM':'LEAD / TA LEAD',venues=data.venue_columns||[];
-    head=`<th>排名</th><th>${personLabel}</th><th>角色</th><th>认可次数（总数）</th>${venues.map(c=>`<th>${esc(c.name)}</th>`).join('')}<th>累计加分</th><th>最近一次认可</th>`;
-    rows=data.rows.map(row=>`<tr class="${row.rank<=3?'pr-top-row':''}"><td>${prRankBadge(row.rank)}</td><td>${prEmployeeCell(row,personLabel)}</td><td>${esc(row.role_name)}</td><td>${row.count}</td>${venues.map(c=>`<td>${esc(row.venue_counts?.[c.key]||0)}</td>`).join('')}<td class="score-positive">+${fmt(row.score)}</td><td>${esc(row.recent_date||'—')}</td></tr>`).join('');
+    const management=data.category==='gsm_leader';
+    head=`<th>排名</th><th>${personLabel}</th><th>角色</th><th>认可次数（总数）</th>${management?'<th>发给主管</th>':''}${venues.map(c=>`<th>${esc(c.name)}</th>`).join('')}<th>累计加分</th><th>最近一次认可</th>`;
+    rows=data.rows.map(row=>`<tr class="${row.rank<=3?'pr-top-row':''}"><td>${prRankBadge(row.rank)}</td><td>${prEmployeeCell(row,personLabel)}</td><td>${esc(row.role_name)}</td><td>${row.count}</td>${management?`<td>${supervisorCount(row)}</td>`:''}${venues.map(c=>`<td>${esc(row.venue_counts?.[c.key]||0)}</td>`).join('')}<td class="score-positive">+${fmt(row.score)}</td><td>${esc(row.recent_date||'—')}</td></tr>`).join('');
   }else{
     const scoreLabel=data.category==='recognition'?'累计加分':'累计扣分',dateLabel=data.category==='recognition'?'最近一次加分':'最近一次扣分';
     head=`${commonHead}<th>小组</th><th>登记次数</th><th>${scoreLabel}</th><th>${dateLabel}</th>`;
@@ -68,6 +195,7 @@ function prRankingTable(data){
 
 async function renderPrRankings(){
   const request=beginViewRequest();
+  const detailHistory=supervisorDetailHistory();
   let category='overall',sortBy='score',page=1,requestSequence=0,exportBusy=false;
   const scopedHr=state.me.role_code==='HR_CIRCLE',selectedCircle=String(state.me.attraction_id||''),canExport=['GSM','AM','OM','HR_CIRCLE'].includes(state.me.role_code);
   const canViewPoints=['GSM','AM','OM'].includes(state.me.role_code);
@@ -79,7 +207,7 @@ async function renderPrRankings(){
   app.innerHTML=`<div class="section-gap pr-ranking-page"><section class="panel"><h2>PR排名数据</h2><p data-pr-hint>${prHint}</p><form id="prFilter" class="pr-ranking-filter"><label><span data-pr-circle-label>景点圈</span><select name="attraction_id">${circleOptions}</select></label><label>开始日期<input name="start_date" type="date" value="${monthStart()}" max="${today()}" required></label><label>结束日期<input name="end_date" type="date" value="${today()}" max="${today()}" required></label><label>排名人群<select name="population"><option value="frontline">CM/TR</option>${scopedHr?'':'<option value="supervisor">LEAD</option>'}</select></label><label><span data-pr-search-label>员工搜索</span><input name="keyword" placeholder="搜索姓名或工号"></label><div class="pr-ranking-actions"><button class="primary">查询</button>${canExport?'<button type="button" id="prExport" class="secondary">导出</button>':'<span class="field-hint">TA GSM仅支持查询</span>'}</div></form></section><section class="panel pr-ranking-data"><div id="prCategoryTabs" class="pr-category-tabs">${categories.map(([key,name])=>`<button type="button" data-pr-category="${key}" class="${key===category?'active':''}">${name}</button>`).join('')}</div><div id="prSubfilters" class="pr-subfilters"></div><div id="prResults"><div class="empty">正在加载排名…</div></div></section></div>`;
   const form=document.getElementById('prFilter'),subfilters=document.getElementById('prSubfilters'),results=document.getElementById('prResults');
   const recognitionTypes=state.options.recognition_types||[],deductionTypes=state.options.deduction_types||[];
-  let scorePopulation='frontline',gsmPopulation='frontline';
+  let scorePopulation='frontline',gsmPopulation='all';
   const isIssuer=()=>['leader','gsm_leader'].includes(category);
   const rankingPage=form.closest('.pr-ranking-page');
   const configurePopulation=()=>{
@@ -106,7 +234,20 @@ async function renderPrRankings(){
   };
   const params=()=>{const qs=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));qs.set('category',category);qs.set('population',form.elements.population.value);qs.set('sort_by',sortBy);qs.set('page',String(page));qs.set('page_size','20');const subtype=subfilters.querySelector('[name=subtype_id]')?.value;if(subtype)qs.set('subtype_id',subtype);return qs};
   const updateExportState=()=>{const button=document.getElementById('prExport');if(button)button.disabled=exportBusy;};
-  const load=async()=>{if(!request.isCurrent())return;const requestId=++requestSequence;results.innerHTML='<div class="empty">正在加载排名…</div>';try{const data=await api('/api/pr-rankings?'+params());if(requestId!==requestSequence||!request.isCurrent())return;results.innerHTML=prRankingTable(data);results.querySelectorAll('[data-pr-page]').forEach(button=>button.onclick=()=>{page=Number(button.dataset.prPage);load()})}catch(error){if(requestId===requestSequence&&request.isCurrent())results.innerHTML=`<div class="error">${esc(error.message)}</div>`}};
+  const load=async()=>{
+    if(!request.isCurrent())return;
+    detailHistory.dismiss();
+    const requestId=++requestSequence, filters=params();
+    const isCurrent=()=>requestId===requestSequence&&request.isCurrent();
+    results.innerHTML='<div class="empty">正在加载排名…</div>';
+    try{
+      const data=await api('/api/pr-rankings?'+filters);
+      if(!isCurrent())return;
+      results.innerHTML=prRankingTable(data);
+      if(data.category==='gsm_leader')bindSupervisorDetails(results,data,filters,isCurrent,detailHistory);
+      results.querySelectorAll('[data-pr-page]').forEach(button=>button.onclick=()=>{page=Number(button.dataset.prPage);load();});
+    }catch(error){if(isCurrent())results.innerHTML=`<div class="error">${esc(error.message)}</div>`;}
+  };
   document.getElementById('prCategoryTabs').querySelectorAll('[data-pr-category]').forEach(button=>button.onclick=()=>{category=button.dataset.prCategory;sortBy=['leader','gsm_leader'].includes(category)?'count':'score';page=1;document.querySelectorAll('[data-pr-category]').forEach(item=>item.classList.toggle('active',item===button));configurePopulation();renderSubfilters();updateExportState();load()});
   form.onsubmit=event=>{event.preventDefault();page=1;load()};
   form.elements.attraction_id.onchange=()=>{

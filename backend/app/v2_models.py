@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.connection import Base
@@ -157,10 +158,7 @@ class EmployeeAccountChange(Base):
     undone_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
-class EmployeeLOAPeriod(Base):
-    __tablename__ = "employee_loa_periods"
-    __table_args__ = (Index("ix_employee_loa_lookup", "employee_id", "starts_on", "ends_on", "status"),)
-
+class EmployeeScoreExclusionPeriod:
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
     starts_on: Mapped[str] = mapped_column(String(10), index=True)
@@ -173,6 +171,18 @@ class EmployeeLOAPeriod(Base):
     ended_by: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
     ended_by_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class EmployeeLOAPeriod(EmployeeScoreExclusionPeriod, Base):
+    __tablename__ = "employee_loa_periods"
+    __table_args__ = (Index("ix_employee_loa_lookup", "employee_id", "starts_on", "ends_on", "status"),)
+    period_type: Mapped[str] = mapped_column(String(3), default="LOA", server_default="LOA")
+
+
+class EmployeeSTAPeriod(EmployeeScoreExclusionPeriod, Base):
+    __tablename__ = "employee_sta_periods"
+    __table_args__ = (Index("ix_employee_sta_lookup", "employee_id", "starts_on", "ends_on", "status"),)
+    period_type = "STA"
 
 
 class EmployeeRoleAssignment(Base):
@@ -1109,8 +1119,8 @@ class DeductionRecord(Base):
     points: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     scoring_policy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     occurred_on: Mapped[str] = mapped_column(String(10), index=True)
-    # Advanced dispositions use occurred_on for the effective date. Keep the
-    # original incident date for traceability and related incident workflows.
+    # occurred_on is the scoring date. Legacy records without a separate
+    # incident date used the same date for the event and scoring.
     incident_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
     deduction_month: Mapped[str] = mapped_column(String(7), index=True)
     description: Mapped[str] = mapped_column(Text)
@@ -1147,6 +1157,15 @@ class DeductionRecord(Base):
     upgrade_request_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     upgrade_role: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     upgrade_state: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+
+    @hybrid_property
+    def incident_date(self) -> str:
+        return self.incident_on or self.occurred_on
+
+    @incident_date.inplace.expression
+    @classmethod
+    def _incident_date_expression(cls):
+        return func.coalesce(cls.incident_on, cls.occurred_on)
 
 
 class DeductionOriginalUpgrade(Base):

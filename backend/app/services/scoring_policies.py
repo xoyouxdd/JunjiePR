@@ -89,13 +89,13 @@ def validate_statement_upgrade_pair(db, row, first_id=None):
     policy = json.loads(row.scoring_policy_json) if row.scoring_policy_json else None
     code = db.get(DeductionType, row.deduction_type_id).code
     group = policy['group'] if policy else sorted(upgrade_type_codes(code))
-    day = date.fromisoformat(row.occurred_on)
+    day = date.fromisoformat(row.incident_date)
     if (not first or first.id == row.id or first.employee_id != row.employee_id
             or first.status != 'active' or first.legacy_upgrade_excluded
             or not first_level or first_level.code != 'STATEMENT'
             or (own_level and own_level.code != 'STATEMENT')
             or db.get(DeductionType, first.deduction_type_id).code not in group
-            or not subtract_calendar_months(day,3).isoformat() <= first.occurred_on <= add_calendar_months(day,3).isoformat()):
+            or not subtract_calendar_months(day,3).isoformat() <= first.incident_date <= add_calendar_months(day,3).isoformat()):
         raise HTTPException(409, '关联声明条件已变化，请刷新后核对两张原声明')
     if first.upgrade_request_id:
         work = db.get(DeductionUpgradeRequest, first.upgrade_request_id)
@@ -129,7 +129,7 @@ def validate_material_repeat(db, row, *, allow_statement_upgrade=False):
         policy = dict(repeat='upgrade' if code in REPEAT_CONTROLLED_DEDUCTION_CODES else 'sum', group=sorted(upgrade_type_codes(code)))
     if policy['repeat'] != 'upgrade':
         return False
-    day = date.fromisoformat(row.occurred_on)
+    day = date.fromisoformat(row.incident_date)
     first = db.query(DeductionRecord).join(DeductionType).filter(
         DeductionRecord.employee_id == row.employee_id, DeductionRecord.id != row.id,
         DeductionType.code.in_(policy['group']), DeductionRecord.status == 'active',
@@ -137,9 +137,9 @@ def validate_material_repeat(db, row, *, allow_statement_upgrade=False):
         DeductionRecord.upgrade_request_id.is_(None),
         DeductionRecord.upgrade_state.in_(['eligible']) | DeductionRecord.upgrade_state.is_(None),
         DeductionRecord.legacy_upgrade_excluded.is_(False),
-        DeductionRecord.occurred_on >= subtract_calendar_months(day,3).isoformat(),
-        DeductionRecord.occurred_on <= add_calendar_months(day,3).isoformat(),
-    ).order_by(DeductionRecord.occurred_on, DeductionRecord.id).first()
+        DeductionRecord.incident_date >= subtract_calendar_months(day,3).isoformat(),
+        DeductionRecord.incident_date <= add_calendar_months(day,3).isoformat(),
+    ).order_by(DeductionRecord.incident_date, DeductionRecord.id).first()
     if not first:
         return False
     if allow_statement_upgrade:

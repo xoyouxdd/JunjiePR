@@ -132,7 +132,7 @@ def test_ending_loa_allows_unchanged_closed_month_and_restores_later_scores(cont
     close_month(context, "2026-09")
     close_month(context, "2026-10")
     if screen == "dedicated":
-        result = routes.create_loa_period({"employee_id": context.employee.id, "starts_on": "2026-09-01", "ends_on": "2026-10-08"}, context.request, context.db, context.user)
+        result = routes.end_loa_period(context.db.query(EmployeeLOAPeriod.id).one()[0], {"ends_on": "2026-10-08"}, context.request, context.db, context.user)
         assert result["completed"] is True
         assert result["excluded_months"] == ["2026-09", "2026-10"]
     else:
@@ -160,7 +160,7 @@ def test_ending_loa_blocks_closed_restored_month(context, screen):
     audits_before = context.db.query(AuditLog).count()
     with pytest.raises(HTTPException) as rejected:
         if screen == "dedicated":
-            routes.create_loa_period({"employee_id": context.employee.id, "starts_on": "2026-10-01", "ends_on": "2026-10-08"}, context.request, context.db, context.user)
+            routes.end_loa_period(context.db.query(EmployeeLOAPeriod.id).one()[0], {"ends_on": "2026-10-08"}, context.request, context.db, context.user)
         else:
             routes.update_employee(context.employee.id, {"employment_status": "active", "name": "不应保存"}, context.request, context.db, context.user)
     assert rejected.value.status_code == 423
@@ -248,7 +248,7 @@ def test_loa_mutations_gate_historical_snapshot_circle(context, screen, action):
         if action == "create":
             register(context, screen, "2026-09-10")
         elif action == "close" and screen == "dedicated":
-            routes.create_loa_period({"employee_id": context.employee.id, "starts_on": "2026-08-01", "ends_on": "2026-08-31"}, context.request, context.db, context.user)
+            routes.end_loa_period(context.db.query(EmployeeLOAPeriod.id).one()[0], {"ends_on": "2026-08-31"}, context.request, context.db, context.user)
         elif action == "close":
             # HR's yesterday is moved to August so its close restores September.
             old_date = routes.date

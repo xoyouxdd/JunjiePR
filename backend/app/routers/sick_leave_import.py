@@ -438,6 +438,7 @@ async def preview_sick_leave_import(
         else:
             period = db.query(EmployeeLOAPeriod).filter(
                 EmployeeLOAPeriod.employee_id == employee.id,
+                EmployeeLOAPeriod.period_type == "LOA",
                 EmployeeLOAPeriod.status != "cancelled",
                 EmployeeLOAPeriod.starts_on <= row["date"],
                 (EmployeeLOAPeriod.ends_on.is_(None) | (EmployeeLOAPeriod.ends_on >= row["date"])),
@@ -544,7 +545,7 @@ def create_single_sick_leave(
         month = start.strftime("%Y-%m")
         ensure_month_open(db, month, employee.attraction_id, "登记单人病假")
         period = db.query(EmployeeLOAPeriod).filter(
-            EmployeeLOAPeriod.employee_id == employee_id, EmployeeLOAPeriod.status != "cancelled",
+            EmployeeLOAPeriod.employee_id == employee_id, EmployeeLOAPeriod.period_type == "LOA", EmployeeLOAPeriod.status != "cancelled",
             EmployeeLOAPeriod.starts_on <= end.isoformat(),
             or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= start.isoformat()),
         ).first()
@@ -663,6 +664,7 @@ def commit_sick_leave_import(payload: dict, request: Request, db: Session = Depe
             ensure_month_open(db, month, attraction_id, "覆盖月度病假")
         loa_periods = db.query(EmployeeLOAPeriod).filter(
             EmployeeLOAPeriod.employee_id.in_(validation_ids),
+            EmployeeLOAPeriod.period_type == "LOA",
             EmployeeLOAPeriod.status != "cancelled",
         ).all()
         loa_by_employee: dict[int, list[EmployeeLOAPeriod]] = {}

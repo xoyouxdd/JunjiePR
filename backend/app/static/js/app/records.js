@@ -2,6 +2,7 @@
 import { api } from './api.js';
 import { captureViewContext } from './context.js';
 import { confirmModal } from './dialogs.js';
+import { deductionDateAction } from './deduction-dates.js';
 import { attachmentControl, imagePreviewButton } from './files.js';
 import { declarationMaterialUploader, esc, fmtDeduction, recognitionScoreNote, recognitionScoreText } from './format.js';
 import { state } from './state.js';
@@ -50,6 +51,10 @@ function recognitionEntryActions(row){
   return '';
 }
 
+function deductionEntryDates(row, separator) {
+  return row.incident_on ? `原事件 ${esc(row.incident_on)}${separator}生效 ${esc(row.occurred_on)} · 计分 ${esc(row.deduction_month)}` : esc(row.occurred_on);
+}
+
 function entryRow(row){
   if(row.record_type==='follow_up'){
     const issued=row.status==='issued'?`<br><small>${esc(row.issued_by_name)} · ${esc(row.issued_at)}</small>`:'';
@@ -66,10 +71,10 @@ function entryRow(row){
   }
   const materialNote=row.status==='pending_material'?'<br><small class="material-inline-state">待补充声明材料，暂不计分。</small>':row.material_status==='processing'?'<br><small class="material-inline-state">材料正在生成PDF，暂不计分。</small>':row.material_status==='failed'?`<br><small class="material-inline-state failed">${esc(row.material_error||'材料生成失败，请重新提交。')}</small>`:'';
   const supplement=row.available_actions.includes('supplement_material')?`<button data-entry-material-retry="${row.id}" class="secondary">补充材料</button>`:'';
-  const actions=`${supplement}${row.available_actions.includes('void')?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:''}`;
+  const actions=`${deductionDateAction(row)}${supplement}${row.available_actions.includes('void')?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:''}`;
   const uploader=declarationMaterialUploader(row);
   const submitterNote=uploader||Number(row.submitter_id)!==Number(state.me.id)?`<br><small>登记人：${esc(row.submitter_name)}</small>`:'';
-  return `<tr class="${row.status==='void'?'void-row':''}"><td>${esc(row.submitted_at)}</td><td>扣分</td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.occurred_on)}</td><td>${esc(row.deduction_type)} · ${esc(row.deduction_level)}<br>${esc(row.description)} ${attachmentControl(row.document_url,'声明PDF',row.document_preview_kind)}${submitterNote}${uploader?`<br><small>${uploader}</small>`:''}${materialNote}</td><td class="score-negative">${row.material_status==='processing'||row.material_status==='failed'?'暂不计分':fmtDeduction(row.points)}</td><td>${statusBadge(row)}</td><td>${actions}</td></tr>`;
+  return `<tr data-entry-deduction="${Number(row.id)}" class="${row.status==='void'?'void-row':''}"><td>${esc(row.submitted_at)}</td><td>扣分</td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${deductionEntryDates(row,'<br>')}</td><td>${esc(row.deduction_type)} · ${esc(row.deduction_level)}<br>${esc(row.description)} ${attachmentControl(row.document_url,'声明PDF',row.document_preview_kind)}${submitterNote}${uploader?`<br><small>${uploader}</small>`:''}${materialNote}</td><td class="score-negative">${row.material_status==='processing'||row.material_status==='failed'?'暂不计分':fmtDeduction(row.points)}</td><td>${statusBadge(row)}</td><td>${actions}</td></tr>`;
 }
 
 function entryCard(row){
@@ -90,12 +95,12 @@ function entryCard(row){
     return `<article class="work-card ${row.status==='void'?'void-row':''}"><div class="work-card-head">${person}${chip}</div><p>${esc(row.leave_start_date)} 至 ${esc(row.leave_end_date)} · ${esc(row.leave_type||'病假')} · ${Number(row.leave_days).toFixed(1)}天${sourceNote}</p><p>${esc(row.note||'无备注')} ${proof}</p><div class="work-card-actions">${actions}</div></article>`;
   }
   const supplement=row.available_actions.includes('supplement_material')?`<button data-entry-material-retry="${row.id}" class="secondary">补充材料</button>`:'';
-  const actions=`${supplement}${row.available_actions.includes('void')?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:''}`;
+  const actions=`${deductionDateAction(row)}${supplement}${row.available_actions.includes('void')?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:''}`;
   const material=row.document_url?attachmentControl(row.document_url,'查看材料',row.document_preview_kind):'';
   const points=row.material_status==='processing'||row.material_status==='failed'?'暂不计分':fmtDeduction(row.points);
   const uploader=declarationMaterialUploader(row);
   const submitterNote=uploader||Number(row.submitter_id)!==Number(state.me.id)?`<p class="field-hint">登记人：${esc(row.submitter_name)}</p>`:'';
-  return `<article class="work-card ${row.status==='void'?'void-row':''}"><div class="work-card-head">${person}${chip}</div><p>${esc(row.occurred_on)} · 扣分 · ${esc(row.deduction_type)} · ${points}</p><p>${esc(row.description)} ${material}</p>${submitterNote}${uploader?`<p class="field-hint">${uploader}</p>`:''}<div class="work-card-actions">${actions}</div></article>`;
+  return `<article data-entry-deduction="${Number(row.id)}" class="work-card ${row.status==='void'?'void-row':''}"><div class="work-card-head">${person}${chip}</div><p>扣分 · ${esc(row.deduction_level)} · ${esc(row.deduction_type)} · ${points}</p><p>${deductionEntryDates(row,' · ')}</p><p>${esc(row.description)} ${material}</p>${submitterNote}${uploader?`<p class="field-hint">${uploader}</p>`:''}<div class="work-card-actions">${actions}</div></article>`;
 }
 
 export { workItemDetailsHtml, bindWithdraw, coveredSickDisclosure, entryCard, entryRow, opt, recognitionCard, recognitionEntryActions, sameDayDuplicateBadge, splitCoveredSickRecords, statusBadge };

@@ -89,6 +89,7 @@ def deduction_payload(row: DeductionRecord, *, historical_uploader: str = "") ->
         "actual_points": float(row.points) if deduction_counts_for_score(row) else 0.0,
         "occurred_on": row.occurred_on,
         "incident_on": row.incident_on,
+        "deduction_month": row.deduction_month,
         "description": row.description,
         "submitter_id": row.submitter_id,
         "submitter_name": row.submitter_name,

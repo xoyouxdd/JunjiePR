@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 from app.services.quarterly_efficiency_points import reconcile_loa_change
-from app.v2_models import AttendanceMonthlyScore, Employee, EmployeeLOAPeriod, EmployeeMonthOrganizationSnapshot, RecognitionRecord
+from app.score_policy import SCORE_EXCLUSION_MODELS
+from app.v2_models import AttendanceMonthlyScore, Employee, EmployeeScoreExclusionPeriod, EmployeeMonthOrganizationSnapshot, RecognitionRecord
 from app.services.attendance import recalculate_attendance
 
 
@@ -25,7 +26,7 @@ MonthGate = Callable[[Session, str, int | None, str], None]
 
 @dataclass(frozen=True)
 class LOAChange:
-    period: EmployeeLOAPeriod
+    period: EmployeeScoreExclusionPeriod
     excluded_months: tuple[str, ...]
     changed_months: tuple[str, ...]
 
@@ -61,55 +62,56 @@ def open_horizon(db: Session, employee_id: int, starts_on: date, today: date, *e
     return max(candidates).replace(day=1)
 
 
-def current_open_period(db: Session, employee_id: int) -> EmployeeLOAPeriod | None:
+def current_open_period(db: Session, employee_id: int, period_type: str = "LOA") -> EmployeeScoreExclusionPeriod | None:
+    period = SCORE_EXCLUSION_MODELS[period_type]
     return (
-        db.query(EmployeeLOAPeriod)
+        db.query(period)
         .filter(
-            EmployeeLOAPeriod.employee_id == employee_id,
-            EmployeeLOAPeriod.status == "active",
-            EmployeeLOAPeriod.ends_on.is_(None),
+            period.employee_id == employee_id,
+            period.status == "active",
+            period.ends_on.is_(None),
         )
-        .order_by(EmployeeLOAPeriod.starts_on.desc(), EmployeeLOAPeriod.id.desc())
+        .order_by(period.starts_on.desc(), period.id.desc())
         .first()
     )
 
 
 def _ensure_no_overlap(
-    db: Session, employee_id: int, starts_on: date, ends_on: date | None, ignore_id: int | None = None,
+    db: Session, employee_id: int, starts_on: date, ends_on: date | None, period_type: str, ignore_id: int | None = None,
 ) -> None:
-    query = db.query(EmployeeLOAPeriod).filter(
-        EmployeeLOAPeriod.employee_id == employee_id,
-        EmployeeLOAPeriod.status != "cancelled",
-        or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= starts_on.isoformat()),
+    period = SCORE_EXCLUSION_MODELS[period_type]
+    query = db.query(period).filter(
+        period.employee_id == employee_id,
+        period.status != "cancelled",
+        or_(period.ends_on.is_(None), period.ends_on >= starts_on.isoformat()),
     )
     # None is an unbounded future, not the start date.  This also catches a
     # previously completed period that starts after the new open LOA.
     if ends_on is not None:
-        query = query.filter(EmployeeLOAPeriod.starts_on <= ends_on.isoformat())
+        query = query.filter(period.starts_on <= ends_on.isoformat())
     if ignore_id is not None:
-        query = query.filter(EmployeeLOAPeriod.id != ignore_id)
+        query = query.filter(period.id != ignore_id)
     if query.first():
-        raise HTTPException(409, "该员工在所选日期内已有LOA记录，请先修改或撤销原记录")
+        raise HTTPException(409, f"该员工在所选日期内已有{period_type}记录，请先修改或撤销原记录")
 
 
 def _changed_months(
-    db: Session, employee_id: int, horizon: date, before: set[str], after: set[str], ignore_id: int | None = None,
+    db: Session, employee_id: int, horizon: date, before: set[str], after: set[str],
+    changed_period: EmployeeScoreExclusionPeriod | None = None,
 ) -> tuple[str, ...]:
     # Two disjoint date ranges can still exclude the same score month.  Only
     # a change to the employee's combined exclusion requires reopening it.
-    query = db.query(EmployeeLOAPeriod).filter(
-        EmployeeLOAPeriod.employee_id == employee_id,
-        EmployeeLOAPeriod.status != "cancelled",
-    )
-    if ignore_id is not None:
-        query = query.filter(EmployeeLOAPeriod.id != ignore_id)
     others: set[str] = set()
-    for period in query.all():
-        others |= excluded_months(
-            date.fromisoformat(period.starts_on),
-            date.fromisoformat(period.ends_on) if period.ends_on else None,
-            horizon,
-        )
+    for model in SCORE_EXCLUSION_MODELS.values():
+        query = db.query(model).filter(model.employee_id == employee_id, model.status != "cancelled")
+        if isinstance(changed_period, model):
+            query = query.filter(model.id != changed_period.id)
+        for period in query:
+            others |= excluded_months(
+                date.fromisoformat(period.starts_on),
+                date.fromisoformat(period.ends_on) if period.ends_on else None,
+                horizon,
+            )
     return tuple(sorted((before | others) ^ (after | others)))
 
 
@@ -136,15 +138,16 @@ def _check_months(db: Session, employee: Employee, months: tuple[str, ...], oper
 def create_period(
     db: Session, employee: Employee, starts_on: date, ends_on: date | None, *,
     actor_id: int, actor_name: str, note: str | None, today: date, gate: MonthGate, operation: str = "登记LOA",
+    period_type: str = "LOA",
 ) -> LOAChange:
     if ends_on is not None and ends_on < starts_on:
-        raise HTTPException(400, "LOA结束日期不能早于进入日期")
-    _ensure_no_overlap(db, employee.id, starts_on, ends_on)
+        raise HTTPException(400, f"{period_type}结束日期不能早于进入日期")
+    _ensure_no_overlap(db, employee.id, starts_on, ends_on, period_type)
     horizon = open_horizon(db, employee.id, starts_on, today, ends_on or starts_on)
     excluded = excluded_months(starts_on, ends_on, horizon)
     changed = _changed_months(db, employee.id, horizon, set(), excluded)
     _check_months(db, employee, changed, operation, gate)
-    period = EmployeeLOAPeriod(
+    period = SCORE_EXCLUSION_MODELS[period_type](
         employee_id=employee.id, starts_on=starts_on.isoformat(), ends_on=ends_on.isoformat() if ends_on else None,
         status="active", note=note, created_by=actor_id, created_by_name=actor_name,
     )
@@ -153,20 +156,20 @@ def create_period(
 
 
 def close_period(
-    db: Session, employee: Employee, period: EmployeeLOAPeriod, ends_on: date, *,
+    db: Session, employee: Employee, period: EmployeeScoreExclusionPeriod, ends_on: date, *,
     actor_id: int, actor_name: str, today: date, gate: MonthGate, operation: str = "登记LOA结束",
     note: str | None = None, status: str = "active", cancel_if_before_start: bool = False,
 ) -> LOAChange:
     starts_on = date.fromisoformat(period.starts_on)
     cancelled = ends_on < starts_on and cancel_if_before_start
     if ends_on < starts_on and not cancelled:
-        raise HTTPException(400, "LOA结束日期不能早于进入日期")
+        raise HTTPException(400, f"{period.period_type}结束日期不能早于进入日期")
     if not cancelled:
-        _ensure_no_overlap(db, employee.id, starts_on, ends_on, period.id)
+        _ensure_no_overlap(db, employee.id, starts_on, ends_on, period.period_type, period.id)
     horizon = open_horizon(db, employee.id, starts_on, today, ends_on)
     before = excluded_months(starts_on, date.fromisoformat(period.ends_on) if period.ends_on else None, horizon)
     after = set() if cancelled else excluded_months(starts_on, ends_on, horizon)
-    changed = _changed_months(db, employee.id, horizon, before, after, period.id)
+    changed = _changed_months(db, employee.id, horizon, before, after, period)
     _check_months(db, employee, changed, operation, gate)
     period.status = "cancelled" if cancelled else status
     period.ends_on = starts_on.isoformat() if cancelled else ends_on.isoformat()
@@ -179,14 +182,14 @@ def close_period(
 
 
 def cancel_period(
-    db: Session, employee: Employee, period: EmployeeLOAPeriod, *,
+    db: Session, employee: Employee, period: EmployeeScoreExclusionPeriod, *,
     today: date, gate: MonthGate, reason: str, operation: str = "撤销LOA",
 ) -> LOAChange:
     starts_on = date.fromisoformat(period.starts_on)
     ends_on = date.fromisoformat(period.ends_on) if period.ends_on else None
     horizon = open_horizon(db, employee.id, starts_on, today, ends_on or starts_on)
     before = excluded_months(starts_on, ends_on, horizon)
-    changed = _changed_months(db, employee.id, horizon, before, set(), period.id)
+    changed = _changed_months(db, employee.id, horizon, before, set(), period)
     _check_months(db, employee, changed, operation, gate)
     period.status = "cancelled"
     period.note = f"{period.note or ''}\n撤销原因：{reason}".strip()

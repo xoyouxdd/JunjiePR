@@ -19,7 +19,7 @@ from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
                            category: str, subtype_id: int | None, keyword: str,
                            page: int, page_size: int, attraction: Attraction | None,
-                           population: str) -> dict:
+                           population: str, *, supervisor_details_for: int | None = None) -> dict:
     subtype = db.get(RecognitionType, subtype_id) if subtype_id else None
     if subtype_id and (not subtype or not subtype.active):
         raise HTTPException(400, "请选择有效认可类型")
@@ -44,6 +44,8 @@ def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
         ))
     if subtype:
         query = query.filter(RecognitionRecord.recognition_type_id == subtype.id)
+    if supervisor_details_for is not None:
+        query = query.filter(RecognitionRecord.recognizer_employee_id == supervisor_details_for)
     value = employee_number(keyword).lower()
     if value:
         # SQLite LOWER is ASCII-only. Match names with the same Unicode rules
@@ -51,14 +53,18 @@ def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
         signer_ids = [p.id for p in db.query(Employee.id, Employee.name, Employee.employee_no)
                       if value in p.name.lower() or value in p.employee_no.lower()]
         query = query.filter(Employee.id.in_(signer_ids))
-    records = query.options(load_only(
+    columns = [
         RecognitionRecord.employee_id, RecognitionRecord.employee_role_code_snapshot,
         RecognitionRecord.recognizer_employee_id, RecognitionRecord.recognizer_role_code_snapshot,
         RecognitionRecord.recognition_date, RecognitionRecord.occurred_attraction_id,
         RecognitionRecord.recognition_type_id,
         RecognitionRecord.fraction, RecognitionRecord.credited_fraction,
         RecognitionRecord.scoring_policy_json,
-    )).order_by(RecognitionRecord.recognition_date, RecognitionRecord.id).all()
+    ]
+    if supervisor_details_for is not None:
+        columns.extend((RecognitionRecord.employee_name, RecognitionRecord.employee_no,
+                        RecognitionRecord.content, RecognitionRecord.poc_reason))
+    records = query.options(load_only(*columns)).order_by(RecognitionRecord.recognition_date, RecognitionRecord.id).all()
     legacy_fixed_ids = {r.id for r in db.query(RecognitionType.id).filter(
         RecognitionType.code.in_(SPECIAL_RECOGNITION_TYPES)).all()}
     signed_records = []
@@ -94,11 +100,12 @@ def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
                      for name in EMPLOYEE_CIRCLES if name in circle_by_name]
     valid_keys = {c["key"] for c in venue_columns}
     aggregates = {}
+    supervisor_records = []
 
     def empty(employee, code):
         return {"employee_id": employee.id, "employee_no": employee.employee_no,
                 "employee_name": employee.name, "role_name": role_names.get(code, code),
-                "group_label": "", "count": 0, "score": 0, "recent_date": "",
+                "group_label": "", "count": 0, "supervisor_count": 0, "score": 0, "recent_date": "",
                 "venue_counts": {c["key"]: 0 for c in venue_columns}}
 
     # Keep the existing supervisor roster, including those with no issued cards.
@@ -130,15 +137,25 @@ def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
             continue
         if value and value not in person.name.lower() and value not in person.employee_no.lower():
             continue
+        credit = effective_recognition_credit(row)
+        if supervisor_details_for is not None:
+            if target_code == "SUPERVISOR":
+                supervisor_records.append({"id": row.id, "employee_name": row.employee_name,
+                    "employee_no": row.employee_no, "date": row.recognition_date,
+                    "content": row.poc_reason or row.content, "score": float(credit)})
+            continue
         item = aggregates.setdefault(person.id, empty(person, code))
         item["count"] += 1
-        item["score"] += effective_recognition_credit(row)
+        item["supervisor_count"] += target_code == "SUPERVISOR"
+        item["score"] += credit
         item["recent_date"] = row.recognition_date
         item["role_name"] = role_names.get(code, code)
         venue = attractions.get(row.occurred_attraction_id)
         circle = circle_by_name.get(LEGACY_CIRCLE_BY_VENUE.get(venue.name, venue.name)) if venue else None
         key = str(circle.id) if circle and str(circle.id) in valid_keys else "other"
         item["venue_counts"][key] = item["venue_counts"].get(key, 0) + 1
+    if supervisor_details_for is not None:
+        return {"records": list(reversed(supervisor_records))}
     if any("other" in r["venue_counts"] for r in aggregates.values()):
         venue_columns.append({"key": "other", "name": "其他/未注明"})
     rows = list(aggregates.values())
