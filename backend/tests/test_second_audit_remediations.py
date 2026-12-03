@@ -128,6 +128,7 @@ def test_scoped_month_score_query_matches_the_legacy_view_business_rules() -> No
             "CREATE TABLE attendance_monthly_scores (employee_id INTEGER, attendance_month TEXT, eligible INTEGER, final_score NUMERIC)",
             "CREATE TABLE deduction_records (employee_id INTEGER, deduction_month TEXT, status TEXT, points NUMERIC, upgrade_role TEXT)",
             "CREATE TABLE employee_loa_periods (employee_id INTEGER, starts_on TEXT, ends_on TEXT, status TEXT)",
+            "CREATE TABLE employee_sta_periods (employee_id INTEGER, starts_on TEXT, ends_on TEXT, status TEXT)",
         ):
             connection.execute(text(statement))
         connection.execute(text("INSERT INTO employees VALUES (1,'0000001','甲'),(2,'0000002','乙')"))
