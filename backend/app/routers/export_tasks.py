@@ -18,7 +18,7 @@ from time import monotonic, time, sleep
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import TypeAdapter, ValidationError
 from python_multipart.multipart import parse_options_header
@@ -66,6 +66,7 @@ class Job:
     headers: dict = field(default_factory=dict)
     retry_filters: dict[str, str] | None = None
     retry_task_id: str | None = None
+    report_recovery_id: str | None = None
 
     def payload(self):
         data = {"id": self.id, "label": self.label, "status": self.status,
@@ -74,6 +75,8 @@ class Job:
         if self.status == "failed" and self.retry_filters is not None:
             data["retry_filters"] = self.retry_filters
             data["retry_task_id"] = self.retry_task_id
+        if self.report_recovery_id:
+            data["report_recovery_id"] = self.report_recovery_id
         return data
 
 
@@ -314,13 +317,17 @@ def enqueue_task(job, request):
 
 
 @router.post("/export-tasks", status_code=202)
-async def create_task(request: Request, target: str, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
+async def create_task(request: Request, target: str, report_recovery_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
+                      db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     parts, label = target_kind(target)
+    if report_recovery_id and parts.path != MONTHLY_REPORT:
+        raise HTTPException(400, "恢复草稿标识仅适用于HR月报")
     scope, _ = export_scope(db, user, parts)
     size_limit = MAX_BODY if parts.path == MONTHLY_REPORT else 0
     with _lock:
         expire()
         job = reserve_task(user.id, target, label, scope)
+        job.report_recovery_id = report_recovery_id
     try:
         size = 0
         with open(Path(job.directory.name) / "request", "wb") as output:

@@ -181,14 +181,49 @@ function renderLetterList(items) {
     ${item.is_read ? '' : '<span class="badge">未读</span>'}${navIcon('chevron')}</button>`).join('');
 }
 
-function renderLetter(item, { opening = false, justLiked = false } = {}) {
-  return `<section class="guest-stack"><div class="actions"><button type="button" class="secondary" data-guest-letter-back>返回来信列表</button></div>
-    <article class="guest-paper guest-letter-detail" aria-label="游客来信原文">
-      ${item.teams?.length ? `<p class="guest-paper-meta">致谢团队　${esc(item.teams.join('、'))}</p>` : ''}
-      <h3>${esc(item.title)}</h3><p class="guest-paper-body">${esc(item.body)}</p>
-      <p class="guest-paper-meta">${esc(guestStamp(item.published_at).slice(0, 10))}${item.publisher_name ? `　${esc(item.publisher_name)} 发布` : ''}</p>
-      ${opening ? `<div class="guest-unseal" aria-hidden="true"><span class="guest-envelope"><i class="guest-envelope-sheet"></i><i class="guest-envelope-pocket"></i><i class="guest-envelope-flap"></i><i class="guest-envelope-seal"></i></span></div>` : ''}
-    </article>
+const letterEnvelopeBack = `<div class="guest-fold-envelope guest-fold-envelope-back" aria-hidden="true">
+  <span class="guest-fold-envelope-lining"></span><span class="guest-fold-flap"></span>
+</div>`;
+const letterEnvelopeFront = `<div class="guest-fold-envelope guest-fold-envelope-front" aria-hidden="true">
+  <span class="guest-fold-pocket"></span><span class="guest-fold-flap"></span>
+  <span class="guest-fold-address">致 FZ 团队</span>
+  <span class="guest-fold-stamp"><i></i></span><span class="guest-fold-seal"><i></i></span>
+</div>`;
+
+function renderLetterPaper(item, { opening, playback, staged }) {
+  const body = item.body || '';
+  const paragraphBreak = /\r?\n[\t ]*\r?\n/.exec(body);
+  const firstParagraph = paragraphBreak ? body.slice(0, paragraphBreak.index) : body;
+  const continuation = paragraphBreak ? body.slice(paragraphBreak.index + paragraphBreak[0].length) : '';
+
+  const motionClass = staged ? ' guest-letter-staged' : (opening ? ' guest-letter-opening' : '');
+  return `<article class="guest-paper guest-letter-detail${motionClass}${playback ? ' guest-letter-playback' : ''}" aria-label="游客来信原文">
+    ${opening ? letterEnvelopeBack : ''}
+    <div class="guest-fold-sheet">
+      <div class="guest-fold-face guest-fold-first">
+        ${item.teams?.length ? `<p class="guest-paper-meta">致谢团队　${esc(item.teams.join('、'))}</p>` : ''}
+        <h3 class="guest-fold-title">${esc(item.title)}</h3>
+      </div>
+      <div class="guest-fold-hinge guest-fold-middle">
+        <div class="guest-fold-face guest-fold-message"><p class="guest-paper-body">${esc(firstParagraph)}</p></div>
+        <div class="guest-fold-hinge guest-fold-last">
+          <div class="guest-fold-face guest-fold-signoff">
+            ${continuation ? `<p class="guest-paper-body">${esc(continuation)}</p>` : ''}
+            <p class="guest-paper-meta">${esc(guestStamp(item.published_at).slice(0, 10))}${item.publisher_name ? `　${esc(item.publisher_name)} 发布` : ''}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+    ${opening ? letterEnvelopeFront : ''}
+  </article>`;
+}
+
+function renderLetter(item, { opening = false, playback = false, staged = false, justLiked = false } = {}) {
+  return `<section class="guest-stack"><div class="actions">
+    <button type="button" class="secondary" data-guest-letter-back>返回来信列表</button>
+    <button type="button" class="secondary guest-letter-replay" data-guest-letter-replay>播放开信动画</button>
+  </div>
+    ${renderLetterPaper(item, { opening, playback, staged })}
     <div class="actions" aria-label="来信互动">
       <button type="button" class="secondary guest-letter-like${justLiked ? ' guest-like-celebrate' : ''}" data-guest-like aria-pressed="${item.liked ? 'true' : 'false'}">
         <svg class="guest-mickey" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
@@ -200,6 +235,24 @@ function renderLetter(item, { opening = false, justLiked = false } = {}) {
       </button>
       <button type="button" class="secondary" data-guest-save aria-pressed="${item.saved ? 'true' : 'false'}">${item.saved ? '已收藏' : '收藏'}</button>
     </div></section>`;
+}
+
+function scrollLetterIntoView(detail) {
+  const { top, bottom, height } = detail.getBoundingClientRect();
+  if (top >= 0 && bottom <= window.innerHeight) return;
+  detail.scrollIntoView({ block: height < window.innerHeight ? 'center' : 'start', behavior: 'instant' });
+}
+
+function replayLetterOpening(detail) {
+  if (!detail.querySelector('.guest-fold-envelope-back')) {
+    detail.insertAdjacentHTML('afterbegin', letterEnvelopeBack);
+    detail.insertAdjacentHTML('beforeend', letterEnvelopeFront);
+  }
+  scrollLetterIntoView(detail);
+  detail.classList.remove('guest-letter-opening', 'guest-letter-playback', 'guest-letter-staged');
+  // Flush the reset so a second click also starts at the sealed envelope.
+  void detail.offsetWidth;
+  detail.classList.add('guest-letter-opening', 'guest-letter-playback');
 }
 
 export async function renderGuestLetters() {
@@ -220,6 +273,7 @@ export async function renderGuestLetters() {
       <button type="button" data-guest-letter-tab="rewards">我的奖励</button><button type="button" data-guest-letter-tab="receipts" data-guest-receipts>我的领取记录</button>
     </nav><div class="guest-pane" data-guest-letter-content></div></section></div>`)) return;
   const host = app.querySelector('[data-guest-letter-content]');
+  const localTrial = ['local', 'test'].includes(document.body.dataset.runtimeEnvironment);
   const alive = serial => request.isCurrent() && host.isConnected && serial === sequence;
   app.querySelector('[data-guest-return]')?.addEventListener('click', () => gotoTab(launch.returnTab));
 
@@ -249,8 +303,21 @@ export async function renderGuestLetters() {
         const item = await api(path);
         if (!alive(serial)) return;
         activeItem = item;
-        currentHost.innerHTML = renderLetter(item, { opening: !item.is_read });
-        if (!item.is_read) await api(`${path}/read`, { method: 'POST' });
+        const opening = !item.is_read;
+        // In local trials, opening the unread letter is the playback gesture.
+        const playback = opening && localTrial;
+        const staged = opening && matchMedia('(max-width: 680px)').matches
+          && (playback || !matchMedia('(prefers-reduced-motion: reduce)').matches);
+        currentHost.innerHTML = renderLetter(item, { opening, playback, staged });
+        if (playback) scrollLetterIntoView(currentHost.querySelector('.guest-letter-detail'));
+        if (staged) {
+          const detail = currentHost.querySelector('.guest-letter-detail');
+          // Let the phone paint the closed envelope before starting the animation clock.
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (alive(serial)) detail.classList.replace('guest-letter-staged', 'guest-letter-opening');
+          }));
+        }
+        if (opening) await api(`${path}/read`, { method: 'POST' });
         return;
       }
       const data = await api(`${guestLetterApi}?page=${page}&page_size=20${pane === 'saved' ? '&saved=true' : ''}`);
@@ -268,7 +335,10 @@ export async function renderGuestLetters() {
   host.addEventListener('click', async event => {
     const button = event.target.closest('button');
     if (!button || !host.contains(button)) return;
-    if (button.dataset.guestLetterId) {
+    if ('guestLetterReplay' in button.dataset) {
+      const detail = host.querySelector('.guest-letter-detail');
+      if (detail) replayLetterOpening(detail);
+    } else if (button.dataset.guestLetterId) {
       selected = Number(button.dataset.guestLetterId);
       await load();
     } else if ('guestLetterBack' in button.dataset || 'guestListRetry' in button.dataset || button.dataset.guestListPage) {

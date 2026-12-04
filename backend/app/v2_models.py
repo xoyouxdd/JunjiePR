@@ -958,6 +958,22 @@ class GovernanceCase(Base):
     attraction = relationship("Attraction")
 
 
+class HRMonthlyReportArchive(Base):
+    """Immutable data revision for a calendar month and one report scope."""
+
+    __tablename__ = "hr_monthly_report_archives"
+    __table_args__ = (UniqueConstraint("month", "scope_key", "version", name="uq_hr_monthly_report_revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    month: Mapped[str] = mapped_column(String(7))
+    scope_key: Mapped[str] = mapped_column(String(20))
+    version: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(String(120), default="")
+    archived_by: Mapped[int] = mapped_column(ForeignKey("employees.id"))
+    archived_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
 class EmployeeMonthOrganizationSnapshot(Base):
     """The first approved close locks the organization context for that month."""
 

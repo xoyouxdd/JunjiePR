@@ -26,8 +26,10 @@ ARCHIVE_STATS_RELEASE_NOTE = "景点数据归档统计"
 ANNOUNCEMENT_RELEASE_NOTE = "公告修订提示"
 DECEMBER_FEATURE_VERSION = "2026.12.01.1"
 DECEMBER_FEATURE_NOTES = [ROTATION_RELEASE_NOTE, QUARTERLY_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
+DEDUCTION_RATE_VERSION = "2026.12.03.1"
 DEDUCTION_DATE_NOTE = "扣分生效日选择与更正"
 RECOGNITION_RATE_NOTE = "月度认可率与 STA 统计"
+GUEST_LETTER_OPEN_NOTE = "游客来信开信效果"
 HR_ACCOUNT_RELEASE_NOTE = "员工工号与账号变更核对"
 WAREHOUSE_ADMIN_RELEASE_NOTE = "仓库负责人交接补照待办"
 
@@ -116,7 +118,8 @@ def test_changelog_filters_by_role() -> None:
     assert "全局月结" not in cm_text
     assert "全局月结" in admin_text
     assert "POC" in gsm_text
-    assert not any(release["current"] for release in cm)
+    assert cm[0]["current"] is True
+    assert [item["summary"] for item in cm[0]["items"]] == [GUEST_LETTER_OPEN_NOTE]
     assert "公告中心阅读与操作体验升级" in cm_text
     assert gsm[0]["current"] is True
     assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is True
@@ -203,8 +206,10 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
     with TestClient(app) as client:
         login(client, "HR01", "HR123")
         admin = client.get("/api/changelog/announcement").json()
-        assert [item["summary"] for item in admin["release"]["items"]] == [RECOGNITION_RATE_NOTE]
+        assert admin == {"release": None, "read": True}
         history = client.get("/api/changelog").json()["releases"]
+        deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
+        assert [item["summary"] for item in deduction_rate["items"]] == [RECOGNITION_RATE_NOTE]
         previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)
         assert [item["summary"] for item in previous["items"]] == [
             HR_ACCOUNT_RELEASE_NOTE, ARCHIVE_STATS_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE,
@@ -218,7 +223,9 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert first["release"]["version"] == APP_VERSION
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
-        assert [item["summary"] for item in first["release"]["items"]] == [DEDUCTION_DATE_NOTE, RECOGNITION_RATE_NOTE]
+        assert [item["summary"] for item in first["release"]["items"]] == [GUEST_LETTER_OPEN_NOTE]
+        deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
+        assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE, RECOGNITION_RATE_NOTE]
         previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)
         assert [item["summary"] for item in previous["items"]] == [
             ROTATION_RELEASE_NOTE, QUARTERLY_RELEASE_NOTE, ARCHIVE_STATS_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE,
@@ -227,7 +234,10 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         login(client, "SUPTEST01")
         supervisor = client.get("/api/changelog/announcement").json()
         assert supervisor["read"] is False
-        assert [item["summary"] for item in supervisor["release"]["items"]] == [DEDUCTION_DATE_NOTE]
+        assert [item["summary"] for item in supervisor["release"]["items"]] == [GUEST_LETTER_OPEN_NOTE]
+        history = client.get("/api/changelog").json()["releases"]
+        deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
+        assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE]
         assert client.post("/api/changelog/announcement/read", json={"version": APP_VERSION}).status_code == 200
         assert client.get("/api/changelog/announcement").json()["read"] is True
         client.post("/api/logout")

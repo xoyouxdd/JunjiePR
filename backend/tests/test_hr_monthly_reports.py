@@ -90,6 +90,223 @@ def test_scope_validation_and_stale_preview():
             assert len(response.json()["report"]["circles"]) == 1
 
 
+def test_plan_matches_export_and_ignores_unselected_historical_changes():
+    from app.database.connection import SessionLocal
+    from app.v2_models import MonthClosure
+
+    prefix = "/api/hr-monthly-reports"
+    with TestClient(app) as client:
+        login(client)
+        config = {"month": "2026-01", "template": "forest", "sections": ["overview", "notes", "birthdays"], "notes": "本月演练总结"}
+        response = client.post(f"{prefix}/plan", json=config)
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        assert [page["section"] for page in plan["pages"]] == ["cover", "overview", "notes"]
+        assert [row["section"] for row in plan["skipped"]] == ["birthdays"]
+        summary = plan["report"]["summary"]
+        overview = plan["pages"][1]
+        assert overview["title"] == f'本月确认认可{summary["recognition_count"]}条'
+        assert f'{summary["employee_count"]} 人' in overview["text"]["metrics"]
+        config["plan_digest"] = plan["digest"]
+        with SessionLocal() as db:
+            db.add(MonthClosure(closure_month="2025-12", status="closed"))
+            db.commit()
+        response = client.post(f"{prefix}/export", data={"config": json.dumps(config)},
+                               files={"photos": ("excluded.png", b"not an image", "image/png")})
+        assert response.status_code == 200, response.text if not response.is_success else ""
+        with zipfile.ZipFile(BytesIO(response.content)) as archive:
+            slides = sorted(n for n in archive.namelist() if n.startswith("ppt/slides/report") and n.endswith(".xml"))
+            assert len(slides) == len(plan["pages"])
+            slide = ET.fromstring(archive.read(slides[1]))
+            runs = [element.text for element in slide.findall(".//a:t", NS)]
+            assert overview["title"] in runs
+            assert overview["text"]["metrics"].splitlines()[0] in runs
+            assert "本月演练总结".encode() in archive.read(slides[-1])
+        config["notes"] = "更新后的演练总结"
+        assert client.post(f"{prefix}/export", data={"config": json.dumps(config)}).status_code == 409
+        config["notes"] = "本月演练总结"
+        with SessionLocal() as db:
+            db.add(MonthClosure(closure_month="2026-01", status="closed"))
+            db.commit()
+        assert client.post(f"{prefix}/export", data={"config": json.dumps(config)}).status_code == 409
+        refreshed = client.post(f"{prefix}/plan", json=config).json()
+        assert refreshed["digest"] != plan["digest"]
+        assert refreshed["report"]["scoring_closed"]
+
+
+def test_meeting_brief_defaults_for_ui_and_exports_six_editable_pages():
+    prefix = "/api/hr-monthly-reports"
+    with TestClient(app) as client:
+        login(client)
+        assert client.get(f"{prefix}/options").json()["default_mode"] == "brief"
+        config = {"mode": "brief", "month": "2026-11", "meeting_notes": "完成本月遗留事项\n核对下月出勤资料"}
+        plan = client.post(f"{prefix}/plan", json=config).json()
+        assert [p["title"] for p in plan["pages"]] == [
+            "HR 月报", "本月速览", "人员与出勤", "认可与宾客反馈", "待处理事项", "下月安排",
+        ]
+        result = client.post(f"{prefix}/export", data={"config": json.dumps({**config, "plan_digest": plan["digest"]})})
+        assert result.status_code == 200
+        with zipfile.ZipFile(BytesIO(result.content)) as archive:
+            pages = [n for n in archive.namelist() if n.startswith("ppt/slides/report") and n.endswith(".xml")]
+            assert len(pages) == 6
+            text = [n.text for n in ET.fromstring(archive.read("ppt/slides/report6.xml")).findall(".//a:t", NS)]
+            assert "完成本月遗留事项" in text and "核对下月出勤资料" in text
+        too_many_lines = {**config, "meeting_notes": "待办\n" * 5}
+        assert client.post(f"{prefix}/plan", json=too_many_lines).status_code == 400
+
+
+def test_month_end_roster_cutoff_and_missing_hire_date(monkeypatch):
+    from app.database.connection import SessionLocal
+    from app.hr_monthly_report import report_data
+    from app.services import hr_report_insights
+    from app.v2_models import Attraction, Employee
+
+    monkeypatch.setattr(hr_report_insights, "business_today", lambda: date(2026, 12, 4))
+    with TestClient(app) as client:
+        login(client)
+        with SessionLocal() as db:
+            circle = db.query(Attraction).filter_by(employee_circle=True).first()
+            names = {circle.id: circle.name}
+            october = hr_report_insights.personnel_rows(db, "2026-10", names)[0]
+            december_before = hr_report_insights.personnel_rows(db, "2026-12", names)[0]
+            db.add_all([
+                Employee(employee_no="AUDIT_LATE", name="后补档案", attraction_id=circle.id,
+                         created_at=datetime(2026, 11, 2)),
+                Employee(employee_no="AUDIT_REHIRED", name="复聘员工", attraction_id=circle.id, is_active=False,
+                         hired_on="2026-10-05", terminated_on="2026-11-15", employment_history=json.dumps([
+                             {"hired_on": "2026-01-01", "terminated_on": "2026-03-01", "attraction_id": circle.id},
+                         ])),
+                Employee(employee_no="AUDIT_FUTURE", name="未到入职日", attraction_id=circle.id,
+                         hired_on="2026-12-20", created_at=datetime(2026, 12, 1)),
+            ])
+            db.commit()
+            corrected = hr_report_insights.personnel_rows(db, "2026-10", names)[0]
+            assert corrected["closing"] == october["closing"] + 1
+            assert corrected["hired"] == october["hired"] + 1
+            assert corrected["closing_unverified"] == october["closing_unverified"]
+            november = hr_report_insights.personnel_rows(db, "2026-11", names)[0]
+            assert november["closing_unverified"] > corrected["closing_unverified"]
+            december = report_data(db, "2026-12", circle.id, with_trend=False)
+            assert december["data_cutoff"] == "2026-12-04"
+            assert december["period_elapsed"] is False and december["attendance"][0]["perfect"] is None
+            assert december["personnel"][0]["hired"] == december_before["hired"]
+            assert december["personnel"][0]["closing"] == december_before["closing"]
+        assert client.post("/api/hr-monthly-reports/plan", json={"month": "2027-01", "mode": "brief"}).status_code == 400
+
+
+def test_backlog_cutoff_and_replayed_archive_revision(monkeypatch):
+    from app.database.connection import SessionLocal
+    from app.services import hr_report_insights
+    from app.v2_models import (Announcement, AnnouncementDelivery, AnnouncementTrainingConfig, AnnouncementVersion,
+                               Attraction, DeductionLevel, DeductionRecord, DeductionType, Employee,
+                               HRMonthlyReportArchive, MonthClosure, StoredFile)
+
+    monkeypatch.setattr(hr_report_insights, "business_today", lambda: date(2026, 12, 4))
+    prefix = "/api/hr-monthly-reports"
+    with TestClient(app) as client:
+        login(client)
+        with SessionLocal() as db:
+            actor = db.query(Employee).filter_by(employee_no="GSMTEST01").one()
+            employee = db.query(Employee).filter_by(employee_no="CMTEST01").one()
+            circle = db.query(Attraction).filter_by(employee_circle=True).first()
+            config = {"month": "2026-11", "attraction_id": circle.id, "mode": "brief", "archive_version": 0}
+            material = StoredFile(storage_key="hr-review/material.pdf", original_filename="测试材料.pdf", extension=".pdf",
+                                  mime_type="application/pdf", file_size=1, sha256="1"*64, uploaded_by=actor.id, status="active")
+            kind, level = db.query(DeductionType).first(), db.query(DeductionLevel).first()
+            db.add(material)
+            db.flush()
+            pending = DeductionRecord(employee_id=employee.id, employee_no=employee.employee_no, employee_name=employee.name,
+                                      employee_role_snapshot="CM", attraction_id_snapshot=circle.id, deduction_type_id=kind.id,
+                                      deduction_type_name=kind.name, deduction_level_id=level.id, deduction_level_name=level.name,
+                                      points=1, occurred_on="2026-10-18", deduction_month="2026-10", description="待补材料样例",
+                                      document_file_id=material.id, submitter_id=actor.id, submitter_name=actor.name,
+                                      submitter_role_snapshot="GSM", permission_scope_snapshot="test", status="pending_material",
+                                      material_status="missing", submitted_at=datetime(2026, 10, 18))
+            announcement = Announcement(publisher_id=actor.id, owner_id=actor.id, request_key="hr-p1-training", payload_digest="a"*64,
+                                        status="published", published_at=datetime(2026, 10, 8), current_version=2)
+            db.add_all([pending, announcement])
+            db.flush()
+            for number, published, due in [(1, datetime(2026, 10, 8), "2026-10-24"), (2, datetime(2026, 12, 2), "2026-12-09")]:
+                version = AnnouncementVersion(announcement_id=announcement.id, number=number, title="培训样例", body="测试", category="training",
+                                              scope_kind="circle", attraction_ids_json=json.dumps([circle.id]), tiers_json="[]",
+                                              confirmation_level=3, effective_on=published.date().isoformat(), due_on=due,
+                                              request_key=f"hr-p1-training-{number}", payload_digest="b"*64, created_by=actor.id, created_at=published)
+                db.add(version)
+                db.flush()
+                db.add(AnnouncementTrainingConfig(version_id=version.id, trainer_scope="all", circle_id=circle.id))
+                db.add(AnnouncementDelivery(version_id=version.id, employee_id=employee.id, employee_no=employee.employee_no,
+                                            employee_name=employee.name, attraction_id=circle.id, role_label="CM", due_on=due,
+                                            delivered_at=published, status="superseded" if number == 1 else "pending"))
+            closure = MonthClosure(closure_month="2026-11", attraction_id=circle.id, status="closed", closed_at=datetime(2026, 12, 1))
+            db.add(closure)
+            db.commit()
+
+            def preview(**overrides):
+                response = client.post(f"{prefix}/plan", json={**config, **overrides})
+                assert response.is_success, response.text
+                return response.json()
+
+            original = preview()
+            assert original["data_cutoff"] == "2026-11-30" and original["can_archive"]
+            assert original["pages"][4]["rows"][0][1:] == ["1 条", "本月 0 · 前期 1"]
+            assert original["pages"][4]["rows"][2][1:] == ["1 项", "本月 0 · 前期 1"]
+            december = preview(month="2026-12")
+            assert december["data_cutoff"] == "2026-12-04"
+            assert december["pages"][4]["rows"][2][1] == "0 项"
+            first = {**config, "plan_digest": original["digest"], "expected_archive_version": 0}
+            response = client.post(f"{prefix}/archive", json=first)
+            assert response.status_code == 201, response.text
+            assert client.post(f"{prefix}/archive", json=first).status_code == 409
+            assert preview(archive_version=None)["archive_version"] == 1
+
+            pending.status = "active"
+            pending.material_status = "ready"
+            pending.material_uploaded_at = datetime(2026, 12, 2)
+            db.commit()
+            assert preview()["pages"][4]["rows"][0][1] == "1 条"
+            assert preview(month="2026-12")["pages"][4]["rows"][0][1] == "0 条"
+
+            pending.material_uploaded_at = datetime(2026, 11, 27)
+            db.commit()
+            assert client.post(f"{prefix}/export", data={"config": json.dumps(first)}).status_code == 409
+            updated = preview()
+            assert updated["pages"][4]["rows"][0][1] == "0 条"
+            revision = {**config, "plan_digest": updated["digest"], "expected_archive_version": 1}
+            assert client.post(f"{prefix}/archive", json=revision).status_code == 400
+            response = client.post(f"{prefix}/archive", json={**revision, "revision_reason": "补录11月材料接收时间"})
+            assert response.status_code == 201, response.text
+            assert preview(archive_version=None)["archive_version"] == 2
+            restored = preview(archive_version=1)
+            assert restored["pages"][4]["rows"][0][1] == "1 条"
+            assert restored["pages"][4]["rows"][2][1] == "1 项"
+            download = client.post(f"{prefix}/export", data={"config": json.dumps({**config, "archive_version": 1, "plan_digest": restored["digest"]})})
+            assert download.is_success and "_v1.pptx" in download.headers["content-disposition"]
+            with zipfile.ZipFile(BytesIO(download.content)) as archive:
+                assert len([name for name in archive.namelist() if name.startswith("ppt/slides/report") and name.endswith(".xml")]) == 6
+
+            closure.status = "open"
+            db.commit()
+            assert preview()["can_archive"] is False
+            assert preview(archive_version=1)["digest"] == restored["digest"]
+            stale_revision = {**revision, "expected_archive_version": 2, "revision_reason": "月结已重开"}
+            assert client.post(f"{prefix}/archive", json=stale_revision).status_code == 409
+            assert db.query(HRMonthlyReportArchive).filter_by(month="2026-11", scope_key=str(circle.id)).count() == 2
+
+
+def test_recognition_coverage_deduplicates_people_and_shows_count_gap():
+    from types import SimpleNamespace
+    from app.hr_monthly_report import recognition_metrics
+
+    records = [SimpleNamespace(employee_id=eid, home_attraction_id=cid)
+               for eid, cid in [(1, 10), (1, 10), (1, 10), (2, 10), (3, 10)]]
+    metrics = recognition_metrics(records, {1: 10, 2: 20}, strict_circle=True)
+    assert metrics["recognition_coverage"] == 50
+    assert metrics["recognitions_per_employee"] == 1.5
+    assert metrics["scoring_recognition_count"] == 3
+    assert metrics["recognitions_outside_population"] == 2
+    assert recognition_metrics(records, {1: 10, 2: 20})["recognition_coverage"] == 100
+
+
 def test_unauthorized_endpoints():
     with TestClient(app) as client:
         assert client.get("/api/hr-monthly-reports/options").status_code == 401
@@ -199,19 +416,36 @@ def test_long_content_chart_clones_and_photo_reuse():
 def test_native_charts_tables_pagination_and_photos(tmp_path):
     from PIL import Image
     from openpyxl import load_workbook
+    from app.hr_monthly_layouts import export_report
     from app.routers.hr_monthly_reports import prepare_photo
     with TestClient(app) as client:
         login(client)
         data = client.get(f"/api/hr-monthly-reports/preview?month={REPORT_TEST_MONTH}").json()["report"]
     data["deductions"] = [{"attraction_name": data["circles"][0]["name"], "category": "CM", "type": "安全", "count": 11}]
-    data["recognitions"] = [{"attraction_name": data["circles"][0]["name"], "category": "TR", "type": "服务", "count": 29}]
-    data["trend"] = [{"month": "2026-07", "rate": 150}, {"month": "2026-08", "rate": None}, {"month": "2026-09", "rate": 240}]
-    row = {"employee_name": "测试员工", "employee_no": "1234567", "recognition_score": 1, "deduction_score": 2, "attendance_score": 12, "total_score": 11}
-    data["rankings"] = [{"category": "CM", "attraction_name": "测试景点圈", "rows": [{**row, "rank": i + 1} for i in range(19)]}]
+    data["recognitions"] = [
+        {"attraction_name": data["circles"][0]["name"], "category": "TR", "type": "服务", "count": 29},
+        {"attraction_name": data["circles"][0]["name"], "category": "CM", "type": "品质", "count": 9},
+    ]
+    data["trend"] = [{"month": month, "rate": rate, "draft": False, "circles": []}
+                     for month, rate in [("2026-07", 45), ("2026-08", None), ("2026-09", 80)]]
+    candidate = data["candidates"][0]
+    row = {**candidate, "employee_name": "测试员工", "employee_no": "1234567", "recognition_score": 1,
+           "deduction_score": 2, "attendance_score": 12, "total_score": 11}
+    data["rankings"] = [{"category": "CM", "attraction_name": "测试景点圈",
+                         "rows": [{**row, "employee_id": candidate["employee_id"] + i, "rank": i + 1} for i in range(19)]}]
     photo = BytesIO()
     Image.new("RGB", (800, 400), (80, 140, 80)).save(photo, "PNG")
+    nominees = {candidate["employee_id"]}
+    notes = "这是测试工作说明。\n" * 12
+    birthday = "这是测试生日祝福。\n" * 10
     for theme in ("forest", "minimal", "warm"):
-        content = build_pptx(data, theme, {"overview", "deductions", "recognitions", "recognition_stats", "rankings", "photos", "notes", "birthdays", "excellent", "closing"}, {data["candidates"][0]["employee_id"]}, "这是测试工作说明。\n" * 12, "这是测试生日祝福。\n" * 10, [prepare_photo(photo.getvalue())] * 5, "测试活动", "CONFIDENTIAL TEST")
+        sections = {"overview", "deductions", "recognitions", "recognition_stats", "rankings", "photos", "notes", "birthdays", "excellent", "closing"}
+        content = build_pptx(data, theme, sections, nominees, notes, birthday,
+                             [prepare_photo(photo.getvalue())] * 5, "测试活动", "CONFIDENTIAL TEST")
+        plan = export_report(data, theme, sections, nominees, notes, birthday,
+                             list(range(5)), "测试活动", "", preview=True)
+        chart_plan = {f"ppt/embeddings/report{index}.xlsx": page["chart"]
+                      for index, page in enumerate(plan, 1) if "chart" in page}
         target = tmp_path / f"{theme}.pptx"
         target.write_bytes(content)
         with zipfile.ZipFile(BytesIO(content)) as archive:
@@ -230,9 +464,15 @@ def test_native_charts_tables_pagination_and_photos(tmp_path):
             books = [n for n in archive.namelist() if n.endswith('.xlsx')]
             charts = [n for n in archive.namelist() if n.startswith('ppt/charts/report') and n.endswith('.xml')]
             assert len(books) == len(charts) == 4  # Overview + two classifications + trend.
-            for name in books:
+            assert set(books) == chart_plan.keys()
+            for name, preview in chart_plan.items():
                 workbook = load_workbook(BytesIO(archive.read(name)))
                 assert not any('示例' in str(c.value) for row in workbook.active for c in row)
+                for index, (label, values) in enumerate(preview["series"]):
+                    category_col, value_col = 2 * index + 1, 2 * index + 2
+                    assert workbook.active.cell(1, value_col).value == label
+                    assert [workbook.active.cell(i, category_col).value for i in range(2, len(values) + 2)] == preview["categories"]
+                    assert [workbook.active.cell(i, value_col).value for i in range(2, len(values) + 2)] == list(values)
     # Optionally retain an isolated synthetic report for visual QA, never real staff.
     if os.environ.get("HR_REPORT_QA_DIR"):
         destination = Path(os.environ["HR_REPORT_QA_DIR"])
@@ -254,7 +494,7 @@ def test_history_loa_credited_scores_and_read_only():
             original, historical = circles[:2]
             member = db.query(GroupMembership).filter_by(employee_id=employee.id).first()
             db.add(EmployeeMonthOrganizationSnapshot(employee_id=employee.id, score_month=month, attraction_id=historical.id, attraction_name=historical.name, group_id=member.group_id, group_name="封存小组", leader_name="历史组长"))
-            db.add(RecognitionRecord(employee_id=employee.id, employee_no=employee.employee_no, employee_name=employee.name, employee_role_snapshot="CM", home_attraction_id=original.id, occurred_attraction_id=original.id, recognition_date=f"{month}-12", recognition_month=month, recognition_type_id=1, recognition_type_name="安全", content="测试", recognizer_employee_id=actor.id, recognizer_name=actor.name, recognizer_role_snapshot="GSM", operator_employee_id=actor.id, operator_name=actor.name, source="manager", fraction=7, credited_fraction=2, status="confirmed"))
+            db.add(RecognitionRecord(employee_id=employee.id, employee_no=employee.employee_no, employee_name=employee.name, employee_role_snapshot="CM", home_attraction_id=original.id, occurred_attraction_id=original.id, recognition_date=f"{month}-01", recognition_month=month, recognition_type_id=1, recognition_type_name="安全", content="测试", recognizer_employee_id=actor.id, recognizer_name=actor.name, recognizer_role_snapshot="GSM", operator_employee_id=actor.id, operator_name=actor.name, source="manager", fraction=7, credited_fraction=2, status="confirmed"))
             db.commit()
             attendance_before = db.query(AttendanceMonthlyScore).count()
             report = report_data(db, month, historical.id)
@@ -263,7 +503,7 @@ def test_history_loa_credited_scores_and_read_only():
             assert report["summary"]["recognition_count"] == 0  # Event snapshot remains original circle.
             assert report_data(db, month, original.id)["summary"]["recognition_count"] == 1
             assert db.query(AttendanceMonthlyScore).count() == attendance_before
-            db.add(EmployeeLOAPeriod(employee_id=employee.id, starts_on=f"{month}-05", ends_on=None, created_by=actor.id, created_by_name=actor.name))
+            db.add(EmployeeLOAPeriod(employee_id=employee.id, starts_on=f"{month}-01", ends_on=None, created_by=actor.id, created_by_name=actor.name))
             db.commit()
             report = report_data(db, month, historical.id)
             assert report["summary"]["recognition_score"] == 0

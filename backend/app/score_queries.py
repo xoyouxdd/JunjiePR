@@ -32,12 +32,15 @@ def month_score_employee_ids(db: Session, month: str) -> list[int]:
     return [int(row[0]) for row in rows]
 
 
-def employee_month_scores(db: Session, month: str, employee_ids: Iterable[int], *, attendance_overrides: dict | None = None) -> list[dict]:
+def employee_month_scores(db: Session, month: str, employee_ids: Iterable[int], *, attendance_overrides: dict | None = None,
+                          through: str | None = None) -> list[dict]:
     """Calculate monthly scores after pushing month and employee scope into each source."""
     employee_filter, id_params = _employee_filter(employee_ids)
     if not id_params:
         return []
-    extra_params = {}
+    extra_params = {"through": through} if through else {}
+    recognition_cutoff = " AND recognition_date<=:through" if through else ""
+    deduction_cutoff = " AND occurred_on<=:through" if through else ""
     overrides = {eid: value for eid, value in (attendance_overrides or {}).items() if eid in id_params.values()}
     override_cte, override_select, override_filter = '', '', ''
     if overrides:
@@ -55,16 +58,16 @@ def employee_month_scores(db: Session, month: str, employee_ids: Iterable[int], 
             WHERE attendance_month=:month{employee_filter}{override_filter}
             {override_select}
         ), months AS (
-            SELECT employee_id FROM recognition_records WHERE recognition_month=:month{employee_filter}
+            SELECT employee_id FROM recognition_records WHERE recognition_month=:month{employee_filter}{recognition_cutoff}
             UNION SELECT employee_id FROM attendance_inputs
-            UNION SELECT employee_id FROM deduction_records WHERE deduction_month=:month{employee_filter}
+            UNION SELECT employee_id FROM deduction_records WHERE deduction_month=:month{employee_filter}{deduction_cutoff}
         ), recognition_totals AS (
             SELECT employee_id,
                    ROUND(SUM(CASE WHEN status='confirmed' THEN
                        CASE WHEN recognition_date<'2026-09-01' AND COALESCE(monthly_cap_rule_code,'') != 'configured_category' THEN fraction ELSE credited_fraction END
                        ELSE 0 END), 2) AS recognition_score
             FROM recognition_records
-            WHERE recognition_month=:month{employee_filter}
+            WHERE recognition_month=:month{employee_filter}{recognition_cutoff}
             GROUP BY employee_id
         ), attendance_totals AS (
             SELECT employee_id,
@@ -74,7 +77,7 @@ def employee_month_scores(db: Session, month: str, employee_ids: Iterable[int], 
             SELECT employee_id,
                    ROUND(SUM(CASE WHEN status='active' AND (upgrade_role IS NULL OR upgrade_role!='source_second') THEN points ELSE 0 END), 2) AS deduction_score
             FROM deduction_records
-            WHERE deduction_month=:month{employee_filter}
+            WHERE deduction_month=:month{employee_filter}{deduction_cutoff}
             GROUP BY employee_id
         )
         SELECT e.id AS employee_id, e.employee_no, e.name AS employee_name, :month AS score_month,
@@ -95,7 +98,7 @@ def employee_month_scores(db: Session, month: str, employee_ids: Iterable[int], 
     excluded_ids = {
         employee_id for (employee_id,) in db.query(Employee.id).filter(
             Employee.id.in_([row["employee_id"] for row in rows]),
-            loa_month_exclusion(Employee.id, month),
+            loa_month_exclusion(Employee.id, month, through=through),
         ).all()
     }
     for row in rows:

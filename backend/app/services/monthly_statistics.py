@@ -330,7 +330,9 @@ def statistics_payload(
     user: V2User | None = None,
     *,
     include_records: bool = False,
+    include_scores: bool = False,
     include_hierarchy: bool = True,
+    score_through: str | None = None,
     issuer_keyword: str = "",
     issuer_population: str = "frontline",
 ) -> dict:
@@ -338,7 +340,7 @@ def statistics_payload(
         month_start = date.fromisoformat(f"{month}-01")
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, "月份格式应为YYYY-MM") from exc
-    month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1]).isoformat()
+    month_end = score_through or month_start.replace(day=monthrange(month_start.year, month_start.month)[1]).isoformat()
     selected_title = (title or "").strip().upper()
     if selected_title and selected_title not in SCORED_BASE_CODES:
         raise HTTPException(400, "Title只能选择CM、TR或主管")
@@ -367,6 +369,8 @@ def statistics_payload(
     if keyword:
         keyword_value = f"%{employee_number(keyword)}%"
         candidate_query = candidate_query.filter(or_(Employee.employee_no.like(keyword_value), Employee.name.like(keyword_value)))
+    if score_through:
+        candidate_query = candidate_query.filter(or_(Employee.hired_on.is_(None), Employee.hired_on <= score_through))
     candidate_rows = candidate_query.all()
     if candidate_rows:
         # A month belongs to one scoring category: the base identity at month
@@ -403,8 +407,8 @@ def statistics_payload(
     scores_by_employee = {
         int(row["employee_id"]): row
         for row in employee_month_scores(db, month, candidate_ids, attendance_overrides={
-            eid: (row.eligible, row.final_score) for eid, row in attendance.items()
-        })
+            eid: (row.eligible, 0 if score_through else row.final_score) for eid, row in attendance.items()
+        }, through=score_through)
     }
     score_rows = []
     for employee, snapshot, current_attraction in candidate_rows:
@@ -571,11 +575,11 @@ def statistics_payload(
             1, max(1, db.query(func.count(Employee.id)).scalar()), issuer_attraction, issuer_population,
         )
         payload["issuer_keyword"] = issuer_keyword.strip()
+    if include_scores or include_records:
+        payload.update({"scores": score_rows, "archive_rows": archive_rows})
     if include_records:
         payload.update(
             {
-                "scores": score_rows,
-                "archive_rows": archive_rows,
                 "recognitions": recognition_payloads,
                 "deductions": deduction_payloads,
                 "sick_leaves": sick_leave_rows_payload,

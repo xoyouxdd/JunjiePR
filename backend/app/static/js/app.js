@@ -19,7 +19,7 @@ import { renderCircleTransfers, renderHrGroups, renderHrScores, renderLogs, rend
 import { renderHrEmployees } from './app/hr-employees.js';
 import { renderMembers } from './app/members.js';
 import { renderHrMonthlyReport } from './app/monthly-report.js';
-import { menuItems, refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
+import { gotoTab, menuItems, refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
 import { renderActionCenter, renderChangelog, renderOperations } from './app/operations.js';
 import { renderPrRankings } from './app/rankings.js';
 import { renderRegister } from './app/registration.js';
@@ -103,7 +103,12 @@ async function initializeApp(){
     }
     if(state.me.must_change_password){renderPasswordChangeRequired();return;}
     state.options=await api('/api/options');
-    startExportTasks(state.me);
+    startExportTasks(state.me, draft => {
+      if (!menuItems().some(([id]) => id === 'hrMonthlyReport')) return false;
+      state.hrReportRecovery = draft;
+      gotoTab('hrMonthlyReport');
+      return true;
+    });
     const params=statisticsDetailContext(),view=params.get('view'),items=menuItems();
     if(items.some(([id])=>id===view)||view==='changelog')state.tab=view;
     if(params.has('employee_ids')&&items.some(([id])=>id==='statistics'))state.tab='statisticsDetail';

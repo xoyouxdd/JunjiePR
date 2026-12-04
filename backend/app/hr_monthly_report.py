@@ -1,85 +1,77 @@
-"""Read-only monthly HR report data. Scoring stays owned by statistics_payload."""
-from calendar import monthrange
+"""Read-only HR reporting. Scoring stays owned by statistics_payload."""
 from collections import Counter, defaultdict
 from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import or_
 
+from app.month_closure import month_closure_scope
+from app.services.declaration_statistics import checked_month, declaration_payload
+from app.services.hr_report_insights import attendance_rows, declaration_backlog, engagement_rows, personnel_rows, report_window
+from app.services.identity import base_roles_at
 from app.services.monthly_statistics import statistics_payload
 from app.services.statistics_trends import trend_month_keys
-from app.services.declaration_statistics import declaration_payload, checked_month
-from app.month_closure import month_closure_scope
-from app.v2_models import Attraction, RecognitionRecord, DeductionRecord, EmployeeMonthOrganizationSnapshot, GroupMembership, WorkGroup, Role
-from app.services.identity import base_roles_at
+from app.v2_models import (
+    Attraction, DeductionRecord, Employee, EmployeeMonthOrganizationSnapshot,
+    GroupMembership, RecognitionRecord, Role, WorkGroup,
+)
 
 REPORT_ROLES = frozenset({"GSM", "AM", "OM", "SYSTEM_ADMIN"})
 TEMPLATES = {"forest": "管理纪要", "minimal": "数据简报", "warm": "团队月刊"}
 TEMPLATE_DESCRIPTIONS = {"forest": "正式管理汇报，重点摘要与完整表格便于核对。", "minimal": "数据分析汇报，图表比较突出，长名称自动使用明细版式。", "warm": "团队月度展示，刊物式文字与照片编排，保留完整数据。"}
-SECTIONS = {"overview": "月度概览", "deductions": "减分分类", "recognitions": "加分分类", "issuers": "认可发放", "recognition_stats": "认可统计及趋势", "groups": "小组分排名", "excellent": "优秀员工", "rankings": "PR排名", "notes": "工作与规则说明", "photos": "团队活动", "birthdays": "生日祝福", "closing": "结束页"}
+SECTIONS = {
+    "overview": "月度概览", "personnel": "人员结构与变动", "attendance": "考勤与免计分",
+    "deductions": "处分状态与分类", "recognitions": "加分分类", "issuers": "认可发放",
+    "recognition_stats": "认可统计及趋势", "engagement": "培训与宾客反馈", "groups": "小组分排名",
+    "excellent": "优秀员工", "rankings": "PR排名", "notes": "工作与规则说明",
+    "photos": "团队活动", "birthdays": "生日祝福", "closing": "结束页",
+}
+RANK_FIELDS = ("rank", "employee_id", "employee_no", "employee_name", "attraction_id", "attraction_name", "category",
+               "recognition_score", "deduction_score", "attendance_score", "total_score")
+SCORE_FIELDS = ("recognition_score", "attendance_score", "deduction_score", "total_score")
 
 
 def require_report(user):
-    # Explicit whitelist, independent from registration/review/void permissions.
     if user.role.code not in REPORT_ROLES or "HR_MONTHLY_REPORT" not in user.permissions:
         raise HTTPException(403, "无HR月报制作权限")
     return user
 
 
-def report_data(db, month, attraction_id=None, *, with_trend=True):
-    checked_month(month)
-    circles = db.query(Attraction).filter(Attraction.employee_circle.is_(True)).order_by(Attraction.id).all()
-    names = {a.id: a.name for a in circles}
-    if attraction_id is not None and attraction_id not in names:
-        raise HTTPException(400, "请选择有效景点圈")
-    ids = {attraction_id} if attraction_id is not None else set(names)
-    end = f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]:02d}"
-    # This service has its own authorization. No bypass of existing API guards.
-    stats = statistics_payload(db, month, attraction_id, user=None, include_records=True, include_hierarchy=False)
-    # The statistics page splits CM/TR and supervisors; the report covers both.
-    supervisor_stats = statistics_payload(db, month, attraction_id, None, "SUPERVISOR", user=None, include_records=True, include_hierarchy=False)
-    scores = [dict(r) for r in [*stats["scores"], *supervisor_stats["scores"]] if r["attraction_id"] in ids]
-    roles = base_roles_at(db, [r["employee_id"] for r in scores], end)
-    for r in scores:
-        r["category"] = roles[r["employee_id"]].code if roles.get(r["employee_id"]) else "OTHER"
-    recs = db.query(RecognitionRecord).filter(RecognitionRecord.recognition_month == month, RecognitionRecord.home_attraction_id.in_(ids), RecognitionRecord.status == "confirmed").all()
-    declarations = declaration_payload(db, month, attraction_id, None, None, "", "")
-    deduction_rows = [r for r in declarations["records"] if r["attraction_id"] in ids]
-    deductions = [r for r in deduction_rows if r["raw_status"] == "active"]
-    deduction_ids = {r["id"] for r in deductions}
-    deduction_objects = db.query(DeductionRecord).filter(DeductionRecord.id.in_(deduction_ids)).all() if deduction_ids else []
-    role_names = {r.name: r.code for r in db.query(Role).all()}
-    def classification(records, kind):
-        counts = Counter()
-        for r in records:
-            circle = r.home_attraction_id if kind == "recognition" else r.attraction_id_snapshot
-            category = str(r.employee_role_code_snapshot or r.employee_role_snapshot) if kind == "recognition" else str(r.employee_role_snapshot)
-            category = role_names.get(category, category)
-            category = category if category in {"CM", "TR"} else "LEAD/其他"
-            type_name = r.recognition_type_name if kind == "recognition" else r.deduction_type_name
-            counts[(circle, category, type_name)] += 1
-        return [{"attraction_name": names[c], "category": role, "type": type_name, "count": count} for (c, role, type_name), count in sorted(counts.items())]
-    issuers = Counter((r.recognizer_employee_id, r.recognizer_name) for r in recs)
-    issuer_rows = [{"employee_id": eid, "name": name, "count": n} for (eid, name), n in sorted(issuers.items(), key=lambda x: (-x[1], x[0][0]))]
-    score_circle_by_employee = {row["employee_id"]: row["attraction_id"] for row in scores}
-    population_by_circle = Counter(score_circle_by_employee.values())
-    recognition_by_circle = Counter(row.home_attraction_id for row in recs)
-    scoring_recognition_by_circle = Counter(
-        row.home_attraction_id for row in recs
-        if score_circle_by_employee.get(row.employee_id) == row.home_attraction_id
-    )
-    circle_rows = []
-    for cid in sorted(ids):
-        n = population_by_circle[cid]
-        count = scoring_recognition_by_circle[cid]
-        closure = month_closure_scope(db, month, cid)
-        circle_rows.append({"id": cid, "name": names[cid], "employee_count": n,
-                            "recognition_count": recognition_by_circle[cid], "scoring_recognition_count": count,
-                            "recognition_rate": round(count / n * 100, 2) if n else None,
-                            "closed": bool(closure and closure.status == "closed")})
-    snapshots = {r.employee_id: r for r in db.query(EmployeeMonthOrganizationSnapshot).filter(EmployeeMonthOrganizationSnapshot.score_month == month).all()}
-    memberships = {r.employee_id: r.group_id for r in db.query(GroupMembership).filter(GroupMembership.starts_on <= end, or_(GroupMembership.ends_on.is_(None), GroupMembership.ends_on >= end), GroupMembership.status == "active").order_by(GroupMembership.starts_on, GroupMembership.id).all()}
-    groups = {r.id: r for r in db.query(WorkGroup).all()}
+def report_status(data):
+    if data.get("archive_version"):
+        return f'已归档 v{data["archive_version"]}'
+    if data.get("scoring_closed"):
+        return "草稿 · 计分已月结，月报待归档"
+    if any(row["closed"] for row in data["circles"]):
+        return "草稿 · 部分景点圈未月结"
+    return "草稿 · 统计期进行中" if not data.get("period_elapsed", True) else "草稿 · 待月结"
+
+
+def report_scores(db, month, attraction_id, circle_ids, *, through=None):
+    result = [statistics_payload(db, month, attraction_id, None, title, user=None, include_scores=True,
+                                 include_hierarchy=False, score_through=through)
+              for title in (None, "SUPERVISOR")]
+    scores = {r["employee_id"]: dict(r) for item in result for r in item["scores"] if r["attraction_id"] in circle_ids}
+    excluded = {r["employee_id"]: r for item in result for r in item["loa_rows"] if r["attraction_id"] in circle_ids}
+    return list(scores.values()), excluded, [r for item in result for r in item["loa_periods"]]
+
+
+def recognition_metrics(records, score_circles, *, strict_circle=False):
+    matched = [r for r in records if r.employee_id in score_circles and (
+        not strict_circle or score_circles[r.employee_id] == r.home_attraction_id)]
+    recipients, population = len({r.employee_id for r in matched}), len(score_circles)
+    coverage = round(100 * recipients / population, 2) if population else None
+    return {"employee_count": population, "recognition_count": len(records), "scoring_recognition_count": len(matched),
+            "recognized_people": recipients, "recognition_coverage": coverage, "recognition_rate": coverage,
+            "recognitions_per_employee": round(len(matched) / population, 2) if population else None,
+            "recognitions_outside_population": len(records) - len(matched)}
+
+
+def report_groups(db, end, names, scores, snapshots):
+    memberships = {r.employee_id: r.group_id for r in db.query(GroupMembership).filter(
+        GroupMembership.starts_on <= end, or_(GroupMembership.ends_on.is_(None), GroupMembership.ends_on >= end),
+        GroupMembership.status == "active").order_by(GroupMembership.starts_on, GroupMembership.id)}
+    groups = {r.id: r for r in db.query(WorkGroup)}
     grouped = defaultdict(list)
     for r in scores:
         if r["category"] not in {"CM", "TR"}:
@@ -88,36 +80,141 @@ def report_data(db, month, attraction_id=None, *, with_trend=True):
         gid = snap.group_id if snap else memberships.get(r["employee_id"])
         if gid:
             grouped[(r["attraction_id"], gid)].append(r)
-    group_rows = []
+    rows = []
     for (cid, gid), members in grouped.items():
-        snap = next((snapshots.get(r["employee_id"]) for r in members if snapshots.get(r["employee_id"])), None)
+        snap = next((snapshots[r["employee_id"]] for r in members if r["employee_id"] in snapshots), None)
+        group = groups.get(gid)
         total = round(sum(r["total_score"] for r in members), 2)
-        group_rows.append({"group_id": gid, "name": snap.group_name if snap else groups[gid].name, "attraction_name": names[cid], "employee_count": len(members), "total_score": total, "average": round(total / len(members), 2)})
-    group_rows.sort(key=lambda r: (-r["average"], r["group_id"]))
-    rankings = []
-    for cid in sorted(ids):
+        rows.append({"group_id": gid, "name": (snap.group_name if snap else None) or (group.name if group else "未命名小组"),
+                     "attraction_name": names[cid], "employee_count": len(members), "total_score": total,
+                     "average": round(total / len(members), 2)})
+    return sorted(rows, key=lambda r: (-r["average"], r["group_id"]))
+
+
+def report_data(db, month, attraction_id=None, *, with_trend=True, trend_months=6, insights=True, details=True):
+    checked_month(month)
+    if not "0001-01" <= month <= "9998-12" or ((with_trend or insights) and month < "0002-01"):
+        raise HTTPException(400, "请选择可比较期初与历史趋势的月份")
+    window = report_window(month)
+    names = {a.id: a.name for a in db.query(Attraction).filter(Attraction.employee_circle.is_(True)).order_by(Attraction.id)}
+    if attraction_id is not None and attraction_id not in names:
+        raise HTTPException(400, "请选择有效景点圈")
+    scoped = names if attraction_id is None else {attraction_id: names[attraction_id]}
+    end = window.cutoff.isoformat()
+    scores, excluded, periods = report_scores(db, month, attraction_id, scoped, through=None if window.elapsed else end)
+    recs = db.query(RecognitionRecord).filter(RecognitionRecord.recognition_month == month,
+        RecognitionRecord.home_attraction_id.in_(scoped), RecognitionRecord.status == "confirmed",
+        RecognitionRecord.recognition_date <= window.cutoff.isoformat()).all()
+    declarations = declaration_payload(db, month, attraction_id, None, None, "", "")
+    deduction_rows = [r for r in declarations["records"] if r["attraction_id"] in scoped
+                      and (r["incident_on"] or r["occurred_on"]) <= window.cutoff.isoformat()]
+    deductions = [r for r in deduction_rows if r["raw_status"] == "active"]
+    groups_by_level = defaultdict(Counter)
+    for r in deduction_rows:
+        groups_by_level[r["attraction_id"]][(r["level_name"] or "未标明", r["business_status"])] += 1
+    score_circles = {r["employee_id"]: r["attraction_id"] for r in scores}
+    populations, recognition_by_circle = defaultdict(dict), defaultdict(list)
+    for eid, cid in score_circles.items():
+        populations[cid][eid] = cid
+    for row in recs:
+        recognition_by_circle[row.home_attraction_id].append(row)
+    sealed = Counter(r["attraction_id"] for r in scores if r["organization_basis"] == "month_close_snapshot")
+    exclusions = defaultdict(lambda: defaultdict(set))
+    for period in periods:
+        if row := excluded.get(period["employee_id"]):
+            exclusions[row["attraction_id"]][period["period_type"]].add(row["employee_id"])
+    circle_rows = []
+    for cid, name in scoped.items():
+        metrics = recognition_metrics(recognition_by_circle[cid], populations[cid], strict_circle=True)
+        loa, sta = exclusions[cid]["LOA"], exclusions[cid]["STA"]
+        circle_rows.append({"id": cid, "name": name, **metrics, "snapshot_count": sealed[cid],
+                            "current_count": metrics["employee_count"] - sealed[cid], "loa": len(loa), "sta": len(sta),
+                            "excluded": len(loa | sta), "deduction_count": sum(n for (_, status), n in groups_by_level[cid].items() if status == "已生效"),
+                            "closed": bool(month_closure_scope(db, month, cid))})
+    summary = {**recognition_metrics(recs, score_circles, strict_circle=attraction_id is not None), "deduction_count": len(deductions)}
+    summary.update({field: round(sum(r[field] for r in scores), 2) for field in SCORE_FIELDS})
+    data = {"month": month, "attraction_id": attraction_id, "scope_name": names.get(attraction_id, "全部景点圈"),
+            "generated_at": datetime.now().isoformat(timespec="seconds"), "draft": True,
+            "data_cutoff": window.cutoff.isoformat(), "period_elapsed": window.elapsed,
+            "scoring_closed": bool(circle_rows and all(r["closed"] for r in circle_rows)), "archive_version": None,
+            "organization_basis": "计分归属优先使用当月组织快照，缺快照时使用当前归属。",
+            "summary": summary, "circles": circle_rows, "loa_count": sum(r["loa"] for r in circle_rows),
+            "sta_count": sum(r["sta"] for r in circle_rows), "excluded_count": len(excluded),
+            "deduction_statuses": dict(Counter(r["business_status"] for r in deduction_rows)),
+            "warnings": ["获认可覆盖率＝获认可计分人数÷计分人数。人均认可＝纳入指标的次数÷计分人数。",
+                         "全部景点圈在报告范围内去重。分圈指标采用同圈计分人员及认可记录。",
+                         "加减分类按业务记录次数统计，实际计分单列。"]}
+    if not window.elapsed:
+        data["warnings"].append("统计期进行中。PR综合分暂不计入月末出勤分。")
+    if details:
+        roles = base_roles_at(db, list(score_circles), end)
+        snapshots = {r.employee_id: r for r in db.query(EmployeeMonthOrganizationSnapshot).filter_by(score_month=month)}
+        for r in scores:
+            role = roles.get(r["employee_id"])
+            snapshot = snapshots.get(r["employee_id"])
+            r["category"] = (snapshot.base_role_code if snapshot else None) or (role.code if role else "OTHER")
+        data.update(report_details(db, end, scoped, scores, snapshots, recs, deductions, groups_by_level))
+    if insights:
+        data["personnel"] = personnel_rows(db, month, scoped, window)
+        data["engagement"] = engagement_rows(db, month, scoped, window)
+        data["backlog"] = declaration_backlog(db, scoped, window)
+        data["attendance"] = attendance_rows(db, month, scoped, scores, excluded, window)
+        prior_month = trend_month_keys(month, 2)[0]
+        prior_scores, prior_excluded, _ = report_scores(db, prior_month, attraction_id, scoped)
+        prior_score_circles = {r["attraction_id"] for r in prior_scores} | {r["attraction_id"] for r in prior_excluded.values()}
+        prior = {r["id"]: r for r in attendance_rows(db, prior_month, scoped, prior_scores, prior_excluded)}
+        for row, circle in zip(data["attendance"], circle_rows):
+            previous = prior[row["id"]]
+            row.update({key: circle[key] for key in ("loa", "sta", "excluded")})
+            row["absence_change"] = row["absence"] - previous["absence"] if previous["absence"] or row["id"] in prior_score_circles else None
+            row["perfect_change"] = row["perfect"] - previous["perfect"] if window.elapsed and previous["eligible"] else None
+    data["trend"] = []
+    if with_trend:
+        fields = ("employee_count", "recognized_people", "recognition_coverage", "recognition_count", "deduction_count")
+        for key in trend_month_keys(month, trend_months):
+            prior = data if key == month else report_data(db, key, attraction_id, with_trend=False, insights=False, details=False)
+            data["trend"].append({"month": key, "rate": prior["summary"]["recognition_coverage"], "draft": not prior["scoring_closed"],
+                                  **{field: prior["summary"][field] for field in fields},
+                                  "circles": [{"id": row["id"], "name": row["name"], "draft": not row["closed"],
+                                               **{field: row[field] for field in fields}} for row in prior["circles"]]})
+    return data
+
+
+def report_details(db, end, names, scores, snapshots, recs, deductions, groups_by_level):
+    ids = {r["id"] for r in deductions}
+    deduction_objects = db.query(DeductionRecord).filter(DeductionRecord.id.in_(ids)).all() if ids else []
+    role_names = {r.name: r.code for r in db.query(Role)}
+
+    def classification(records, kind):
+        counts = Counter()
+        for r in records:
+            circle = r.home_attraction_id if kind == "recognition" else r.attraction_id_snapshot
+            category = str(r.employee_role_code_snapshot or r.employee_role_snapshot) if kind == "recognition" else str(r.employee_role_snapshot)
+            category = role_names.get(category, category)
+            category = category if category in {"CM", "TR"} else "LEAD/其他"
+            type_name = (r.recognition_type_name if kind == "recognition" else r.deduction_type_name) or "未标明"
+            counts[(circle, category, type_name)] += 1
+        return [{"attraction_name": names[c], "category": role, "type": kind, "count": n}
+                for (c, role, kind), n in sorted(counts.items())]
+
+    issuers = Counter(r.recognizer_employee_id for r in recs)
+    signer_names = dict(db.query(Employee.id, Employee.name).filter(Employee.id.in_(issuers)).all()) if issuers else {}
+    for r in sorted(recs, key=lambda r: (r.recognition_date, r.id), reverse=True):
+        signer_names.setdefault(r.recognizer_employee_id, r.recognizer_name)
+    rankings, candidates = [], []
+    for cid, name in names.items():
         for category, role_codes in (("CM", {"CM"}), ("TR", {"TR"}), ("LEAD", {"SUPERVISOR", "TA_SUPERVISOR"})):
             rows = [r for r in scores if r["attraction_id"] == cid and r["category"] in role_codes]
             rows.sort(key=lambda r: (-r["total_score"], r["employee_no"]))
-            rankings.append({"attraction_id": cid, "attraction_name": names[cid], "category": category, "rows": [{**r, "rank": i + 1} for i, r in enumerate(rows)]})
-    candidates = [{**r, "recommendation": "月度PR排名候选"} for ranking in rankings for r in ranking["rows"][:3]]
-    count = sum(scoring_recognition_by_circle.values())
-    population = sum(population_by_circle.values())
-    summary = {
-        **stats["summary"],
-        "employee_count": population,
-        "recognition_count": len(recs),
-        "scoring_recognition_count": count,
-        "deduction_count": len(deductions),
-        "recognition_rate": round(count / population * 100, 2) if population else None,
-    }
-    data = {"month": month, "attraction_id": attraction_id, "scope_name": names.get(attraction_id, "全部景点圈"), "generated_at": datetime.now().isoformat(timespec="seconds"), "draft": not all(r["closed"] for r in circle_rows), "organization_basis": stats["organization_basis"], "summary": summary, "circles": circle_rows, "recognitions": classification(recs, "recognition"), "deductions": classification(deduction_objects, "deduction"), "deduction_statuses": dict(Counter(r["business_status"] for r in deduction_rows)), "issuers": issuer_rows, "groups": group_rows, "rankings": rankings, "candidates": candidates, "loa_count": len([r for r in [*stats["loa_rows"], *supervisor_stats["loa_rows"]] if r["attraction_id"] in ids]), "warnings": ["未月结标为草稿；无封存快照的员工使用当前归属。", "分类图为有效记录次数，不代表实际计分。", "认可率=计分人员的确认认可次数÷计分人数×100%，可超过100%。", "发放排名按签卡人归属，不重复累计代录人。"]}
-    # Restrict score totals to real employee circles, as with the trend endpoint.
-    for field in ("recognition_score", "attendance_score", "deduction_score", "total_score"):
-        data["summary"][field] = round(sum(r[field] for r in scores), 2)
-    data["trend"] = []
-    if with_trend:
-        for key in trend_month_keys(month, 3):
-            prior = data if key == month else report_data(db, key, attraction_id, with_trend=False)
-            data["trend"].append({"month": key, "rate": prior["summary"]["recognition_rate"], "draft": prior["draft"]})
-    return data
+            ranked = [{**{field: r[field] for field in RANK_FIELDS if field != "rank"}, "category": category, "rank": index}
+                      for index, r in enumerate(rows, 1)]
+            rankings.append({"attraction_id": cid, "attraction_name": name, "category": category, "rows": ranked})
+            if ranked:
+                cutoff = ranked[min(2, len(ranked) - 1)]["total_score"]
+                candidates.extend({**r, "recommendation": "月度PR排名候选"} for r in ranked if r["total_score"] >= cutoff)
+    return {"recognitions": classification(recs, "recognition"), "deductions": classification(deduction_objects, "deduction"),
+            "deduction_breakdown": [{"circle": names[cid], "level": level, "status": status, "count": count}
+                                    for cid, counts in sorted(groups_by_level.items()) for (level, status), count in sorted(counts.items())],
+            "issuers": [{"employee_id": eid, "name": signer_names[eid], "count": count}
+                        for eid, count in sorted(issuers.items(), key=lambda item: (-item[1], item[0]))],
+            "groups": report_groups(db, end, names, scores, snapshots), "rankings": rankings, "candidates": candidates}

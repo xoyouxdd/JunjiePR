@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from openpyxl import Workbook
 from app.branding import BRAND_EN
 from app.hr_monthly_pptx import NS, ROOT, tag, xml, set_text, pack_report
+from app.hr_monthly_report import report_status
 
 EMU = 9525
 WIDTHS = {4: [110, 530, 230, 282], 5: [80, 350, 350, 160, 212], 7: [75, 265, 140, 155, 155, 155, 207]}
@@ -40,6 +41,15 @@ def chunks(rows, size):
     return [rows[i:i + size] for i in range(0, len(rows), size)]
 
 
+def chart_rows(categories, series, reverse):
+    # Keep the role buckets and colors stable when one bucket is zero.
+    if series[0][0] not in {"CM/TR", "LEAD/其他"}:
+        series = [(name, values) for name, values in series if any(v not in (None, 0) for v in values)] or series
+    if reverse:
+        return list(reversed(categories)), [(name, list(reversed(values))) for name, values in series]
+    return categories, series
+
+
 def shape(slide, name):
     for item in slide.findall(".//p:sp", NS):
         node = item.find("p:nvSpPr/p:cNvPr", NS)
@@ -49,7 +59,10 @@ def shape(slide, name):
 
 
 def put(slide, name, value):
-    set_text(shape(slide, name), str(value))
+    if isinstance(slide, dict):
+        slide["text"][name] = str(value)
+    else:
+        set_text(shape(slide, name), str(value))
 
 
 def paginate(rows, widths):
@@ -79,6 +92,7 @@ class LayoutReport:
         self.overrides = {r.get("PartName").lstrip("/"): r.get("ContentType") for r in self.types if r.tag == tag("ct", "Override")}
         self.slides, self.media = [], {}
         self.footer, self.month = f"{BRAND_EN} · {footer}", month
+        self.section_id = "cover"
 
     def add(self, layout, title, subtitle="", context="", section=""):
         source = f'ppt/slides/slide{self.layouts[layout]}.xml'
@@ -104,8 +118,16 @@ class LayoutReport:
         if not rows:
             return
         widths = WIDTHS[len(headers)]
+        if headers[0] == "景点圈" and len(headers) == 7:
+            widths = [228, 146, 146, 160, 146, 160, 166]
+        if headers[0] == "景点圈" and len(headers) == 5:
+            widths = [280, 218, 218, 218, 218]
+        if headers[0] == "月份":
+            widths = [160, 156, 176, 160, 165, 165, 170]
         if len(headers) == 4:
             widths = [90, 360, 470, 232] if headers[0] == "排名" else [120, 380, 400, 252] if headers[0] == "类别" else [330, 230, 360, 232]
+        if headers[-1] == "提名依据":
+            widths = [120, 230, 245, 557]
         pages = paginate(rows, widths)
         for index, page in enumerate(pages):
             root, _ = self.add("table" + str(len(headers)), title, subtitle + (f"  {index + 1}/{len(pages)}" if len(pages) > 1 else ""), context)
@@ -135,11 +157,7 @@ class LayoutReport:
     def chart(self, rels, categories, series, fmt="0", reverse=False):
         rel = next(r for r in rels if r.get("Type", "").endswith("/chart"))
         root = ET.fromstring(self.parts[rel.get("Target").lstrip("/")])
-        # Keep role buckets and their colors stable, even when one bucket is zero.
-        if series[0][0] not in {'CM/TR', 'LEAD/其他'} and any(any(v not in (None, 0) for v in values) for _, values in series):
-            series = [(name, values) for name, values in series if any(v not in (None, 0) for v in values)]
-        if reverse:
-            categories, series = list(reversed(categories)), [(n, list(reversed(v))) for n, v in series]
+        categories, series = chart_rows(categories, series, reverse)
         nodes = root.findall(".//c:ser", NS)
         parent = next(p for p in root.iter() if nodes[0] in list(p))
         for node in nodes[len(series):]:
@@ -177,9 +195,14 @@ class LayoutReport:
         step = next(n * exponent for n in (1, 2, 5, 10) if n * exponent >= span / 4)
         if fmt == '0':
             step = max(1, step)
+        axis_min, axis_max = math.floor(low / step) * step, math.ceil((high + .1 * span) / step) * step or step
+        if '%' in fmt:
+            axis_min, axis_max, step = 0, 100, 25
+            for element in root.findall('.//c:smooth', NS):
+                element.set('val', '0')
         for axis in root.findall(".//c:valAx", NS):
             scaling = axis.find("c:scaling", NS)
-            for key, value in (("min", math.floor(low / step) * step), ("max", math.ceil((high + .1 * span) / step) * step or step)):
+            for key, value in (("min", axis_min), ("max", axis_max)):
                 element = scaling.find(f"c:{key}", NS)
                 if element is None:
                     element = ET.SubElement(scaling, tag("c", key))
@@ -262,18 +285,56 @@ class LayoutReport:
         return pack_report(self.parts, self.slides, self.overrides, self.types)
 
 
-def export_report(data, theme, sections, excellent_ids, notes, birthday, photos, caption, label):
-    status = "草稿（未全部月结）" if data["draft"] else "已月结"
-    report = LayoutReport(theme, f"{status}  {label}", data["month"])
+class LayoutPreview(LayoutReport):
+    """Collect the same pages, text and data without packing an Office document."""
+
+    def __init__(self, theme, footer, month):
+        self.slides = []
+        self.section_id = "cover"
+
+    def add(self, layout, title, subtitle="", context="", section=""):
+        page = {"layout": layout, "section": self.section_id, "title": title, "subtitle": subtitle,
+                "context": context, "text": {}, "photos": []}
+        self.slides.append(page)
+        return page, page
+
+    def fill_table(self, root, headers, page, widths):
+        root["table"] = {"headers": headers, "rows": [row for row, _ in page]}
+
+    def chart(self, rels, categories, series, fmt="0", reverse=False):
+        categories, series = chart_rows(categories, series, reverse)
+        rels["chart"] = {"categories": categories, "series": series, "percent": "%" in fmt}
+
+    def photo(self, root, rels, photo, index):
+        root["photos"].append(photo)
+
+    def finish(self):
+        return self.slides
+
+
+def metric(value, suffix=""):
+    return f"{value}{suffix}" if value is not None else "—"
+
+
+def change(value):
+    return f"{value:+d}" if value is not None else "—"
+
+
+def export_report(data, theme, sections, excellent_ids, notes, birthday, photos, caption, label, *, reasons=None, preview=False):
+    status = report_status(data)
+    report = (LayoutPreview if preview else LayoutReport)(theme, f"{status}  {label}", data["month"])
     scope, summary = data["scope_name"], data["summary"]
     root, _ = report.add("cover", {"forest": "团队运营月报", "minimal": "团队运营数据简报", "warm": "团队月刊"}[theme], section="")
     put(root, "section", "")
     put(root, "scope", "\n".join(wrap(scope, 535, 24)))
-    put(root, "status", status)
+    put(root, "status", f'{status}\n数据截至 {data["data_cutoff"]}')
     if "overview" in sections:
-        root, rels = report.add("overview", f'本月确认认可{summary["recognition_count"]}条' if theme == 'forest' else '月度数据概览', f'{scope}  实际加分{summary["recognition_score"]}，实际扣分{summary["deduction_score"]}，LOA排除{data["loa_count"]}人', "认可率按计分人员的确认认可次数计算，可超过100%。")
+        report.section_id = "overview"
+        root, rels = report.add("overview", f'本月确认认可{summary["recognition_count"]}条' if theme == 'forest' else '月度数据概览',
+                               f'{scope}  实际加分 {summary["recognition_score"]} · 实际扣分 {summary["deduction_score"]} · 有效处分 {summary["deduction_count"]} 条',
+                               f'纳入认可指标 {summary["scoring_recognition_count"]} 条，获认可 {summary["recognized_people"]} 人。LOA {data["loa_count"]} 人，STA {data["sta_count"]} 人，免计分去重 {data["excluded_count"]} 人。')
         put(root, "hero", summary["recognition_count"])
-        put(root, "metrics", f'{summary["employee_count"]} 人\n{summary["deduction_count"]} 条有效减分\n认可率 ' + (f'{summary["recognition_rate"]}%' if summary["recognition_rate"] is not None else "不适用"))
+        put(root, "metrics", f'{summary["employee_count"]} 人\n覆盖率 {metric(summary["recognition_coverage"], "%")}\n人均 {metric(summary["recognitions_per_employee"], " 次")}')
         totals = Counter()
         for row in data["recognitions"]:
             totals[row["type"]] += row["count"]
@@ -281,7 +342,32 @@ def export_report(data, theme, sections, excellent_ids, notes, birthday, photos,
         if len(totals) > 5:
             items.append(("其他类型", sum(totals.values()) - sum(v for _, v in items)))
         report.chart(rels, [k for k, _ in items] or ["暂无认可"], [("确认认可次数", [v for _, v in items] or [0])], reverse=theme == "minimal")
+    if "personnel" in sections:
+        report.section_id = "personnel"
+        rows = data["personnel"]
+        report.tables(["景点圈", "期初", "期末", "入职", "离职", "调入 / 调出", "角色变更"],
+                      [[r["name"], r["opening"], r["closing"], r["hired"], r["departed"], f'{r["in"]} / {r["out"]}', r["role_changes"]] for r in rows],
+                      "人员结构与变动", scope, "人数按月初前一日和月末在岗口径。归属优先采用封存或有记录的调动，缺历史证据时使用当前资料。")
+        report.tables(["景点圈", "CM", "TR", "主管", "其他"],
+                      [[r["name"], *[f'{r["opening_roles"].get(role, 0)} → {r["closing_roles"].get(role, 0)}' for role in ("CM", "TR", "主管", "其他")]] for r in rows],
+                      "分角色在岗人数", "期初 → 期末", "其他包括管理等角色。人员口径与 PR 计分人数分别统计。")
+    if "attendance" in sections:
+        report.section_id = "attendance"
+        rows = data["attendance"]
+        report.tables(["景点圈", "可评全勤", "全勤", "全勤环比", "缺勤", "缺勤环比", "病假"],
+                      [[r["name"], r["eligible"], metric(r["perfect"]), change(r["perfect_change"]), r["absence"], change(r["absence_change"]), r["sick"]] for r in rows],
+                      "出勤人数与环比", scope, "同圈按人去重。全勤在统计期结束后显示，无可比值以横线显示。")
+        report.tables(["景点圈", "LOA", "STA", "免计分去重"],
+                      [[r["name"], r["loa"], r["sta"], r["excluded"]] for r in rows], "免计分人数", scope)
     for section, title in (("deductions", "减分"), ("recognitions", "加分")):
+        report.section_id = section
+        if section == "deductions" and section in sections:
+            report.tables(["景点圈", "本月待补", "前期待补", "本月审核", "前期审核"],
+                          [[r["name"], r["materials_new"], r["materials_carried"], r["reviews_new"], r["reviews_carried"]] for r in data.get("backlog", [])],
+                          "截至统计日的未结处分", scope, "本月和前期遗留分别列示。")
+            report.tables(["景点圈", "处分等级", "业务状态", "次数"],
+                          [[r["circle"], r["level"], r["status"], r["count"]] for r in data["deduction_breakdown"]],
+                          "处分状态与等级", scope, "含待补材料及审核中。沿用声明统计对升级关联记录的去重规则。")
         records = data[section]
         if section not in sections or not records:
             continue
@@ -295,29 +381,45 @@ def export_report(data, theme, sections, excellent_ids, notes, birthday, photos,
             report.chart(rels, categories, series, reverse=theme == "minimal")
         report.tables(["景点圈", "人员类别", "类型", "次数"], [[r["attraction_name"], r["category"], r["type"], r["count"]] for r in records], title + "分类明细", "有效记录次数")
     if "issuers" in sections:
+        report.section_id = "issuers"
         issuers = data['issuers']
         if all(units(r['name']) < 15 for r in issuers):
             for index, page in enumerate(chunks(issuers, 6)):
-                _, rels = report.add('issuer-chart', '认可发放排名', scope, '按签卡人归属，不重复累计代录人。')
+                _, rels = report.add('issuer-chart', '认可发放排名', scope, '按签卡人身份合并，使用员工档案姓名。')
                 report.chart(rels, [f'{index * 6 + i + 1} {r["name"]}' for i, r in enumerate(page)], [('认可发放次数', [r['count'] for r in page])], reverse=True)
         else:
             report.tables(["排名", "签卡人", "发放范围", "次数"], [[i + 1, r["name"], scope, r["count"]] for i, r in enumerate(issuers)], "认可发放排名", "按签卡人归属，不重复累计代录人")
     if "recognition_stats" in sections:
-        headers = ["景点圈", "认可数量", "统计人数", "认可率"]
-        rows = [[r["name"], r["recognition_count"], r["employee_count"], f'{r["recognition_rate"]}%' if r["recognition_rate"] is not None else "不适用"] for r in data["circles"] if r["employee_count"] or r["recognition_count"]]
-        trend = any(r["rate"] is not None for r in data["trend"])
-        pages = paginate(rows, [330,230,360,232])
-        combined = bool(trend and len(pages) == 1 and sum(h for _,h in pages[0]) <= 96)
-        if combined:
-            root, rels = report.add('stats-trend', '认可统计与趋势', scope, '认可率可超过100%；缺失月份留空，未月结月份标为草稿。')
-            report.fill_table(root, headers, pages[0], [330,230,360,232])
-        else:
-            report.tables(headers, rows, "认可统计", "认可率按计分人员的确认认可次数计算")
-        if trend:
-            if not combined:
-                _, rels = report.add("trend", "认可率趋势", scope, "同一报告范围，缺失值留空，未月结月份为草稿。")
-            report.chart(rels, [r["month"] + ("（草稿）" if r.get("draft") else "") for r in data["trend"]], [("认可率（%）", [r["rate"] for r in data["trend"]])], '0.00"%"')
+        report.section_id = "recognition_stats"
+        circles = data["circles"]
+        recognition_rows = ([{"name": "范围合计", **summary}, *circles] if data["attraction_id"] is None else circles)
+        report.tables(["景点圈", "确认次数", "纳入次数", "获认可人数", "计分人数", "覆盖率", "人均次数"],
+                      [[r["name"], r["recognition_count"], r["scoring_recognition_count"], r["recognized_people"], r["employee_count"],
+                        metric(r["recognition_coverage"], "%"), metric(r["recognitions_per_employee"])] for r in recognition_rows],
+                      "认可统计", scope, "分圈取同圈计分人员的认可。范围合计亦计入跨圈且仍在范围内的计分人员，同一人只计一次覆盖。")
+        report.tables(["景点圈", "月结状态", "封存归属", "当前归属"],
+                      [[r["name"], "已月结" if r["closed"] else "草稿", r["snapshot_count"], r["current_count"]] for r in circles],
+                      "计分人员归属核对", scope, data["organization_basis"])
+        points = data["trend"]
+        if any(r["rate"] is not None for r in points):
+            _, rels = report.add("trend", "获认可覆盖率趋势", scope, "缺失月份留空。月份后的 * 表示该报告范围未全部月结。")
+            report.chart(rels, [r["month"][2:] + ("*" if r["draft"] else "") for r in points], [("覆盖率（%）", [r["rate"] for r in points])], '0.00"%"')
+        for circle in circles:
+            series = [(p["month"], next((r for r in p["circles"] if r["id"] == circle["id"]), None)) for p in points]
+            report.tables(["月份", "覆盖率", "获认可人数", "计分人数", "确认认可", "有效处分", "月结"],
+                          [[month, metric(r["recognition_coverage"], "%"), r["recognized_people"], r["employee_count"],
+                            r["recognition_count"], r["deduction_count"], "草稿" if r["draft"] else "已月结"] for month, r in series if r],
+                          "景点圈月度趋势", circle["name"])
+    if "engagement" in sections:
+        report.section_id = "engagement"
+        report.tables(["景点圈", "应完成人数", "完成人数", "应完成项", "完成项", "宾客来信", "受表扬人数"],
+                      [[r["name"], r["training_people"], r["trained_people"], r["assigned_tasks"], r["done_tasks"], r["guest_letters"], r["praised_people"]] for r in data["engagement"]],
+                      "培训与宾客反馈", scope, "培训按应完成月份归集，无截止日时按派发月。完成指月末前完成该圈所有当月应完成项。来信按发生圈和认可日期统计。")
+        report.tables(["景点圈", "本月待完成", "前期未完成", "历史待核实"],
+                      [[r["name"], r["assigned_tasks"] - r["done_tasks"], r["training_carried"], r["training_unverified"]] for r in data["engagement"]],
+                      "截至统计日的培训未结项", scope)
     if "groups" in sections:
+        report.section_id = "groups"
         rows = data["groups"]
         context = "展示顺序沿用系统规则；月度积分不代表员工综合能力。"
         if theme == "minimal" and all(units(r["name"] + r["attraction_name"]) < 18 for r in rows):
@@ -335,8 +437,10 @@ def export_report(data, theme, sections, excellent_ids, notes, birthday, photos,
         else:
             report.tables(["顺序", "小组", "景点圈", "人数", "均分"], [[i + 1, r["name"], r["attraction_name"], r["employee_count"], f'{r["average"]:.2f}'] for i, r in enumerate(rows)], "小组分排名", scope, context)
     if "excellent" in sections:
-        selected = [r for r in data['candidates'] if r['employee_id'] in excellent_ids]
-        if all(units(r['employee_name']) < 17 and units(r['attraction_name']) < 14 for r in selected):
+        report.section_id = "excellent"
+        reasons = reasons or {}
+        selected = [r for group in data["rankings"] for r in group["rows"] if r["employee_id"] in excellent_ids]
+        if not reasons and all(units(r['employee_name']) < 17 and units(r['attraction_name']) < 14 for r in selected):
             for page in chunks(selected, 6):
                 root, _ = report.add('excellent-editorial', '优秀员工', '本月人工确认名单', '名单由制作者确认，不自动生成获奖事迹。')
                 for i in range(6):
@@ -344,17 +448,20 @@ def export_report(data, theme, sections, excellent_ids, notes, birthday, photos,
                     for key, value in {'category': r['category'] if r else '', 'name': '\n'.join(wrap(r['employee_name'],360,26)) if r else '', 'scope': r['attraction_name'] if r else ''}.items():
                         put(root, f'excellent-{key}-{i}', value)
         else:
-            report.tables(["类别", "员工", "景点圈", "名单来源"], [[r["category"], r["employee_name"], r["attraction_name"], "人工确认"] for r in selected], "优秀员工", "由制作者确认名单，不自动生成事迹")
+            report.tables(["类别", "员工", "景点圈", "提名依据"], [[r["category"], r["employee_name"], r["attraction_name"], reasons.get(r["employee_id"], "排名推荐，由制作者确认")] for r in selected], "优秀员工", "本月人工确认名单")
     if "rankings" in sections:
+        report.section_id = "rankings"
         for ranking in data["rankings"]:
             report.tables(["排名", "员工", "工号", "实际加分", "实际扣分", "全勤分", "综合分"], [[r["rank"], r["employee_name"], r["employee_no"], *[f'{r[key]:.2f}' for key in ('recognition_score', 'deduction_score', 'attendance_score', 'total_score')]] for r in ranking["rows"]], "PR排名：" + ranking["category"], ranking["attraction_name"], "沿用当月计分与排序，保留现有同分顺序。")
     for section, content, title in (("notes", notes, "工作与规则说明"), ("birthdays", birthday, "生日祝福")):
         if section in sections and content.strip():
+            report.section_id = section
             lines = wrap(content, 1120, 23)
             for index, page in enumerate(chunks(lines, 8)):
                 root, _ = report.add("text", title, f"{index + 1}/{math.ceil(len(lines) / 8)}")
                 put(root, "body", "\n".join(page))
     if "photos" in sections and photos:
+        report.section_id = "photos"
         capacity = 4 if len(photos) > 8 else 2
         for index, page in enumerate(chunks(photos, capacity)):
             layout = "photo1" if len(page) == 1 else "photo2" if len(page) == 2 else "photo4"
@@ -363,12 +470,14 @@ def export_report(data, theme, sections, excellent_ids, notes, birthday, photos,
                 report.photo(root, rels, photo, i)
             if layout == "photo1" and theme != "warm":
                 put(root, "photo-side", "\n".join(wrap(caption or "团队活动记录", 275, 23)))
-            parent = root.find("p:cSld/p:spTree", NS)
-            for item in list(parent):
-                nv = item.find("p:nvSpPr/p:cNvPr", NS)
-                if nv is not None and nv.get("name", "").startswith("photo-slot-"):
-                    parent.remove(item)
+            if not preview:
+                parent = root.find("p:cSld/p:spTree", NS)
+                for item in list(parent):
+                    nv = item.find("p:nvSpPr/p:cNvPr", NS)
+                    if nv is not None and nv.get("name", "").startswith("photo-slot-"):
+                        parent.remove(item)
     if "closing" in sections:
+        report.section_id = "closing"
         root, _ = report.add("closing", "本月报告结束")
         put(root, "closing-scope", "\n".join(wrap(scope, 1120, 30)))
         put(root, "closing-status", status)

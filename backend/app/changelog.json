@@ -1,4 +1,7 @@
 [
+  {"version": "2026.12.04.1", "date": "2026-12-04", "status": "candidate", "items": [
+    {"summary": "游客来信开信效果", "detail": "首次打开未读来信默认自动播放 1.2 秒开信动画，已读来信直接显示正文。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]}
+  ]},
   {"version": "2026.12.03.1", "date": "2026-12-03", "status": "candidate", "items": [
     {"summary": "扣分生效日选择与更正", "detail": "符合权限的登记人可核对原事件日期和扣分生效日，在允许的月份办理日期更正。", "audiences": ["SUPERVISOR", "GSM"]},
     {"summary": "月度认可率与 STA 统计", "detail": "有权查看统计的账号可核对当月已确认认可条数、参与统计人数及计算结果。", "audiences": ["GSM", "TA_GSM", "AM", "OM", "SYSTEM_ADMIN"], "permissions": ["DATA_VIEW", "DATA_EXPORT"]}

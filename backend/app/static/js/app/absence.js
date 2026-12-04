@@ -267,7 +267,7 @@ async function renderLoa(periodType='LOA'){
       const {items}=await api(endpoint);
       if(!request.isCurrent()||sequence!==loadSequence)return;
       records.classList.remove('empty');
-      records.innerHTML=items.length?`<div class="table-wrap"><table class="loa-record-table">
+      records.innerHTML=items.length?`<div class="table-wrap mobile-frozen-table" role="region" aria-label="${periodType} 近期记录表格" tabindex="0"><table class="loa-record-table">
         <thead><tr><th>员工</th><th>进入日期</th><th>结束日期</th><th>状态</th><th>备注</th><th>登记人</th><th>操作</th></tr></thead>
         <tbody>${items.map(row=>`<tr><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td>
           <td>${esc(row.starts_on)}</td><td>${row.ends_on?esc(row.ends_on):`<input type="date" value="${today()}" min="${esc(row.starts_on)}" aria-label="${esc(row.employee_name)}的结束日期" data-loa-end-date="${row.id}">`}</td>

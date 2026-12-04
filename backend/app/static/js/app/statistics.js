@@ -30,7 +30,7 @@ function managementRecognitionCounts(data){
   if(!issuers)return '';
   const venues=issuers.venue_columns||[];
   const rows=issuers.rows.map(row=>`<tr><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.role_name)}</td><td>${row.count}</td>${venues.map(column=>`<td>${row.venue_counts[column.key]||0}</td>`).join('')}<td>+${fmt(row.score)}</td></tr>`).join('');
-  return `<section class="panel"><h2>管理层认可次数</h2><p class="field-hint">按 GSM、TA GSM、AM、OM 签卡人汇总已确认认可。按签卡人所属圈筛选，无所属圈的 AM/OM 按接收人所属圈筛选；使用管理层被认可人群和签卡人搜索条件。</p><div class="table-wrap"><table data-management-recognitions><thead><tr><th>签卡人</th><th>角色</th><th>认可次数（总数）</th>${venues.map(column=>`<th>${esc(column.name)}</th>`).join('')}<th>累计加分</th></tr></thead><tbody>${rows||`<tr><td colspan="${venues.length+4}" class="empty">当前范围暂无管理层认可记录</td></tr>`}</tbody></table></div></section>`;
+  return `<section class="panel"><h2>管理层认可次数</h2><p class="field-hint">按 GSM、TA GSM、AM、OM 签卡人汇总已确认认可。按签卡人所属圈筛选，无所属圈的 AM/OM 按接收人所属圈筛选；使用管理层被认可人群和签卡人搜索条件。</p><div class="table-wrap mobile-frozen-table" role="region" aria-label="管理层认可次数汇总表格" tabindex="0"><table data-management-recognitions><thead><tr><th>签卡人</th><th>角色</th><th>认可次数（总数）</th>${venues.map(column=>`<th>${esc(column.name)}</th>`).join('')}<th>累计加分</th></tr></thead><tbody>${rows||`<tr><td colspan="${venues.length+4}" class="empty">当前范围暂无管理层认可记录</td></tr>`}</tbody></table></div></section>`;
 }
 
 function statisticsHierarchyRows(rows,emptyMessage='当前条件下暂无数据'){
@@ -231,6 +231,7 @@ function bindStatisticsHierarchy(data,form,appliedFilters,restoredBranches){
   });
   app.querySelectorAll('[data-stats-detail]').forEach(button=>button.onclick=()=>{
     const context={month:data.month,employeeIds:(button.dataset.employeeIds||'').split(',').filter(Boolean),kind:button.dataset.statsDetail,returnFilters:data.filters||{}};
+    const table=button.closest('.statistics-hierarchy-scroll');
     const list={
       filters:appliedFilters,
       formFilters:Object.fromEntries(new FormData(form)),
@@ -239,7 +240,8 @@ function bindStatisticsHierarchy(data,form,appliedFilters,restoredBranches){
       kind:context.kind,
       scrollX:window.scrollX,scrollY:window.scrollY,
       shellScroll:app.closest('.app-shell')?.scrollTop,
-      tableScroll:button.closest('.table-wrap')?.scrollLeft,
+      tableScroll:table?.scrollLeft,
+      tableScrollTop:table?.scrollTop,
     };
     openStatisticsDetail(context,list);
   });
@@ -281,7 +283,7 @@ async function renderStatistics(){
   registerPageCleanup(clearTrend);
   const saveFilters=()=>{try{localStorage.setItem(preferenceKey,JSON.stringify({month:form.elements.month.value,attraction_id:form.elements.attraction_id.value,title:form.elements.title.value,keyword:form.elements.keyword.value,issuer_population:form.elements.issuer_population?.value,issuer_keyword:form.elements.issuer_keyword?.value}))}catch(_error){}};
   const emptyMessage=formData=>{const values=Object.fromEntries(formData);if(String(values.keyword||'').trim())return '没有匹配当前姓名或员工号的参与计分人员';if(values.attraction_id)return '该景点圈本月没有参与计分人员';if(values.title)return `本月没有符合 ${values.title} 条件的参与计分人员`;return '本月尚无业务数据或参与计分人员'};
-  const load=async()=>{if(!request.isCurrent())return;clearTrend();const requestId=++loadSequence,formData=[...new FormData(form)],qs=new URLSearchParams(formData.filter(([,v])=>v)),originalText=queryButton.textContent;saveFilters();queryButton.disabled=true;queryButton.textContent='查询中…';resultsHost.innerHTML='<section class="panel"><div class="empty">正在加载统计数据…</div></section>';try{const d=await api('/api/statistics?'+qs);if(requestId!==loadSequence||!request.isCurrent())return;const selectedTitle=d.title||'',averageLabel=selectedTitle?`${selectedTitle}小组平均分`:'CM/TR小组平均分',attractionSelect=form.elements.attraction_id,attractionLabel=attractionSelect.selectedOptions[0]?.textContent||'全部',updatedLabel=d.data_updated_at||'暂无业务更新',organizationBasis=d.organization_basis||'当前组织归属';resultsHost.innerHTML=`${recognitionRateSummary(d)}<section class="panel"><h2>员工综合分</h2><p class="statistics-scope">统计范围：${esc(d.month)} · ${esc(attractionLabel)} · ${esc(selectedTitle==='SUPERVISOR'?'主管':(selectedTitle||'CM/TR全部'))}；数据更新至 ${esc(updatedLabel)}；组织口径：${esc(organizationBasis)}；平均分按小组综合分 ÷ 筛选后参与计分人数计算。</p><div class="table-wrap"><table class="statistics-hierarchy-table"><thead><tr><th>组织 / 员工</th><th>加分</th><th>扣分</th><th>全勤分</th><th>小组综合分</th><th>${esc(averageLabel)}</th></tr></thead><tbody>${statisticsHierarchyRows(d.hierarchy,emptyMessage(formData))}</tbody></table></div></section>${managementRecognitionCounts(d)}<div id="statisticsDetail"></div>`;bindStatisticsHierarchy(d,form,Object.fromEntries(formData),requestId===1?listRestore?.collapsed:undefined)}catch(error){if(requestId===loadSequence&&request.isCurrent())resultsHost.innerHTML=`<section class="panel"><div class="error">${esc(error.message)}</div></section>`}finally{if(requestId===loadSequence&&request.isCurrent()){queryButton.disabled=false;queryButton.textContent=originalText}}};
+  const load=async()=>{if(!request.isCurrent())return;clearTrend();const requestId=++loadSequence,formData=[...new FormData(form)],qs=new URLSearchParams(formData.filter(([,v])=>v)),originalText=queryButton.textContent;saveFilters();queryButton.disabled=true;queryButton.textContent='查询中…';resultsHost.innerHTML='<section class="panel"><div class="empty">正在加载统计数据…</div></section>';try{const d=await api('/api/statistics?'+qs);if(requestId!==loadSequence||!request.isCurrent())return;const selectedTitle=d.title||'',averageLabel=selectedTitle?`${selectedTitle}小组平均分`:'CM/TR小组平均分',attractionSelect=form.elements.attraction_id,attractionLabel=attractionSelect.selectedOptions[0]?.textContent||'全部',updatedLabel=d.data_updated_at||'暂无业务更新',organizationBasis=d.organization_basis||'当前组织归属';resultsHost.innerHTML=`${recognitionRateSummary(d)}<section class="panel"><h2>员工综合分</h2><p class="statistics-scope">统计范围：${esc(d.month)} · ${esc(attractionLabel)} · ${esc(selectedTitle==='SUPERVISOR'?'主管':(selectedTitle||'CM/TR全部'))}；数据更新至 ${esc(updatedLabel)}；组织口径：${esc(organizationBasis)}；平均分按小组综合分 ÷ 筛选后参与计分人数计算。</p><div class="table-wrap statistics-hierarchy-scroll" role="region" aria-label="员工综合分表格" tabindex="0"><table class="statistics-hierarchy-table"><thead><tr><th>组织 / 员工</th><th>加分</th><th>扣分</th><th>全勤分</th><th>小组综合分</th><th>${esc(averageLabel)}</th></tr></thead><tbody>${statisticsHierarchyRows(d.hierarchy,emptyMessage(formData))}</tbody></table></div></section>${managementRecognitionCounts(d)}<div id="statisticsDetail"></div>`;bindStatisticsHierarchy(d,form,Object.fromEntries(formData),requestId===1?listRestore?.collapsed:undefined)}catch(error){if(requestId===loadSequence&&request.isCurrent())resultsHost.innerHTML=`<section class="panel"><div class="error">${esc(error.message)}</div></section>`}finally{if(requestId===loadSequence&&request.isCurrent()){queryButton.disabled=false;queryButton.textContent=originalText}}};
   const loadRecentExports=async()=>{if(!canExport)return;const host=document.getElementById('recentExports');if(!request.isCurrent())return;try{const data=await api('/api/statistics/my-exports');if(!request.isCurrent())return;host.innerHTML=data.items.length?`<details class="recent-export-history"><summary><strong>本人最近景点数据导出</strong><span>${data.items.length} 条记录</span></summary><div class="table-wrap"><table class="recent-export-table"><thead><tr><th>导出时间</th><th>月份</th><th>景点圈</th><th>Title</th><th>员工搜索</th><th>员工数</th></tr></thead><tbody>${data.items.map(row=>`<tr><td data-label="导出时间">${esc(row.exported_at)}</td><td data-label="月份">${esc(row.month)}</td><td data-label="景点圈">${esc(row.attraction_name)}</td><td data-label="Title">${esc(row.title)}</td><td data-label="员工搜索">${esc(row.keyword||'无')}</td><td data-label="员工数">${row.employee_count}</td></tr>`).join('')}</tbody></table></div></details>`:'<span class="field-hint">当前账号暂无景点数据导出记录</span>'}catch(error){if(!request.isCurrent()||error?.name==='AbortError')return;host.innerHTML=`<span class="field-hint">最近导出记录暂时无法加载：${esc(error.message)}</span>`}};
   const spanLabel=app.querySelector('.trend-span'),spanSelect=document.getElementById('trendSpan'),viewButtons=[...app.querySelectorAll('[data-stats-view]')];let statsView='month';
   const drawTrend=data=>{
@@ -357,8 +359,9 @@ async function renderStatistics(){
     if(listRestore.formFilters)applyStatisticsFilters(form,listRestore.formFilters);
     const row=[...resultsHost.querySelectorAll('[data-stats-node]')].find(node=>node.dataset.statsNode===listRestore.node);
     const button=row?.querySelector('[data-stats-detail="'+CSS.escape(listRestore.kind||'')+'"]');
-    const table=button?.closest('.table-wrap');
+    const table=resultsHost.querySelector('.statistics-hierarchy-scroll');
     if(table&&listRestore.tableScroll!==undefined)table.scrollLeft=listRestore.tableScroll;
+    if(table&&listRestore.tableScrollTop!==undefined)table.scrollTop=listRestore.tableScrollTop;
     button?.focus({preventScroll:true});
     const shell=app.closest('.app-shell');
     if(shell&&listRestore.shellScroll!==undefined)shell.scrollTop=listRestore.shellScroll;

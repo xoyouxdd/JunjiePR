@@ -49,7 +49,7 @@ function trendTableHtml(data,average=false){
     const diff=prev&&row.total_score!=null&&prev.total_score!=null?row.total_score-prev.total_score:null;
     return `<tr><td>${esc(row.month)}</td><td>${row.employee_count}</td><td>${displayScore(row.recognition_score)}</td><td>${displayScore(row.attendance_score)}</td><td>${displayScore(row.deduction_score)}</td><td><strong>${displayScore(row.total_score)}</strong></td><td>${diff===null?'—':`<span class="trend-delta ${Math.abs(diff)<0.005?'flat':diff>0?'good':'bad'}">${Math.abs(diff)<0.005?'持平':`${diff>0?'↑':'↓'}${fmt(Math.abs(diff))} ${diff>0?'改善':'变差'}`}</span>`}</td><td><button type="button" class="secondary" data-trend-month="${esc(row.month)}">查看当月</button></td></tr>`;
   }).join('');
-  return `<div class="table-wrap sticky-col"><table><thead><tr><th>月份</th><th>计分人数</th><th>${average?'人均':''}认可</th><th>${average?'人均':''}出勤</th><th>${average?'人均':''}扣分</th><th>${average?'人均':''}总分</th><th>较上月</th><th>统计明细</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="table-wrap sticky-col mobile-frozen-table" role="region" aria-label="月度趋势表格" tabindex="0"><table><thead><tr><th>月份</th><th>计分人数</th><th>${average?'人均':''}认可</th><th>${average?'人均':''}出勤</th><th>${average?'人均':''}扣分</th><th>${average?'人均':''}总分</th><th>较上月</th><th>统计明细</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function trendResultsHtml(rawData,mode='total'){

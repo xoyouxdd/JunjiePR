@@ -51,7 +51,7 @@ def set_text(node, text):
         values[0].text = str(text)
         for t in values[1:]:
             t.text = ""
-TEMPLATE_VERSION = "3"
+TEMPLATE_VERSION = "6"
 
 
 def pack_report(parts, slides, overrides, content_types):
@@ -109,6 +109,6 @@ def pack_report(parts, slides, overrides, content_types):
     return result.getvalue()
 
 
-def build_pptx(data, template, sections, excellent_ids, notes, birthday, photos, photo_caption, label):
+def build_pptx(data, template, sections, excellent_ids, notes, birthday, photos, photo_caption, label, *, reasons=None):
     from app.hr_monthly_layouts import export_report
-    return export_report(data, template, sections, excellent_ids, notes, birthday, photos, photo_caption, label)
+    return export_report(data, template, sections, excellent_ids, notes, birthday, photos, photo_caption, label, reasons=reasons)
