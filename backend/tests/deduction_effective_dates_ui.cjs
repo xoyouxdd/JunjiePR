@@ -42,9 +42,10 @@ async function exercise(browser, width) {
   await page.clock.setFixedTime(new Date(2026, 11, 3, 12));
   const errors = [], requests = [], registrations = [], corrections = [], records = [];
   let closed = '', actor = 'GSM', warningRate = 5;
+  let delayedEntryRefresh;
   const entryPoints = level => level.code==='WARNING_1' ? warningRate : level.points;
   const entryToken = level => level.code==='WARNING_1'&&warningRate===7 ? 'b'.repeat(64) : token;
-  page.on('pageerror', error => errors.push(error.message));
+  page.on('pageerror', error => errors.push(error.stack || error.message));
   await page.route('**/fixture.js', route => route.fulfill({contentType:'text/javascript', body:startup}));
   const blocked = (route, month) => route.fulfill({status:423, json:{detail:{code:'MONTH_CLOSED', month, message:month+' 已月结，不能更正。'}}});
 
@@ -88,6 +89,7 @@ async function exercise(browser, width) {
     }
     if (pathname === '/api/my-entries') {
       const owner = actor==='GSM'?5:6;
+      if (query.get('start_date') === NOVEMBER && delayedEntryRefresh) await delayedEntryRefresh;
       const items = records.filter(row=>row.submitter_id===owner && (!query.get('start_date') || row.occurred_on>=query.get('start_date')) && (!query.get('end_date') || row.occurred_on<=query.get('end_date'))).map(row=>payload(row,'self'));
       return route.fulfill({json:{items,total:items.length,page:1,page_size:100}});
     }
@@ -204,11 +206,22 @@ async function exercise(browser, width) {
     await editButton(supervisorId).click();
     await chooseDate(NOVEMBER, /本条记录的月度扣分/);
     await dialog.locator('[name=reason]').fill('主管自行更正');
-    await dialog.getByRole('button',{name:'确认更正'}).click();
-    await dialog.waitFor({state:'detached'});
-
     const adminRecord = records.find(record=>record.level_code==='MEMO');
-    await open('SYSTEM_ADMIN','declarationStatistics',adminRecord.id);
+    let finishEntryRefresh;
+    delayedEntryRefresh = new Promise(resolve => { finishEntryRefresh = resolve; });
+    const entryRefresh = page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === '/api/my-entries' && url.searchParams.get('start_date') === NOVEMBER;
+    });
+    try {
+      await dialog.getByRole('button',{name:'确认更正'}).click();
+      await dialog.waitFor({state:'detached'});
+      await entryRefresh;
+      await open('SYSTEM_ADMIN','declarationStatistics',adminRecord.id);
+    } finally {
+      finishEntryRefresh();
+      delayedEntryRefresh = null;
+    }
     await page.locator('[data-declaration-record="'+adminRecord.id+'"]').getByRole('button',{name:'代为更正扣分日期'}).click();
     await chooseDate(NOVEMBER, /本条记录的月度扣分/);
     await dialog.locator('[name=reason]').fill('管理员代改');
