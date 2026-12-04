@@ -1,6 +1,7 @@
 [
   {"version": "2026.12.04.1", "date": "2026-12-04", "status": "candidate", "items": [
-    {"summary": "游客来信开信效果", "detail": "首次打开未读来信默认自动播放 1.2 秒开信动画，已读来信直接显示正文。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]}
+    {"summary": "游客来信开信效果", "detail": "首次打开未读来信默认自动播放 1.2 秒开信动画，已读来信直接显示正文。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
+    {"summary": "HR月报工作台升级", "detail": "新增六页会议简报，支持逐页预览、保存草稿和恢复导出。选定范围完成月结后可归档报告数据，并按归档版本制作及导出PPTX。", "audiences": ["GSM", "AM", "OM", "SYSTEM_ADMIN"], "permissions": ["HR_MONTHLY_REPORT"]}
   ]},
   {"version": "2026.12.03.1", "date": "2026-12-03", "status": "candidate", "items": [
     {"summary": "扣分生效日选择与更正", "detail": "符合权限的登记人可核对原事件日期和扣分生效日，在允许的月份办理日期更正。", "audiences": ["SUPERVISOR", "GSM"]},

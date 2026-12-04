@@ -30,6 +30,7 @@ DEDUCTION_RATE_VERSION = "2026.12.03.1"
 DEDUCTION_DATE_NOTE = "扣分生效日选择与更正"
 RECOGNITION_RATE_NOTE = "月度认可率与 STA 统计"
 GUEST_LETTER_OPEN_NOTE = "游客来信开信效果"
+HR_REPORT_WORKBENCH_NOTE = "HR月报工作台升级"
 HR_ACCOUNT_RELEASE_NOTE = "员工工号与账号变更核对"
 WAREHOUSE_ADMIN_RELEASE_NOTE = "仓库负责人交接补照待办"
 
@@ -135,7 +136,8 @@ def test_changelog_filters_by_role() -> None:
     assert "手机底部栏按角色放常用功能" in cm_text
     assert "新增HR月报制作与PPTX导出" not in cm_text
     assert "新增HR月报制作与PPTX导出" in admin_text
-    assert not any(release["current"] for release in admin)
+    assert admin[0]["current"] is True
+    assert [item["summary"] for item in admin[0]["items"]] == [HR_REPORT_WORKBENCH_NOTE]
     assert december_feature_summaries(admin) == [HR_ACCOUNT_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
     assert [item["summary"] for release in admin if release["version"] == "2026.11.24.2" for item in release["items"]] == [
         WAREHOUSE_ADMIN_RELEASE_NOTE,
@@ -206,7 +208,9 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
     with TestClient(app) as client:
         login(client, "HR01", "HR123")
         admin = client.get("/api/changelog/announcement").json()
-        assert admin == {"release": None, "read": True}
+        assert admin["read"] is False
+        assert admin["release"]["version"] == APP_VERSION
+        assert [item["summary"] for item in admin["release"]["items"]] == [HR_REPORT_WORKBENCH_NOTE]
         history = client.get("/api/changelog").json()["releases"]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [RECOGNITION_RATE_NOTE]
@@ -223,7 +227,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert first["release"]["version"] == APP_VERSION
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
-        assert [item["summary"] for item in first["release"]["items"]] == [GUEST_LETTER_OPEN_NOTE]
+        assert [item["summary"] for item in first["release"]["items"]] == [GUEST_LETTER_OPEN_NOTE, HR_REPORT_WORKBENCH_NOTE]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE, RECOGNITION_RATE_NOTE]
         previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)
@@ -342,6 +346,16 @@ def test_current_monthly_report_fix_requires_role_and_permission() -> None:
         assert item_visible(item, role, {"HR_MONTHLY_REPORT"})
         assert not item_visible(item, role, set())
     assert not item_visible(item, "CM", {"HR_MONTHLY_REPORT"})
+
+
+def test_monthly_report_workbench_note_requires_matching_role_and_permission() -> None:
+    release = next(release for release in RELEASES if release["version"] == "2026.12.04.1")
+    item = next(item for item in release["items"] if item["summary"] == HR_REPORT_WORKBENCH_NOTE)
+    for role in ("GSM", "AM", "OM", "SYSTEM_ADMIN"):
+        assert item_visible(item, role, {"HR_MONTHLY_REPORT"})
+        assert not item_visible(item, role, {"DATA_VIEW"})
+    for role in ("CM", "TR", "SUPERVISOR", "TA_GSM", "HR_ADMIN", "HR_CIRCLE"):
+        assert not item_visible(item, role, {"HR_MONTHLY_REPORT"})
 
 
 def test_acting_duty_notes_follow_base_and_duty_roles() -> None:
