@@ -19,7 +19,7 @@ SEVEN_SHIFT = 420
 RELIEF_SHIFT = 435
 MORNING_REST_END = 450
 EARLY_PENDING_SHIFTS = {300, 315}
-PRIORITY = {'sick': 0, 'mode101_exit': 0.5, 'push7': 1, 'off': 2, 'opening': 3, 'vacancy': 3, 'out': 4, 'push': 5}
+PRIORITY = {'sick': 0, 'mode101_exit': 0.5, 'timed_out_due': 0.75, 'push7': 1, 'off': 2, 'opening': 3, 'vacancy': 3, 'out': 4, 'push': 5}
 POOLS = {'pending', 'rest', 'meal', 'away', 'other'}
 WITHDRAWAL_PUSH_MODES = ('push', 'push_off', 'push_open', 'push_sick')
 WITHDRAWAL_MODES = (*WITHDRAWAL_PUSH_MODES, 'rest')
@@ -140,8 +140,10 @@ def readiness(p):
 def can_resolve_exception(eng, p, now):
     entered = (p.get('exception') or {}).get('at')
     return (eng.d.get('status') == 'live' and p.get('state') == 'exception'
-            and isinstance(entered, (int, float)) and entered <= now < entered + 5
-            and p['start'] <= now < p['end'] and eng.can_board(p, now, now))
+            and isinstance(entered, (int, float)) and entered <= now
+            and not (p.get('weeklyMark') and p.get('initialPool')=='away')
+            and p['start'] <= now < p['end']
+            and not any(not a.get('done') and a['start'] <= now < a['end'] for a in p.get('absences', [])))
 
 def save_boarding_deadline(p, value):
     p.update(timeoutAt=value, timeoutWindowMinutes=BOARDING_TIMEOUT_MINUTES)
@@ -168,6 +170,19 @@ def occupant(eng, post, at):
     pid = post.get('occ')
     p = eng.P.get(pid)
     return None if p and p.get('state') == 'notyet' and p['start'] > at + EPS else pid
+
+def handoff_indexes(eng, line, ix, at, target=None):
+    """A due timed exit keeps its actual seat until the task relieving it executes."""
+    result = []
+    for i in ix:
+        pid = line['posts'][i].get('occ')
+        person = eng.P.get(pid)
+        if pid != target and person and person['state'] == 'onpost' and person.get('absences'):
+            absence = eng.next_absence(person, at)
+            if absence and absence['start'] <= at < person['end']:
+                continue
+        result.append(i)
+    return result
 
 def seven_target(p, *, opening_crew=False):
     return (p['state'] == 'onpost' or opening_crew) and p['start'] == 420 and not p.get('sevenReplaced')

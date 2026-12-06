@@ -514,6 +514,98 @@ def test_shifts_at_or_before_0715_are_not_dispatched_three_minutes_early(start):
     assert worker['state'] == 'notyet' and not worker.get('batchResult')
 
 
+def test_partial_opening_batch_preserves_manual_target_and_leaves_shortage_for_rest():
+    eng = fixture((3,), now=435)
+    for pid in ('A0', 'A1', 'A2'):
+        eng.P[pid].update(start=420, continuousStart=420, lineStart=420)
+    eng.d['plan'].update(seven={f'A#{i}': f'A{i}' for i in range(3)},
+                         push7=['new0', 'new1'], push7Targets={'new0': 'A2', 'new1': 'A0'})
+    for pid in ('new0', 'new1'):
+        eng.P[pid].update(state='notyet', readyAt=None)
+    eng.P['new0']['batchCheckedInFor'] = 435
+    eng.P['new2'].update(start=300, readyAt=435)
+    eng.P['new3'].update(state='notyet', initialPool='away')
+    F.tick(eng, 432, advance_batches=True)
+    assert occupants(eng) == ['A0', 'A1', 'new0']
+    F.tick(eng, 432, advance_batches=True)
+    F.tick(eng, 435, advance_batches=True)
+    assert eng.P['new1']['assign']['target'] == 'A0'
+    assert eng.P['new2']['assign']['target'] == 'A1'
+    # The fallback confirms first on the same line without taking the original task.
+    for pid, target in [('new2', 'A1'), ('new1', 'A0')]:
+        task = F.task_view(eng, eng.P[pid], 435)
+        assert F.execute(eng, pid, 435, 'test', 'A', task['push7Route'])['executed']
+        assert eng.P[target]['push7Completion']['owner'] == pid
+    assert occupants(eng) == ['new1', 'new2', 'new0']
+    assert eng.P['new3']['state'] == 'away'
+
+
+@pytest.mark.parametrize('second_signed', [False, True])
+def test_seven_timed_relief_keeps_occupants_and_single_confirmation_owner(second_signed):
+    eng = fixture((1, 1, 1), now=435)
+    plan = eng.d['plan']
+    plan.update(seven={'A#0': 'A0', 'B#0': 'B0'}, push7=['new0', 'new1'],
+                push7Targets={'new0': 'A0', 'new1': 'B0'})
+    for target, start in [('A0', 432), ('B0', 435)]:
+        eng.P[target].update(start=420, continuousStart=420, lineStart=420,
+                             absences=[{'start': start, 'end': 480, 'label': 'TR'}])
+    for pid in plan['push7']:
+        eng.P[pid].update(state='notyet', readyAt=None)
+    eng.P['new0']['batchCheckedInFor'] = 435
+    if second_signed:
+        eng.P['new1']['batchCheckedInFor'] = 435
+    eng.P['new2'].update(start=300, readyAt=435)
+    eng.P['new3']['state'] = 'other'
+    for at in [420, 431.99, 432, 434.99, 435]:
+        F.tick(eng, at, advance_batches=True)
+        assert occupants(eng, 'B') == ['B0']
+        assert occupants(eng) == (['A0'] if at < 432 else ['new0'])
+        assert (eng.P['new2'].get('assign') or {}).get('target') not in ('A0', 'B0')
+    assert eng.P['A0']['away'] == {'reason': 'TR', 'until': 480, 'fixed': True}
+    assert eng.P['new1']['assign']['target'] == 'B0'
+    rival, _ = F.confirmation_plan(eng, 'new2', 435)
+    assert not rival or rival.get('target') != 'B0'
+    task = F.task_view(eng, eng.P['new1'], 435)
+    assert F.execute(eng, 'new1', 435, 'test', 'B', task['push7Route'])['executed']
+    assert occupants(eng, 'B') == ['new1']
+    assert eng.P['B0']['away'] == eng.P['A0']['away']
+
+
+def test_competing_confirmation_leaves_timed_seven_worker_in_original_middle_post():
+    eng = fixture((3, 2), now=435)
+    eng.P['A1'].update(start=420, absences=[{'start': 435, 'end': 480}])
+    eng.P['new0']['openingReliefTarget'] = 'A1'
+    eng.P['new2']['state'] = eng.P['new3']['state'] = 'other'
+    F.plan(eng, 435)
+    # Other posts on A can rotate while the middle worker waits for their owner.
+    rival, task = F.confirmation_plan(eng, 'new1', 435)
+    assert (rival['line'], rival['kind']) == ('A', 'push')
+    assert all(move['pid'] != 'A1' for move in task['routes'])
+    assert F.execute(eng, 'new1', 435, 'test', 'A')['executed']
+    assert occupants(eng) == ['new1', 'A1', 'A0']
+    assert eng.P['A1']['state'] == 'onpost'
+    assert eng.P['new0']['assign']['target'] == 'A1'
+    assert F.execute(eng, 'new0', 435, 'test', 'A')['executed']
+    assert occupants(eng) == ['new1', 'new0', 'A0']
+    assert eng.P['A1']['state'] == 'away'
+
+
+def test_due_seven_outing_waits_on_post_until_a_rested_worker_confirms():
+    eng = fixture((1,), now=432)
+    target = eng.P['A0']
+    target.update(start=420, absences=[{'start': 432, 'end': 480, 'label': 'TR'}])
+    for pid in ('new0', 'new1', 'new2', 'new3'):
+        eng.P[pid]['state'] = 'other'
+    F.tick(eng, 432, advance_batches=True)
+    assert occupants(eng) == ['A0'] and target['state'] == 'onpost'
+    eng.P['new0'].update(state='rest', start=300, readyAt=432)
+    F.plan(eng, 432)
+    assert eng.P['new0']['assign']['target'] == 'A0'
+    assert F.execute(eng, 'new0', 432, 'test', 'A')['executed']
+    assert occupants(eng) == ['new0']
+    assert target['away'] == {'until': 480, 'reason': 'TR', 'fixed': True}
+
+
 def test_0727_without_a_0730_shift_only_picks_signed_in_morning_rest():
     eng = fixture(now=447)
     for pid in ('new0', 'new1'):
@@ -610,8 +702,9 @@ def test_morning_check_in_direct_relief_and_scheduled_rest(rotation, actor_kind)
     assert all(by_id[pid]['upcomingShift'] and by_id[pid]['canBatchCheckIn'] for pid in relief)
     for pid in relief[:7]:
         check_in(by_id[pid])
-    by_id, _ = advance(432)
-    assert all(by_id[pid]['state'] == 'notyet' and not by_id[pid]['canBatchCheckIn'] for pid in relief)
+    by_id, early_batch = advance(432)
+    assert {line['posts'][0]['occ'] for line in early_batch} == set(relief[1:7])
+    assert all(not by_id[pid]['canBatchCheckIn'] for pid in relief)
     by_id, at_relief = advance(435)
     assert {line['posts'][0]['occ'] for line in at_relief} == set(relief[1:7])
     assert all(by_id[pid]['batchResult']['specialTasks'] == ['推7点'] for pid in relief[1:7])
@@ -622,7 +715,7 @@ def test_morning_check_in_direct_relief_and_scheduled_rest(rotation, actor_kind)
     with rotation.factory() as db:
         state = S.day_state(S.day_row(db, aid, DAY))
         assert state['dailyOpening']['captured_at'] == 420
-        assert state['completedShiftBatches'][str(435 * 60)] == 435
+        assert state['completedShiftBatches'][str(435 * 60)] == 432
         assert db.query(RotationEvent).filter_by(work_date=DAY, event_type='depart').count() == 6
     by_id, _ = advance(446)
     assert by_id[relief[0]]['state'] == 'rest'

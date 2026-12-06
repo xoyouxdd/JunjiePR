@@ -215,7 +215,7 @@ def notices(eng, now):
         elif state == 'exception':
             can_resolve = F.can_resolve_exception(eng, p, now)
             out[(p['pid'], 'step')] = ('resolve_exception' if can_resolve else 'rest', '上岗超时 · 请提交异常原因',
-                '进入异常池五分钟内可填写个人原因，提交后重新排岗。异常汇报保留给主管、经理。' if can_resolve
+                '填写原因结束异常后，查看新的接岗任务并确认上岗。' if can_resolve
                 else '请联系现场负责人处理，异常记录继续保留。')
     return out
 
@@ -307,7 +307,7 @@ def person_view(eng, p, now):
             'continuousMinutes': max(0, now - p['continuousStart']) if p.get('continuousStart') is not None and L else 0,
             'mealEligible': eng.meal_eligible(p), 'mealOptions': eng.meal_options(p, now),
             'confirmationTokens': {a: F.token(eng, p, a) for a in actions},
-            'assign': S.assignment_view(eng, p) if p.get('assign') else None}
+            'assign': S.assignment_view(eng, p, task) if p.get('assign') else None}
 
 
 def add_person(db, eng, body, now, actor, identity=None):
@@ -366,8 +366,8 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     from app.rotation import service as S, mode101
     act = body['action']
     pid = body.get('pid')
-    if act == 'resolve_exception' and getattr(actor, 'kind', None) != 'member':
-        raise ActionError('异常原因须由本人提交')
+    if act == 'resolve_exception' and getattr(actor, 'kind', None) not in ('member', 'supervisor'):
+        raise ActionError('异常原因须由本人或现场负责人提交')
     if getattr(actor, 'kind', None) == 'screen' and act not in S.SCREEN_ACTIONS:
         raise ActionError('休息室大屏只可确认去休息或去轮岗')
     if getattr(actor, 'kind', None) == 'member':
@@ -408,7 +408,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             report = {'pid': pid, 'name': p['name'], 'at': evidence['at'],
                       'line': evidence.get('assignment', {}).get('line')}
             reports.append(report)
-        report.update(reason=reason.strip(), status='self_resolved' if recover else 'reported', reportedAt=now)
+        report.update(reason=reason.strip(), status=('self_resolved' if actor.kind == 'member' else 'manager_resolved') if recover else 'reported', reportedAt=now)
         if recover:
             report['resolvedAt'] = now
         eng.h.log('exception_report', actor, pid, report.get('line'), None, deepcopy(report))

@@ -13,7 +13,7 @@ import { esc } from './app/format.js';
 import { renderGuestLetters } from './app/guest-letters.js';
 import { renderGuestLetterManage, renderGuestLetterManagers } from './app/guest-letter-manager.js';
 import { renderHome } from './app/home.js';
-import { renderActivityPoints } from './app/activity-points.js';
+import { renderActivityPoints, renderActivityPointsGrant } from './app/activity-points.js';
 import { renderActivities } from './app/activities.js';
 import { renderCircleTransfers, renderHrGroups, renderHrScores, renderLogs, renderMonthClose } from './app/hr.js';
 import { renderHrEmployees } from './app/hr-employees.js';
@@ -50,6 +50,7 @@ configureViews({
   guestLetterManage: renderGuestLetterManage,
   guestLetterManagers: renderGuestLetterManagers,
   activityPoints: renderActivityPoints,
+  activityPointsGrant: renderActivityPointsGrant,
   activities: renderActivities,
   actionCenter: renderActionCenter,
   warehouse: openWarehouse,

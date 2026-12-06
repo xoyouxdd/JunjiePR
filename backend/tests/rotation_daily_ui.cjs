@@ -22,7 +22,7 @@ async function main(){try{
     if(engine!=='edge'){assert((await context.request.post(base+'/__fixture/rotation-draft',{data:{date:'2026-10-06'}})).ok());const fresh=await context.request.get(base+'/api/rotation-board/daily/2026-10-06').then(r=>r.json());assert((await context.request.post(base+'/api/rotation-board/daily/2026-10-06',{data:{action:'draft_generate',revision:fresh.revision}})).ok());}
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(base+'/rotation-board');await page.locator('[data-tab=draft]').click();
-    await page.locator('[data-daily-date-button="2026-10-06"]').click();
+    await page.locator('[data-daily-date]').selectOption('2026-10-06');
     await page.locator('[data-daily-person="A#0"]').waitFor({timeout:10000}).catch(async e=>{console.error(await page.locator('body').innerText(),errors);throw e;});
     async function data(){const r=await context.request.get(base+'/api/rotation-board/daily/2026-10-06');assert(r.ok());return r.json();}
     const dialog=page.getByRole('dialog');
@@ -150,7 +150,7 @@ async function main(){try{
     for(const width of [320,360,390,430,768,1440]){
       await page.setViewportSize({width,height:900});
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,engine+' overflow '+width);
-      assert(await page.locator('.rt-daily-slot button,.rt-daily-calendar button').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=43)),engine+' touch target '+width);
+      assert(await page.locator('.rt-daily-slot button,[data-daily-date]').evaluateAll(nodes=>nodes.every(n=>n.getBoundingClientRect().height>=43)),engine+' touch target '+width);
     }
     if(shots){fs.mkdirSync(shots,{recursive:true});await page.setViewportSize({width:390,height:844});await page.locator('#toast').evaluate(el=>el.classList.remove('show'));await page.screenshot({path:path.join(shots,engine+'-daily-mobile.png'),fullPage:true});await page.locator('.rt-daily').screenshot({path:path.join(shots,engine+'-daily-calendar.png')});await page.setViewportSize({width:1440,height:1000});await page.screenshot({path:path.join(shots,engine+'-daily-desktop.png'),fullPage:true});}
     // A stale editor must not overwrite another operator's saved plan.
@@ -168,7 +168,7 @@ async function main(){try{
     await page.waitForFunction(()=>!daily.busy&&!daily.loading&&!RT.modalOpen);
     assert.deepEqual((await data()).draft.lines[0].posts.map(post=>post.key),originalPosts);
     const historicalBefore=await context.request.get(base+'/api/rotation-board/daily/2026-10-04').then(r=>r.json());
-    await page.locator('[data-daily-date]').fill('2026-10-04');await page.locator('[data-daily-date]').dispatchEvent('change');await page.getByRole('heading',{name:'2026-10-04 · 开班安排回顾'}).waitFor();
+    await page.locator('[data-daily-date]').selectOption('2026-10-04');await page.getByRole('heading',{name:'2026-10-04 · 开班安排回顾'}).waitFor();
     await page.getByRole('heading',{name:'2026-10-04 · 开班安排回顾'}).waitFor();assert.equal(await page.locator('[data-daily-person]').count(),0);
     assert.equal(await page.locator('[data-daily-pid]').count(),0);
     const historicalAfter=await context.request.get(base+'/api/rotation-board/daily/2026-10-04').then(r=>r.json());
@@ -176,7 +176,7 @@ async function main(){try{
     // Today's enabled plan mirrors the live board. Edits go through the board.
     assert((await context.request.post(base+'/__fixture/rotation-clock',{data:{action:'set',date:'2026-10-06',time:'00:55'}})).ok());
     await page.evaluate(()=>RT.load());
-    await page.locator('[data-daily-date]').fill('2026-10-06');await page.locator('[data-daily-date]').dispatchEvent('change');
+    await page.locator('[data-daily-date]').selectOption('2026-10-06');
     await page.locator('[data-daily-person="A#0"]').waitFor();
     assert((await context.request.post(base+'/__fixture/rotation-clock',{data:{action:'set',date:'2026-10-06',time:'01:00'}})).ok());
     await page.evaluate(()=>RT.load());
@@ -189,7 +189,9 @@ async function main(){try{
       [...section.querySelectorAll('.rt-chip')].map(chip=>chip.querySelector('.rt-forecast-name')?.textContent),
     ]));
     const dailyPools=await pools();
-    assert.equal(await page.locator('.rt-board [draggable],.rt-board [data-f-head],.rt-board button').count(),0);
+    const boardControls=await page.locator('.rt-board [draggable],.rt-board [data-f-head],.rt-board button')
+      .evaluateAll(controls=>controls.map(control=>control.outerHTML));
+    assert.deepEqual(boardControls,[]);
     await page.locator('[data-daily-open-board]').click();
     await page.locator('[data-f-head="B"]').waitFor();
     assert.deepEqual(await page.locator('.rt-lines .rt-line').allTextContents(),dailyLines);

@@ -38,15 +38,15 @@ let server,browser,log='';
   assert.match(await page.locator('#rtApp').innerText(),/上传班表/);
   assert(!await page.locator('[data-daily-error]').isVisible());
   await page.locator('[data-daily-reload]').click();
-  await page.locator('[data-daily-date-button="2026-10-06"]').waitFor();
+  await page.locator('[data-daily-date] option[value="2026-10-06"]').waitFor({state:'attached'});
   assert(!await page.locator('[data-daily-calendar-warning]').isVisible());
 
   await page.route('**/api/rotation-board/daily/2026-10-06',
    route=>route.fulfill({status:500,contentType:'text/plain',body:'Internal Server Error'}),{times:1});
-  await page.locator('[data-daily-date-button="2026-10-06"]').click();
+  await page.locator('[data-daily-date]').selectOption('2026-10-06');
   await page.locator('[data-daily-error]').waitFor();
   assert.match(await page.locator('[data-daily-error]').innerText(),/HTTP 500/);
-  assert(await page.locator('[data-daily-date-button="2026-10-05"]').isVisible());
+  assert(await page.locator('[data-daily-date]').isVisible());assert.equal(await page.locator('[data-daily-date] option[value="2026-10-05"]').count(),1);
   await page.locator('[data-daily-reload]').click();
   await page.waitForFunction(()=>daily.data?.date==='2026-10-06'&&!daily.loading);
   await page.evaluate(()=>{const load=RT.load;window.swapBoardLoads=0;RT.load=function(...args){if(new Error().stack.includes('dailySend'))window.swapBoardLoads++;return load(...args);};});

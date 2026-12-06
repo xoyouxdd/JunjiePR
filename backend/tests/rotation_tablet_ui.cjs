@@ -80,17 +80,57 @@ async function testScreenRecoversFromInitialFailure(browser,origin){
     assert.equal(await page.locator('#rtApp .rt-empty').count(),0);
   }finally{release();await page.close();}
 }
+async function testAssignedMorningCheckIn(browser){
+  for(const start of [420,435]){
+    const state=fixture();
+    const post=state.day.lines[0].posts[0];
+    const worker=state.day.persons.find(p=>p.pid===post.occ);
+    const token='b'.repeat(64);
+    state.clock.minute=start-10;
+    Object.assign(worker,{start,state:'notyet',canBatchCheckIn:true,confirmationTokens:{batch_check_in:token}});
+    Object.assign(post,{prearranged:true,pendingCheckIn:true});
+    const screen=createScreenFixture(state);
+    const origin=await screen.start();
+    const page=await browser.newPage({viewport:{width:1000,height:600}});
+    try{
+      let requestBody;
+      await page.route('**/api/rotation-screen/act',async route=>{
+        requestBody=route.request().postDataJSON();
+        Object.assign(worker,{canBatchCheckIn:false,batchCheckedIn:true,confirmationTokens:{}});
+        delete post.pendingCheckIn;
+        screen.updateDay(state.day);
+        await route.fulfill({json:{executed:true}});
+      });
+      await page.goto(origin+'/rotation/screen');
+      const slot=page.locator('[data-f-slot="A1#0"]');
+      const action=slot.getByRole('button',{name:worker.name+'签到'});
+      const roster=page.locator('[data-f-pool="checkin"]');
+      await roster.locator('summary').click();
+      const rosterCard=roster.locator('.rt-chip').filter({has:page.locator('[data-f-check-in="'+worker.pid+'"]')});
+      assert.equal(await rosterCard.locator('.rt-sub').innerText(),`A1 ${post.name}`);
+      await action.click();
+      await action.waitFor({state:'detached'});
+      assert.equal(requestBody.action,'batch_check_in');
+      assert.equal(requestBody.pid,worker.pid);
+      assert.equal(requestBody.confirmation_token,token);
+      assert.equal(await page.locator('[data-f-check-in="'+worker.pid+'"]').count(),0);
+      assert.equal(await slot.locator('.rt-post-name').innerText(),worker.name);
+    }finally{await page.close();await screen.close();}
+  }
+}
 async function main(){
   const screen=createScreenFixture(fixture(), {demo:true});
   const preview=process.argv.includes('--serve');
   const origin=await screen.start(preview?18112:0);
   if(preview){console.log(`Tablet layout preview: ${origin}/`);return;}
   let browser;
-  try{browser=await chromium.launch({channel:'msedge',headless:true});await testScreenWithOlderSharedScripts(browser,origin);await testScreenRecoversFromInitialFailure(browser,origin);fs.mkdirSync(out,{recursive:true});for(const [width,height] of [[1920,1080],[1280,800],[1366,1024],[1180,820],[1024,768],[800,1280],[390,844]]){
+  try{browser=await chromium.launch({channel:'msedge',headless:true});await testAssignedMorningCheckIn(browser);await testScreenWithOlderSharedScripts(browser,origin);await testScreenRecoversFromInitialFailure(browser,origin);fs.mkdirSync(out,{recursive:true});for(const [width,height] of [[1920,1080],[1280,800],[1366,1024],[1180,820],[1024,768],[1000,600],[800,1280],[600,1000],[390,844]]){
     const page=await browser.newPage({viewport:{width,height}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(`${origin}/`);
     await page.locator('.rt-screen-live .rt-line').first().waitFor();
     assert.equal(await page.locator('.rt-line').count(),9);
-    assert.match(await page.locator('[data-f-head="E"]').innerText(),/未开线/);
+    const toggleE=page.locator('[data-screen-toggle-e]');
+    assert.match(await toggleE.innerText(),/未开线/);
+    assert.equal(await toggleE.getAttribute('aria-expanded'),'false');
     assert.equal(await page.locator('[data-f-slot^="E#"]').count(),0);
     assert.equal(await page.locator('.rt-post-entry-time').count(),0);
     assert.equal(await page.locator('.rt-screen-live [data-f-pool]').count(),8);
@@ -113,6 +153,18 @@ async function main(){
     assert.equal(await pool('pending').locator('[data-f-arrive]').count(),14);
     assert.equal(await pool('pending').locator('[data-f-arrive]').first().getAttribute('data-f-arrive'),'waiting-13');
     assert.equal(await pool('checkin').locator('[data-f-check-in="check-in"]').count(),1);
+    const checkInAction=pool('checkin').locator('[data-f-check-in="check-in"]');
+    assert.equal(await checkInAction.isVisible(),false);
+    await page.locator('[data-screen-metric="checkin"]').click();
+    assert(await checkInAction.isVisible());
+    if(width>=900&&width>height){
+      const restAction=pool('pending').locator('[data-f-arrive]').first();
+      assert.equal((await checkInAction.boundingBox()).height,(await restAction.boundingBox()).height);
+    }
+    await page.evaluate(()=>RT.render());
+    assert(await checkInAction.isVisible());
+    await pool('checkin').locator('summary').click();
+    assert.equal(await checkInAction.isVisible(),false);
     assert.equal(await pool('rest').locator('[data-f-check-in]').count(),0);
     assert.match(await pool('rest').locator('.rt-chip').first().innerText(),/休息伙伴 1\b/);
     assert.match(await pool('meal').locator('.rt-chip').first().innerText(),/餐休伙伴 1\b/);
@@ -148,15 +200,36 @@ async function main(){
         return bounds.top>=box.top-1&&bounds.bottom<=box.bottom+1&&button.bottom<=bounds.bottom+1;
       });
     });
-    const previewLimit=width>=1200?3:4;
+    const previewLimit=width>=900&&width>height?5:width>=1200?3:4;
     assert.equal(await pending.locator('[data-f-arrive]:visible').count(),previewLimit);
-    assert.equal(await pool('ready').locator('[data-f-board]:visible').count(),previewLimit);
+    assert.equal(await pool('ready').locator('[data-f-board]:visible').count(),Math.min(5,previewLimit));
     const columns=list=>list.evaluate(el=>getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length);
-    assert.equal(await columns(pending.locator(':scope > .rt-chips')),width>=1200?3:2);
-    if(width>600&&width<=1040){
-      const rest=pool('rest');
-      assert((await rest.boundingBox()).width>=width*.85,`${width}: rest area should extend across the secondary stack`);
-      assert((await columns(rest.locator(':scope > .rt-chips')))>=2,`${width}: rest cards should not form a narrow single column`);
+    if(width>=560){
+      const lines=await page.locator('.rt-lines').boundingBox();
+      for(const region of ['exception','pending','rest']){
+        const section=await pool(region).boundingBox();
+        assert(section.x>=lines.x+lines.width-1 && section.x+section.width<=width+1,
+          `${width}: ${region} must fit to the right of the posts`);
+      }
+      const cardWidth=(await pending.locator('.rt-chip').first().boundingBox()).width;
+      if(width<=height){
+        assert.equal(await columns(pending.locator(':scope > .rt-chips')),2);
+        assert.equal(await columns(page.locator('.rt-lines')),width<740?2:3);
+      }
+      if(width>height){
+        assert.equal(await columns(page.locator('.rt-lines')),4);
+        assert.equal(await columns(pending.locator(':scope > .rt-chips')),5);
+        const board=await page.locator('.rt-board').boundingBox();
+        const sidebar=await page.locator('.rt-screen-priority').boundingBox();
+        assert(Math.abs((board.width-8)*.43-sidebar.width-96/2.54)<3);
+        for(const action of [arrivals.first(),pool('ready').locator('[data-f-board]').first()]){
+          const {height:buttonHeight}=await action.boundingBox();
+          assert(buttonHeight>=24&&buttonHeight<=30,`${width}: compact personnel action height`);
+        }
+        assert(cardWidth<180,`${width}: landscape person cards should stay compact`);
+      }
+    }else{
+      assert.equal(await columns(pending.locator(':scope > .rt-chips')),2);
     }
     assert.equal(await more.evaluate(el=>el.open),false);
     assert(await rowsFit(pending.locator(':scope > .rt-chips')),`${width}: collapsed priority list must show complete cards and buttons`);
@@ -192,7 +265,26 @@ async function main(){
       const e=RT.data.day.lines.find(line=>line.id==='E');
       e.active=true;e.posts.forEach(post=>{post.open=true;});RT.render();
     });
+    assert.equal(await page.locator('[data-f-slot^="E#"]').count(),0);
+    await toggleE.click();
+    await page.evaluate(()=>{RT.data.day.lines[0].sortAt=467;RT.render();});
+    assert.equal(await toggleE.getAttribute('aria-expanded'),'true');
     assert.deepEqual(await page.locator('[data-f-slot^="E#"] .rt-pn').allTextContents(),['队末','城内巡视']);
+    if(width===1000){
+      const sizes=await page.locator('.rt-lines .rt-post').evaluateAll(posts=>
+        posts.map(post=>{const r=post.getBoundingClientRect();return [r.width,r.height];}));
+      assert(sizes.every(([w,h])=>Math.abs(w-sizes[0][0])<1&&Math.abs(h-sizes[0][1])<1));
+      const marks=page.locator('.rt-screen-slot-marks');
+      const occupiedMarks=marks.filter({hasText:'准备下班'}).first();
+      assert(await occupiedMarks.evaluate(el=>{
+        const gap=el.getBoundingClientRect().left-el.previousElementSibling.getBoundingClientRect().right;
+        return gap>=0&&gap<=5;
+      }));
+      const two=await marks.locator('.p7').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+      const four=await marks.getByText('准备下班',{exact:true}).first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+      assert(two>four);
+    }
+    await toggleE.click();
     await page.evaluate(()=>{
       const e=RT.data.day.lines.find(line=>line.id==='E');
       e.active=false;e.posts.forEach(post=>{post.open=false;});RT.render();
@@ -219,7 +311,7 @@ async function main(){
       Object.assign(RT.data.day.persons.find(p=>p.pid==='waiting715'),{state:'rest',canBatchCheckIn:false,readyAt:450});
       RT.render();
     });
-    assert.match(await unopened.innerText(),/15分钟 · 07:30:00可上岗/);
+    assert.match(await unopened.innerText(),/15分钟\s+07:30\s可上岗/);
     await page.evaluate(()=>{
       RT.data.clock.minute=500;
       RT.data.day.persons=RT.data.day.persons.filter(p=>p.pid!=='waiting715');

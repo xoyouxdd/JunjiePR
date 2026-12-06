@@ -52,7 +52,7 @@ def _fallback_names(db, aid, day, numbers):
     if not numbers:
         return {}
     entry = tables_for(db).RotationRosterEntry
-    upload = S.roster_upload_for(db, aid, day)
+    upload = S.display_roster_upload(db, aid, day)
     names = {}
     if upload:
         names.update(db.query(entry.employee_no, entry.name).filter(

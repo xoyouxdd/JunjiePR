@@ -102,6 +102,22 @@ def manager(user: V2User = Depends(staff)):
     return user
 
 
+def can_maintain_week(db, user):
+    if capabilities(user)['can_manage']:
+        return True
+    if user.rotation_temporary or user.base_role.code not in {'CM','TR'}:
+        return False
+    from app.v2_models import TemporaryRecognitionQualification as Grant
+    return db.query(Grant.id).filter_by(employee_id=user.id, qualified_on=datetime.now().date().isoformat(),
+                                        status='active').first() is not None
+
+
+def weekly_manager(user: V2User = Depends(staff), db: Session = Depends(formal_db)):
+    if not can_maintain_week(db,user):
+        raise HTTPException(403,'仅主管、当日临时主管及以上可维护周班表')
+    return user
+
+
 def operator(user: V2User = Depends(staff)):
     if not capabilities(user)['can_operate']: raise HTTPException(403, 'CM只可查看看板并确认自己的待办')
     return user
@@ -140,7 +156,7 @@ def whoami(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
     return {'kind': 'supervisor' if capabilities(user)['can_operate'] else 'member',
             'kind_label': user.display_role_name, 'name': user.name, 'employee_no': user.employee.employee_no,
             'attraction_name': identity(user)['attraction_name'], 'formal': True,
-            'capabilities': capabilities(user, db)}
+            'capabilities': {**capabilities(user, db), 'can_maintain_week':can_maintain_week(db,user)}}
 
 
 @router.get('/board')
@@ -149,7 +165,7 @@ def board(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
     aid = board_attraction_id(db,user)
     db.rollback()
     data = call(S.board_payload, db, aid, committed_only=True)
-    data.update(capabilities=capabilities(user, db),identity=identity(user))
+    data.update(capabilities={**capabilities(user, db), 'can_maintain_week':can_maintain_week(db,user)},identity=identity(user))
     if not capabilities(user)['can_manage']:
         for key in ('roster','rosterDates','days','draft'): data.pop(key, None)
         data['settings']={'departEarly':data['settings']['departEarly']}
@@ -364,6 +380,46 @@ def confirmation(token: str, date: str, attraction_id: int | None = None, db: Se
                 None if capabilities(user)['can_operate'] and aid==board_aid else user.employee.employee_no)
 
 
+@router.get('/weeks')
+def weeks(db: Session = Depends(formal_db), user: V2User = Depends(weekly_manager)):
+    from app.rotation import weekly
+    return weekly.catalog(db,rotation_attraction_id(db))
+
+
+@router.get('/day-notes/{day}')
+def board_notes(day: str, db: Session = Depends(formal_db), user: V2User = Depends(staff)):
+    from app.rotation import weekly
+    if not set(user.role_codes) & ROLES:
+        raise HTTPException(403, '没有看板权限')
+    return call(weekly.day_notes, db, board_attraction_id(db,user), parse_iso_date(day).isoformat())
+
+
+@router.post('/day-notes/{day}/delete')
+def delete_board_note(day: str, payload: dict, db: Session = Depends(formal_db), user: V2User = Depends(operator)):
+    from app.rotation import weekly
+    return call(weekly.delete_note, db, board_attraction_id(db,user), parse_iso_date(day).isoformat(), payload, user, actor(user))
+
+
+@router.get('/weeks/{anchor}')
+def read_week(anchor: str, db: Session = Depends(formal_db), user: V2User = Depends(weekly_manager)):
+    from app.rotation import weekly
+    with runtime_for(db).lock:
+        return call(weekly.read,db,rotation_attraction_id(db),anchor)
+
+
+@router.get('/weeks/{anchor}/status')
+def week_status(anchor: str, db: Session = Depends(formal_db), user: V2User = Depends(weekly_manager)):
+    from app.rotation import weekly
+    return call(weekly.status,db,rotation_attraction_id(db),anchor)
+
+
+@router.post('/weeks/{anchor}')
+def edit_week(anchor: str, payload: dict, db: Session = Depends(formal_db), user: V2User = Depends(weekly_manager)):
+    from app.rotation import weekly
+    return call(weekly.action,db,rotation_attraction_id(db),anchor,payload,user,actor(user),
+                authorize=lambda: weekly_manager(user,db))
+
+
 @router.get('/daily')
 def month(month: str, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
     return call(D.month_payload, db, board_attraction_id(db,user), month)
@@ -522,6 +578,8 @@ def _save_uploaded_roster(parsed, scope, date, preview, expected_digest, filenam
             if preliminary['digest']!=batch['digest']:
                 raise HTTPException(409,'班表或人员身份已变化，请重新预检')
             with S.transaction(db):
+                from app.rotation.weekly import check_import_lock
+                call(check_import_lock,db,aid,batch['dates'])
                 provision(db,parsed,aid,batch,passwords)
                 from copy import deepcopy
                 selected=deepcopy(parsed)

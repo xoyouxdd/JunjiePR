@@ -5,8 +5,17 @@ const $app = document.getElementById('rtApp');
 const screenSummary = document.getElementById('rtScreenSummary');
 const screenTotals = document.getElementById('rtScreenTotals');
 const screenWide = window.matchMedia('(min-width:1200px)');
+const screenFiveAcross = window.matchMedia('(orientation: landscape) and (min-width:900px)');
 const screenPriority = ['exception','checkin','ready','pending'];
 const screenSecondary = ['meal','rest','away','other'];
+let expandedScreenEDate = null;
+
+$app.addEventListener('click', event => {
+  const toggle = event.target.closest('[data-screen-toggle-e]');
+  if (!toggle) return;
+  expandedScreenEDate = toggle.getAttribute('aria-expanded') === 'true' ? null : RT.data.day.date;
+  RT.render();
+});
 
 function screenOrder(people, minute) {
   const number = value => Number.isFinite(value) ? value : Infinity;
@@ -52,6 +61,7 @@ screenSummary.addEventListener('click', event => {
   const pool = document.getElementById(`screen-pool-${link.dataset.screenMetric}`);
   if (!pool) return;
   event.preventDefault();
+  if (pool.matches('details')) pool.open = true;
   const top = screenSummary.closest('.rt-top');
   const offset = getComputedStyle(top).position === 'sticky' ? top.offsetHeight : 0;
   pool.querySelector('[data-screen-heading]').focus({preventScroll:true});
@@ -59,13 +69,24 @@ screenSummary.addEventListener('click', event => {
 });
 
 function screenCards(key, people, n) {
-  return `<div class="rt-chips${people.length?'':' empty'}">${people.map(p => forecastPoolCard(p,key,n,{screen:true})).join('')||'暂无'}</div>`;
+  const posts = new Map();
+  if (key === 'checkin') {
+    for (const line of RT.data.day.lines) {
+      for (const post of line.posts) {
+        if (post.occ) posts.set(post.occ, `${line.id} ${post.name}`);
+      }
+    }
+  }
+  return `<div class="rt-chips${people.length?'':' empty'}">${people.map(p => forecastPoolCard(p,key,n,{screen:true,assignedPost:posts.get(p.pid)})).join('')||'暂无'}</div>`;
 }
 
 function screenPool(key, {title,people}, n, previewLimit=people.length) {
   if (key === 'checkin' && !people.length) return '';
   const attrs = `id="screen-pool-${key}" class="rt-sect${people.length?'':' is-empty'}" data-f-pool="${key}"`;
   const heading = `${title}<span class="rt-n">${people.length}</span>`;
+  if (key === 'checkin') {
+    return `<details ${attrs} data-screen-detail="checkin"><summary data-screen-heading="checkin">${heading}</summary>${screenCards(key,people,n)}</details>`;
+  }
   if (key !== 'other') {
     const remaining = people.length-previewLimit;
     const more = remaining > 0 ? `<details class="rt-screen-more" data-screen-detail="more:${key}"><summary><span>展开其余 ${remaining} 人</span><span>收起其余人员</span></summary>${screenCards(key,people.slice(previewLimit),n)}</details>` : '';
@@ -97,10 +118,10 @@ function screenView(day, sections, n) {
 }
 
 const renderedScreenRegions = new WeakMap();
-const screenFocusKeys = ['data-screen-heading','data-f-arrive','data-f-board','data-f-check-in','data-rotation-batch'];
+const screenFocusKeys = ['data-screen-heading','data-screen-toggle-e','data-f-arrive','data-f-board','data-f-check-in','data-f-correct-check-in','data-rotation-batch'];
 
 function replaceScreenRegion(region, html) {
-  if (renderedScreenRegions.get(region) === html) return;
+  if (renderedScreenRegions.get(region) === html) return false;
   renderedScreenRegions.set(region, html);
   const current = document.activeElement;
   const active = region.contains(current) ? current : null;
@@ -117,6 +138,7 @@ function replaceScreenRegion(region, html) {
     const next = [...region.querySelectorAll(`[${controlKey}]`)].find(el => el.getAttribute(controlKey) === controlId);
     next?.focus({preventScroll:true});
   }
+  return true;
 }
 
 function renderScreenCountdowns(n) {
@@ -149,8 +171,16 @@ RT.render = () => {
   heading.classList.toggle('rt-screen-prestart-heading',prestart);
   replaceScreenRegion(heading,`<h1>${prestart?'预排看板':'轮岗看板'}</h1>${rotationEndLabel(day)}`);
   $app.querySelector('.rt-screen-prestart').hidden = !prestart;
-  const limit = screenWide.matches ? 3 : 4;
-  replaceScreenRegion($app.querySelector('.rt-lines'),day.lines.map(line => forecastLineCard(line,n,false)).join(''));
+  const limit = screenFiveAcross.matches ? 5 : screenWide.matches ? 3 : 4;
+  const lines = $app.querySelector('.rt-lines');
+  const maxPosts = day.lines.reduce((count,line) => line.id==='E'?count:Math.max(count,line.posts.length),0);
+  lines.style.setProperty('--screen-line-rows',String(maxPosts + 1));
+  const expandScreenE = expandedScreenEDate === day.date;
+  if (replaceScreenRegion(lines,day.lines.map(line => forecastLineCard(line,n,false,{expandScreenE})).join(''))) {
+    for (const badge of lines.querySelectorAll('.rt-screen-slot-marks .rt-badge')) {
+      badge.style.setProperty('--screen-mark-length',String(Math.max(1,Array.from(badge.textContent.trim()).length)));
+    }
+  }
   replaceScreenRegion($app.querySelector('.rt-screen-priority'),screenPriority.map(key => screenPool(key,sections.get(key),n,key==='exception'?undefined:limit)).join(''));
   replaceScreenRegion($app.querySelector('.rt-screen-secondary'),screenSecondary.map(key => screenPool(key,sections.get(key),n)).join(''));
   renderScreenCountdowns(n);
@@ -160,8 +190,10 @@ RT.render = () => {
 };
 
 const renderScreenResize = () => RT.render();
-if (screenWide.addEventListener) screenWide.addEventListener('change',renderScreenResize);
-else screenWide.addListener(renderScreenResize);
+for (const media of [screenWide, screenFiveAcross]) {
+  if (media.addEventListener) media.addEventListener('change',renderScreenResize);
+  else media.addListener(renderScreenResize);
+}
 
 RT.load = async () => {
   await loadLive(`${rotationScreenApi}/state`);

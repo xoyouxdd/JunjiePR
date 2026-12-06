@@ -14,14 +14,16 @@ from app.rotation.models import RotationDay, RotationRosterEntry, RotationSnapsh
 def capture_snapshot(db,attraction_id,state,settings,minute):
     RotationSnapshot = tables_for(db).RotationSnapshot
     if state.get('status') not in ('live','ended'):return
-    clean={k:v for k,v in state.items() if k not in ('initialDraft','initialSettings','confirmations','lastTick','dailyOpening','push7History')}
+    clean={k:v for k,v in state.items() if k not in ('initialDraft','initialSettings','confirmations','lastTick','dailyOpening','push7History','weeklyPlanSnapshotId')}
     encoded=json.dumps({'state':clean,'settings':settings},ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
     digest=hashlib.sha256(encoded).hexdigest()
     db.flush()
-    prior=db.query(RotationSnapshot.fingerprint).filter_by(attraction_id=attraction_id,work_date=state['date']).order_by(RotationSnapshot.id.desc()).first()
-    if prior and prior.fingerprint==digest:return
-    db.add(RotationSnapshot(attraction_id=attraction_id,work_date=state['date'],minute=minute,
-                            fingerprint=digest,payload=base64.b64encode(zlib.compress(encoded)).decode('ascii')))
+    prior=db.query(RotationSnapshot.id,RotationSnapshot.fingerprint).filter_by(attraction_id=attraction_id,work_date=state['date']).order_by(RotationSnapshot.id.desc()).first()
+    if prior and prior.fingerprint==digest:return prior
+    snapshot=RotationSnapshot(attraction_id=attraction_id,work_date=state['date'],minute=minute,
+                              fingerprint=digest,payload=base64.b64encode(zlib.compress(encoded)).decode('ascii'))
+    db.add(snapshot)
+    return snapshot
 
 
 def month_bounds(month):
@@ -90,8 +92,9 @@ def day_payload(db,attraction_id,work_date,at=None):
     cfg=read_config(db,attraction_id);today,now=S.clock_now(cfg)
     minute=S.action_time(at) if at is not None else None
     row=S.day_row(db,attraction_id,work_date)
-    roster=S.roster_summary(db,attraction_id,work_date)
     state=S.day_state(row) if row else None
+    bound_roster=state.get('rosterUploadId') if row and (row.status!='draft' or work_date<today) else None
+    roster=S.roster_summary(db,attraction_id,work_date,upload_id=bound_roster)
     current_rules = bool(state and state.get('ruleVersion') == 2)
     retired = bool(row and row.status == 'draft' and not current_rules)
     if current_rules and at is None and work_date==today and row.status=='live' and not db.info.get('rotation_formal'):
@@ -148,6 +151,13 @@ def day_payload(db,attraction_id,work_date,at=None):
                 result['day'] = present(db, attraction_id, opening['state'], opening['minute'], opening=True)
                 result['as_of'] = opening.get('captured_at', opening['minute']) if opening.get('late_publish') else opening['minute']
                 result['opening_source'] = 'late_publish' if opening.get('late_publish') else 'opening'
+                if state.get('weeklyPlanSnapshotId'):
+                    effective=query.filter_by(id=state['weeklyPlanSnapshotId']).one_or_none()
+                    if effective:
+                        saved=json.loads(zlib.decompress(base64.b64decode(effective.payload)))
+                        result['opening_day']=result['day']
+                        result['day']=present(db,attraction_id,saved['state'],effective.minute)
+                        result.update(as_of=effective.minute,opening_source='weekly_sync')
             elif row.status=='draft':
                 result['day'] = planned_view(db,attraction_id,state)
                 result['opening_source'] = 'unstarted_draft'
@@ -231,8 +241,7 @@ def fill_new_seven_slots(state, previous_slots, settings, read_history=None):
     early_slots = S.E.open_seven_slots(state['lines'])
     plan = state['plan']
     assigned = set(plan['crew'].values()) | set(plan['seven'].values())
-    early = [p for p in state['persons'].values() if p['role'] == 'rotation' and p['start'] == 420
-             and not p.get('initialPool') and not p.get('manualPaused')]
+    early = [p for p in state['persons'].values() if S.E.seven_crew_candidate(p)]
     S.E.refresh_seven_configuration_alert(state.setdefault('draftAlerts', []), early_slots, len(early),
                                          S.E.seven_post_priorities(state['lines']))
     available = sorted((p for p in early if p['pid'] not in assigned),
@@ -283,8 +292,7 @@ def update_1126_opening_plan(state, settings, read_history):
     key = f'{lid}#{index}'
     plan = state['plan']
     assigned = set(plan['crew'].values()) | set(plan['seven'].values())
-    has_waiting_early = any(p['start'] == 420 and p['role'] == 'rotation' and p['pid'] not in assigned
-                            and not p.get('initialPool') and not p.get('manualPaused') for p in state['persons'].values())
+    has_waiting_early = any(p['pid'] not in assigned and S.E.seven_crew_candidate(p) for p in state['persons'].values())
     displaced = plan['crew'].pop(key, None) if has_waiting_early and not post.get('draftHold') else None
     post['seven'] = rank
     fill_new_seven_slots(state, [slot for slot in slots if slot != exit_slot], settings, read_history)
@@ -431,6 +439,34 @@ def edit(db,attraction_id,actor,work_date,body):
     if not valid_live and (type(revision) is not int or revision!=(row.version if row else 0)):raise S.ConfirmationConflict('班表已更新，请刷新后重新调整')
     action=body.get('action')
     if not isinstance(action,str):raise S.ActionError('操作必须是字符串')
+    if action=='draft_batch':
+        if not row or row.status!='draft' or work_date<=today or S.draft_roster_changed(db,attraction_id,work_date,state):
+            raise S.ConfirmationConflict('此预排已变化，请重新打开')
+        changes=body.get('changes')
+        supported={'place','append','draft_swap_posts','draft_swap_people','draft_rename_post','draft_post','draft_post_create'}
+        if not isinstance(changes,list) or not 1<=len(changes)<=60:
+            raise S.ActionError('一次可保存 1 至 60 项岗位调整')
+        for change in changes:
+            if not isinstance(change,dict) or not isinstance(change.get('action'),str) or change['action'] not in supported:
+                raise S.ActionError('不支持的批量岗位调整')
+            if change['action'] in ('place','append'):
+                latest=S.day_state(row)
+                if change['action']=='place':
+                    pid=change.get('pid')
+                    if not isinstance(pid,str) or pid not in latest['persons']:
+                        raise S.ActionError('人员不在当日班表')
+                    plan=latest['plan']
+                    source=next((k for kind in ('seven','crew') for k,v in plan[kind].items() if v==pid),'person:'+pid)
+                    if source==change.get('post'):
+                        continue
+                    change={'action':'draft_swap_people','source':source,'target':change.get('post')}
+                else:
+                    line=next((l for l in latest['lines'] if l['id']==change.get('line')),None)
+                    if not line:
+                        raise S.ActionError('线路不存在')
+                    change={'action':'draft_post_create','line':line['id'],'i':len(line['posts']),'name':change.get('name')}
+            edit(db,attraction_id,actor,work_date,{**change,'revision':row.version})
+        return
     if action=='draft_generate':
         if body.get('force'):raise S.ActionError('每日班表不支持清空运行记录')
         S.do_draft_action(db,attraction_id,actor,{'action':action,'date':work_date})

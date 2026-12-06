@@ -237,7 +237,7 @@ class EmployeeActingDuty(Base):
 
 
 class TemporaryRecognitionQualification(Base):
-    """Date-only recognition eligibility; never an identity or permission grant."""
+    """Date-specific eligibility for recognition and weekly roster maintenance, independent of roles."""
 
     __tablename__ = "temporary_recognition_qualifications"
     __table_args__ = (UniqueConstraint("employee_id", "qualified_on", name="uq_temporary_recognizer_day"),)

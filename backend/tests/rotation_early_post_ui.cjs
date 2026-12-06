@@ -16,7 +16,7 @@ const root=path.resolve(__dirname,'../..'),sleep=ms=>new Promise(r=>setTimeout(r
   const date='2026-10-06',url=base+'/api/rotation-board/daily/'+date;
   const before=await ok(await context.request.get(url));await ok(await context.request.post(url,{data:{action:'draft_generate',revision:before.revision}}));
   await page.goto(base+'/rotation-board');await page.locator('[data-tab=draft]').click();
-  await page.locator(`[data-daily-date-button="${date}"]`).click();await page.waitForFunction(date=>daily.data?.date===date&&!daily.loading,date);
+  await page.locator('[data-daily-date]').selectOption(date);await page.waitForFunction(date=>daily.data?.date===date&&!daily.loading,date);
   const initial=await ok(await context.request.get(url)),pid=initial.draft.plan.crew['B#0'];assert(pid);assert.equal(initial.draft.persons[pid].start,435);
   assert(initial.draft.plan.seven['A#0']);
   const openingBadge=page.locator('[data-daily-person="A#0"] .rt-badge.p7');

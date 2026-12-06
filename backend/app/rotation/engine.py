@@ -248,25 +248,50 @@ def push7_rank(history, pid):
     return tuple(history.get(pid, (0, '', 0)))
 
 
-def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, push7_history):
-    """根据周班表生成当天初始轮岗草稿。
+def opening_crew_candidate(person, opening):
+    return (person['role'] == 'rotation' and not person.get('initialPool') and not person.get('manualPaused')
+            and opening - 60 < person['start'] <= opening and person['end'] > opening
+            and (not person.get('absences') or not any(a['start'] <= opening < a['end'] for a in person['absences'])))
 
-    duty_counts: {pid: {'push7': n, 'lost': n}} 本周已做次数
-    week_minutes: {pid: {line: minutes}} 本周各线累计
-    push7_history: 使用实际完成记录。
-    """
+
+def crew_rank(person, lid, week_minutes):
+    return (week_minutes.get(person['pid'], {}).get(lid, 0), -(person['end'] - person['start']), person['name'])
+
+
+def seven_crew_candidate(person):
+    return person['start'] == 420 and opening_crew_candidate(person, 420)
+
+
+def roster_people(date, roster, open_at, only=None):
     cells = roster['days'].get(date)
     if cells is None:
         raise ActionError('名单里没有 %s 这一天' % date)
-    S = settings
-    open_at = _m(S['lineOpenAt'])
     persons, off = {}, []
-    for pid, cell in cells.items():
-        info = classify(cell)
+    overrides = roster.get('weekly') or {}
+    selected = cells.items() if only is None else ((pid, cells[pid]) for pid in only if pid in cells)
+    for pid, cell in selected:
+        weekly = overrides.get(pid)
+        info = classify(weekly['shift'] if weekly else cell)
+        mark = weekly['mark'] if weekly else None
+        if mark and 'start' in info:
+            info.update(kind='rotation')
+            if mark == '出圈' and weekly.get('from'):
+                begin = _m(weekly['from'])
+                finish = _m(weekly['until']) if weekly.get('until') else info['end']
+                if finish <= begin:
+                    finish += 1440
+                info['absences'] = [*info.get('absences', []),
+                                    {'start': begin, 'end': finish, 'label': weekly['reason']}]
+            else:
+                info['initialPool'] = 'away'
+        elif mark:
+            info['label'] = weekly.get('reason') or mark
         base = roster['people'].get(pid, {'name': pid, 'type': '', 'mark': ''})
         if info['kind'] == 'off':
             if info.get('label'):
                 entry = {'pid': pid, 'name': base['name'], 'label': info['label']}
+                if mark:
+                    entry.update(weeklyMark=weekly['reason'] or mark, weeklyShift=weekly['shift'])
                 if 'start' in info:
                     entry.update(start=info['start'], end=info['end'])
                 off.append(entry)
@@ -278,6 +303,26 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
             'role': 'rotation' if info['kind'] == 'rotation' else 'excluded',
             'label': info.get('label', ''),
         }
+        p = persons[pid]
+        if mark:
+            p['weeklyMark'] = weekly['reason'] or mark
+            if info.get('initialPool'):
+                p['initialPool'] = 'away'
+        if p['role'] == 'rotation' and not p.get('initialPool') and p['start'] <= open_at - 60:
+            p['role'] = 'op'
+    return persons, off
+
+
+def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, push7_history):
+    """根据周班表生成当天初始轮岗草稿。
+
+    duty_counts: {pid: {'push7': n, 'lost': n}} 本周已做次数
+    week_minutes: {pid: {line: minutes}} 本周各线累计
+    push7_history: 使用实际完成记录。
+    """
+    S = settings
+    open_at = _m(S['lineOpenAt'])
+    persons, off = roster_people(date, roster, open_at)
     lines = []
     early_priorities = seven_post_priorities(config['lines'])
     for L in config['lines']:
@@ -289,14 +334,11 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
                            **({'draftClosed': True} if x.get('draftClosed') else {}))
                       for x in L['posts']],
         })
-    rot = [p for p in persons.values() if p['role'] == 'rotation']
+    rot = [p for p in persons.values() if p['role'] == 'rotation' and not p.get('initialPool')]
     alerts = []
-    # OP：早于开园岗位 1 小时以上上班的人
-    for p in rot:
-        if p['start'] <= open_at - 60:
-            p['role'] = 'op'
+    # OP staff have already been classified while reading the roster.
     # 07:00 班按岗位优先级和开放情况依次预排。
-    sevens = sorted([p for p in rot if p['role'] == 'rotation' and p['start'] == 420],
+    sevens = sorted([p for p in rot if seven_crew_candidate(p)],
                     key=lambda p: (-(p['end'] - p['start']), p['name']))
     seven_posts = open_seven_slots(lines)
     refresh_seven_configuration_alert(alerts, seven_posts, len(sevens), early_priorities)
@@ -319,23 +361,18 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
     lost = [p['pid'] for p in lates[:S['lostCount']]]
     # 开园岗位：07:15 班次填满 07:15 开放的非 7 点岗位
     seated7 = set(seven.values())
-    crew_pool = [p for p in rot if p['role'] == 'rotation' and open_at - 60 < p['start'] <= open_at
+    crew_pool = [p for p in rot if opening_crew_candidate(p, open_at)
                  and p['pid'] not in push7 and p['pid'] not in seated7
                  and not (early_priorities is SEVEN_1126_PRIORITY and p['start'] == 420)]
-    crew_pool.sort(key=lambda p: (-(p['end'] - p['start']), p['name']))
+    ranked_by_line = {line['id']: sorted(crew_pool, key=lambda p: crew_rank(p, line['id'], week_minutes))
+                      for line in lines if not line['standby']}
     crew = {}
     slots = [(L['id'], i) for L in lines if not L['standby'] for i, post in enumerate(L['posts'])
              if not post.get('openAt') and not post.get('draftClosed') and '%s#%d' % (L['id'], i) not in seven]
     used = set()
     missing = []
     for lid, i in slots:
-        best, bscore = None, None
-        for p in crew_pool:
-            if p['pid'] in used:
-                continue
-            sc = week_minutes.get(p['pid'], {}).get(lid, 0)
-            if bscore is None or sc < bscore:
-                best, bscore = p, sc
+        best = next((p for p in ranked_by_line[lid] if p['pid'] not in used), None)
         if best is None:
             missing.append('%s %s' % (lid, lines_post_name(lines, lid, i)))
             continue
@@ -511,15 +548,9 @@ class Engine:
                 x['opened'] = not x.get('openAt')
                 x['manual'] = bool(x.get('draftClosed'))
         for p in self.P.values():
-            p.update(state='notyet', assign=None, visited=[], ate=False, flags=[],
-                     line=None, lineStart=None, continuousStart=None, entrySortAt=None, readyAt=None, breakKind=None, breakStart=None,
-                     walkbackSince=None, arriveAt=None, away=None, after=None, lastLine=None,
-                     push7done=False, departedAt=None, downReason=None, walkBack=None, arriveAnchor=None,
-                     readySince=None)
+            self.initialize_participant(p)
             for a in p.get('absences', []):
                 a.pop('done', None)
-            if p['role'] == 'excluded':
-                p['state'] = 'excluded'
             if p['pid'] in d['plan']['lost']:
                 p['flags'].append('送失物')
         self.h.log('publish', actor, None, None, None, {'plan': d['plan']})
@@ -530,6 +561,13 @@ class Engine:
                     if x['open']:
                         x['occ'] = pid
         self.tick(now)
+
+    @staticmethod
+    def initialize_participant(p):
+        p.update(state='excluded' if p['role']=='excluded' else 'notyet', assign=None, visited=[], ate=False, flags=[],
+                 line=None, lineStart=None, continuousStart=None, entrySortAt=None, readyAt=None, breakKind=None, breakStart=None,
+                 walkbackSince=None, arriveAt=None, away=None, after=None, lastLine=None,
+                 push7done=False, departedAt=None, downReason=None, walkBack=None, arriveAnchor=None, readySince=None)
 
     def tick(self, now):
         from app.rotation.forecast import tick

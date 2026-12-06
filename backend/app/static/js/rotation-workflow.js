@@ -77,9 +77,9 @@ function workflowPools(n,view){
   if(!view.daily&&!view.readOnly)return forecastPools(n,view);
   const {day}=view,posted=new Set(day.lines.flatMap(l=>l.posts.map(x=>x.occ).filter(Boolean))),ps=day.persons.filter(p=>!posted.has(p.pid)),seen=new Set();
   const section=(title,list,chip,cls='')=>{list.forEach(p=>seen.add(p.pid));const contents=cls==='rt-others'&&list.length?workflowShiftGroups(list,chip,day,view):`<div class="rt-chips${list.length?'':' empty'}">${list.length?list.map(chip).join(''):'暂无'}</div>`;return `<section class="rt-sect ${cls}${list.length?'':' is-empty'}"><h2>${title}<span class="rt-n">${list.length}</span></h2>${contents}</section>`;};
-  if(view.readOnly)return section('未占岗人员',[...ps,...rosterSickPeople(day)],p=>`<div class="rt-chip"><span class="rt-nm">${esc(p.name)}</span><span class="rt-sub">${esc(outsideKind(p)||STATE_NAME[p.state]||'')}</span></div>`);
+  if(view.readOnly)return section('未占岗人员',[...ps,...rosterSickPeople(day),...weeklyOffPeople(day)],p=>`<div class="rt-chip"><span class="rt-nm">${esc(p.name)}</span><span class="rt-sub">${esc(outsideKind(p)||STATE_NAME[p.state]||'')}</span></div>`);
   const card=(p,body,cls='')=>{
-    if(p.rosterSick)return `<div class="rt-chip dim"><span class="rt-nm">${esc(p.name)}</span>${body}</div>`;
+    if(p.rosterSick||p.rosterAway)return `<div class="rt-chip dim"><span class="rt-nm">${esc(p.name)}</span>${body}</div>`;
     const drag=view.editable&&p.role==='rotation'?` draggable="true" data-daily-person="person:${esc(p.pid)}"`:'';
     const tag=view.editable?'button':'div';
     const action=view.editable?` type="button" aria-haspopup="dialog" data-daily-pid="${esc(p.pid)}"${drag}`:'';
@@ -95,13 +95,14 @@ function workflowPools(n,view){
     const label=plannedRestLabel(p);
     return label?card(p,`<span class="rt-sub">${esc(label)}</span>`):chip(p);
   },'rt-resting');
-  html+=section('圈外人员',[...ps.filter(outsideKind),...rosterSickPeople(day)],p=>card(p,`<span class="rt-sub">${esc(outsideRosterDetail(p))}</span>`,'dim'),'rt-outside');
+  html+=section('圈外人员',[...ps.filter(outsideKind),...rosterSickPeople(day),...weeklyOffPeople(day)],p=>card(p,`<span class="rt-sub">${esc(outsideRosterDetail(p))}</span>`,'dim'),'rt-outside');
   html+=section('其他人员',inside.filter(p=>!seen.has(p.pid)),chip,'rt-others');
   return html;
 }
 function workflowBoardContent(day,n,ops,view={}){
   const context={...view,day};
-  return `<div class="rt-board${view.daily?' rt-daily-board':''}"><div class="rt-lines">${day.lines.map(line=>lineCard(line,n,ops,context)).join('')}</div><div class="rt-pool">${workflowPools(n,context)}</div></div>`;
+  const notes=!view.daily&&!view.readOnly&&!view.viewOnly&&typeof boardDayNotes==='function'?boardDayNotes(day.date):'';
+  return `<div class="rt-board${view.daily?' rt-daily-board':''}"><div class="rt-lines">${day.lines.map(line=>lineCard(line,n,ops,context)).join('')}${notes}</div><div class="rt-pool">${workflowPools(n,context)}</div></div>`;
 }
 function workflowBoardView(n,ops,canManage=false){
   const d=RT.data.day,pre=d.persons.length&&n<Math.min(...d.persons.map(p=>p.start));

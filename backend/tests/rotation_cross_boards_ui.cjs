@@ -24,7 +24,7 @@ async function ok(response){response=await response;assert(response.ok(),respons
   const dailyUrl=base+'/api/rotation-board/daily/2026-10-06';
   for(const page of[pa,pb]){
     await page.goto(base+'/rotation-board');await page.locator('[data-tab=draft]').click();
-    await page.locator('[data-daily-date-button="2026-10-06"]').click();
+    await page.locator('[data-daily-date]').selectOption('2026-10-06');
     await page.waitForFunction(()=>daily.data?.date==='2026-10-06'&&!daily.loading&&!daily.busy);
     await page.locator('[data-daily-person="A#0"]').waitFor();
   }

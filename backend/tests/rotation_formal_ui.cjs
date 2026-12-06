@@ -96,7 +96,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710020',password:'formal-fixture-2026'}})).ok());
     await page.goto(base+'/rotation-board');await page.locator('[data-tab=settings]').click();await page.locator('#settingsForm').waitFor();
     assert.equal(await page.locator('[data-reset]:visible').count(),0);assert.equal(await page.locator('#rtClockBar').isVisible(),false);
-    await page.locator('[data-tab=draft]').click();await page.locator('.rt-daily-calendar').waitFor();
+    await page.locator('[data-tab=draft]').click();await page.locator('[data-daily-date]').waitFor();
     assert.deepEqual(errors,[]);console.log(engine+': formal CM read-only, personal inbox/line, TR operations and restricted tabs, manager settings/daily, five widths passed');
     await browser.close();browser=null;
   }

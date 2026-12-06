@@ -57,6 +57,37 @@ def seed(formal_daytime_runtime):
         yield
 
 
+@pytest.mark.parametrize('index',[0,1])
+def test_daily_recognizer_grants_only_weekly_roster(index):
+    from datetime import date, timedelta
+    from app.v2_models import TemporaryRecognitionQualification as Grant
+    no=f'97100{index}0'
+    today=date.today()
+    with TestClient(app) as client, SessionLocal() as db:
+        login(client,no)
+        employee=db.query(Employee).filter_by(employee_no=no).one()
+        grant=Grant(employee_id=employee.id,qualified_on=(today-timedelta(days=1)).isoformat(),
+                    reason='周表权限测试',updated_by=employee.id,status='active')
+        db.add(grant)
+        db.commit()
+        try:
+            url='/api/rotation-board'
+            assert client.get(url+'/weeks').status_code==403
+            grant.qualified_on=today.isoformat()
+            db.commit()
+            assert client.get(url+'/weeks').status_code==200
+            for endpoint in ('whoami','board'):
+                caps=ok(client.get(url+'/'+endpoint))['capabilities']
+                assert caps['can_maintain_week'] and not caps['can_manage']
+            assert client.get(url+'/daily/'+today.isoformat()).status_code==403
+            grant.status='cancelled'
+            db.commit()
+            assert client.post(url+'/weeks/'+today.isoformat(),json={'action':'save'}).status_code==403
+        finally:
+            db.delete(grant)
+            db.commit()
+
+
 @pytest.mark.parametrize('index,operate,manage',[(0,False,False),(1,True,False),(2,True,True),(3,True,True),(4,True,True),(5,True,True)])
 def test_formal_entry_and_permissions(index,operate,manage):
     with TestClient(app) as c:

@@ -83,7 +83,7 @@ _PERSON_FIELDS = (
     'pid', 'name', 'state', 'role', 'label', 'note', 'start', 'end', 'line', 'lineStart', 'readyAt',
     'breakKind', 'breakStart', 'flags', 'tags', 'away', 'leaveReason', 'interruptedBreak', 'entryHold',
     'walkbackSince', 'arriveAt', 'ate', 'lastDeparture', 'downReason', 'after', 'visited', 'mark',
-    'absences', 'continuousStart', 'entrySortAt', 'timingUnverified', 'sevenReplaced', 'requestedExit', 'initialPool', 'type',
+    'absences', 'continuousStart', 'entrySortAt', 'timingUnverified', 'sevenReplaced', 'requestedExit', 'initialPool', 'type', 'weeklyMark',
     'lineSegmentStart', 'scheduledRestStart', 'batchCheckedIn', 'batchResult', 'awaitingShiftEntry',
 )
 

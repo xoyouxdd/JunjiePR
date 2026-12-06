@@ -86,7 +86,7 @@ async function main(){try{
     assert.equal((await own()).person.state,'meal');
     await clock({action:'set',date:'2026-11-05',time:'10:25:00'});
     const restCard=screen.locator('[data-f-pool=rest] .rt-chip').filter({hasText:person.name});
-    await restCard.getByText('饭后休息 · 20分钟 · 10:45:00可上岗',{exact:true}).waitFor();
+    assert.match(await restCard.innerText(),/饭后休息 · 20分钟\s+10:45\s可上岗/);
     assert.equal(await restCard.locator('[data-f-board]').count(),0);
     person=(await own()).person;assert.equal(person.breakKind,'meal_rest');assert.equal(person.readyAt,645);
     await clock({action:'set',date:'2026-11-05',time:'10:45:00'});

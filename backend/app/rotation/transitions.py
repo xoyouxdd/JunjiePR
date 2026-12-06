@@ -88,6 +88,13 @@ def transfer_moves(eng, line, moves, now, stamp):
             q.update(state='pending' if outcome == 'rest' else outcome, assign=None,
                      readyAt=None, breakStart=None, breakKind=None, arriveAnchor=None,
                      walkbackSince=now, away=away)
+            if q.pop('weeklyExitRequested', False) and outcome == 'away':
+                if q.get('weeklyMark') and q.get('initialPool')=='away':
+                    q['away']['reason']=q['weeklyMark']
+                elif q['start']>now:
+                    q.update(state='notyet', away=None)
+                elif q['end']<=now:
+                    q.update(state='done', away=None)
             q.pop('requestedExit', None)
             q.pop('batchOnPost', None)
     apply_occupancy({key: value[2] for key, value in locations.items()}, moves, stamp=stamp)
@@ -96,5 +103,6 @@ def transfer_moves(eng, line, moves, now, stamp):
             q = eng.P[move['pid']]
             _, _, post = locations[move['to']]
             eng._enter(q, line, stamp)
+            q.pop('openingReliefTarget', None)
             q.pop('directShiftEntry', None)
             q['departedAt'] = stamp

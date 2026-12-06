@@ -214,7 +214,7 @@ def parse_roster(path_or_file):
     col = {name: H.index(name) for name in ('Name', 'ID') if name in H}
     if 'Name' not in col or 'ID' not in col:
         raise ValueError('表头缺少 Name 或 ID 列')
-    c_type = H.index('Type') if 'Type' in H else None
+    c_type = next((i for i, header in enumerate(H) if header and header.casefold() == 'type'), None)
     c_mark = H.index('Mark') if 'Mark' in H else None
     date_row = rows[hdr_i - 1] if hdr_i > 0 else []
     # 找到所有 Sun 开头的连续 7 列

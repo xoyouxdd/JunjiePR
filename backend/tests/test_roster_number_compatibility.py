@@ -58,6 +58,16 @@ def ztp(rows):
     ])
 
 
+@pytest.mark.parametrize('header', ['Type', 'type'])
+def test_weekly_import_retains_tr_type(header):
+    parsed = parse_roster(workbook([
+        ['', '', '', '', 46000, 46001, 46002, 46003, 46004, 46005, 46006],
+        ['Name','ID',header,'Mark','Sun','Mon','Tue','Wed','Thu','Fri','Sat'],
+        ['员工甲','1234567','TR','',*(['07:15-16:00']*7)],
+    ]))
+    assert parsed['people']['1234567']['type'] == 'TR'
+
+
 @pytest.mark.parametrize('number', ['1234567', '01234567'])
 def test_ztp_same_spelling_repeated_row_preserves_last_row(number):
     parsed = parse_roster(ztp([

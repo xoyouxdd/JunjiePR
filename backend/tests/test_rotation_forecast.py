@@ -40,6 +40,111 @@ def occupants(e, lid='A'):
     return [x.get('occ') for x in e.line(lid)['posts']]
 
 
+def test_end_exception_before_timed_exit_replans_only_when_boardable():
+    eng=fixture((1,),now=600)
+    p=eng.P['new0']
+    p.update(state='exception',exception={'at':580},absences=[{'start':605,'end':640,'label':'TR'}])
+    assert F.can_resolve_exception(eng,p,600)
+    assert not F.can_resolve_exception(eng,p,605)
+    F.pool(eng,p['pid'],'rest',600,'test',remaining=0)
+    assert p['state']=='rest' and not p['assign']
+
+
+@pytest.mark.parametrize('open_request', [True, False])
+def test_due_scheduled_exit_beats_opening_or_vacancy_and_keeps_its_owner(open_request):
+    e = fixture((1, 2), now=600)
+    opening = e.line('A')['posts'][0]
+    opening.update(occ=None, openRequest=open_request)
+    e.P['A0'].update(state='done', line=None)
+    target = e.P['B1']
+    target['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    e.P['new1']['state'] = e.P['new2']['state'] = e.P['new3']['state'] = 'pending'
+    F.plan(e, 600)
+    owner = e.P['new0']
+    assert (owner['assign']['kind'], owner['assign']['target']) == ('out', 'B1')
+    task = F.task_view(e, owner, 600)
+    # Another ready employee comes first in the queue between preview and confirmation.
+    e.P['new1'].update(state='rest', readyAt=599)
+    F.plan(e, 600)
+    other, _ = F.confirmation_plan(e, 'new1', 600)
+    assert other['kind'] == ('opening' if open_request else 'vacancy')
+    assert F.execute(e, 'new1', 600, 'test', 'A')['executed']
+    assert target['state'] == 'onpost' and owner['assign']['target'] == 'B1'
+    assert F.execute(e, 'new0', 600, 'test', 'B', expected_kind='out',
+                     expected_route=task['routeSignature'])['executed']
+    assert target['state'] == 'away' and target['away'] == {'reason': 'TR', 'until': 660, 'fixed': True}
+    assert not any((p.get('assign') or {}).get('target') == 'B1' for p in e.P.values())
+
+
+@pytest.mark.parametrize('target_index', [0, 1, 2])
+def test_due_exit_keeps_its_seat_when_another_worker_confirms_first(target_index):
+    e = fixture((4,))
+    posts = e.line('A')['posts']
+    posts[3].update(occ=None, openRequest=True)
+    e.P['A3'].update(state='done', line=None)
+    target = posts[target_index]['occ']
+    e.P[target]['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    for pid in ('new1', 'new2', 'new3'):
+        e.P[pid]['state'] = 'pending'
+    F.plan(e, 600)
+    assert e.P['new0']['assign']['target'] == target
+    F.pool(e, 'new1', 'rest', 600, 'test', remaining=0)
+    F.plan(e, 600)
+    other, task = F.confirmation_plan(e, 'new1', 600)
+    assert other['kind'] == 'opening'
+    assert all(move['pid'] != target for move in task['routes'])
+    view = API.person_view(e, e.P['new1'], 600)
+    assert view['assign']['entryPost'] == view['task']['entryPost'] == task['entryPost']
+    assert F.execute(e, 'new1', 600, 'test', 'A', expected_route=task['routeSignature'])['executed']
+    assert posts[target_index]['occ'] == target and posts[target_index]['since'] == 435
+    assert e.P['new0']['assign']['target'] == target
+    assert F.execute(e, 'new0', 600, 'test', 'A')['executed']
+    assert e.P[target]['state'] == 'away'
+    assert len(set(occupants(e))) == len(posts)
+
+
+def test_two_due_exits_on_one_line_can_confirm_in_reverse_order():
+    e = fixture((2,))
+    for pid in ('A0', 'A1'):
+        e.P[pid]['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    F.plan(e, 600)
+    owners = {p['assign']['target']: p['pid'] for p in e.P.values()
+              if (p.get('assign') or {}).get('kind') == 'out'}
+    assert set(owners) == {'A0', 'A1'}
+    assert F.confirmation_plan(e, 'new3', 600) == (None, None)
+    assert F.execute(e, owners['A1'], 600, 'test', 'A')['executed']
+    assert occupants(e) == ['A0', owners['A1']]
+    assert e.P[owners['A0']]['assign']['target'] == 'A0'
+    assert F.execute(e, owners['A0'], 600, 'test', 'A')['executed']
+    assert occupants(e) == [owners['A0'], owners['A1']]
+
+
+def test_scheduled_exit_releases_unavailable_owner_and_ignores_expired_window():
+    e = fixture((1, 1), now=600)
+    e.P['B0']['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    F.plan(e, 600)
+    e.P['new0']['readyAt'] = 615
+    F.plan(e, 600)
+    assert e.P['new1']['assign']['target'] == 'B0'
+    F.plan(e, 660)
+    assert not any((p.get('assign') or {}).get('target') == 'B0' for p in e.P.values())
+
+
+def test_arriving_batch_cannot_take_a_reserved_timed_exit():
+    e = fixture((1, 1), now=600)
+    target = e.P['B0']
+    target['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    for pid in ('new1', 'new2', 'new3'):
+        e.P[pid].update(state='notyet', start=603, readyAt=None)
+    F.plan(e, 600)
+    e.P['new1']['batchCheckedInFor'] = 603
+    F.run_batch(e, 600, 603, [e.P['new1']])
+    assert e.P['new1']['state'] == 'onpost' and target['state'] == 'onpost'
+    assert e.P['new0']['assign']['target'] == 'B0'
+    assert F.execute(e, 'new0', 600, 'test', 'B')['executed']
+    assert target['state'] == 'away'
+
+
 def test_existing_1126_preplan_fills_fourth_seven_post_and_early_rest_starts_on_shift():
     day = '2026-11-26'
     shifts = {f'early{i}': '07:00-16:00' for i in range(5)}

@@ -56,5 +56,38 @@
     }).join('')}</div>`;
     return `<section class="rt-task-comparison${batch?' rt-batch-comparison':' rt-route-comparison'}"><h4>${batch?'整批排岗前后':`${esc(task.line)}线 · 顺推路线`}</h4>${specials(task,rows)}${batch?`${legend}<div class="rt-task-columns"><div><p>执行前 · 原站位</p>${table(task.beforePosts,false)}</div><div><p>执行后 · 最终站位</p>${table(task.afterPosts,true)}</div></div>${rows.some(r=>r.outcome!=='post')?'<h4>下岗去向</h4>'+moving(rows.filter(r=>r.outcome!=='post')):''}`:`<p class="rt-task-route-hint">按顺序接替 · 去休息的人员回休息室确认</p>${moving(rows)}`}</section>`;
   }
-  globalThis.RotationTaskPresentation={render,movements,legend};
+  // Keep the native editor outside the frequently replaced task markup. Reusing
+  // the node also preserves the caret, IME composition and a pending pointer click.
+  let exceptionDraft=null;
+  function syncExceptionEditor(container, data, {account, workbench=false, blocked=false, paused=false}) {
+    const p=data.person;
+    const token=p?.confirmationTokens?.resolve_exception;
+    const key=p?.canReportException&&token&&!data.readOnly&&!paused
+      ?JSON.stringify([account,data.attraction_id,data.clock.date,p.pid,p.exceptionId||token]):null;
+    container.hidden=!key;
+    if(exceptionDraft?.key!==key)exceptionDraft=null;
+    if(!key){
+      if(container.firstChild)container.replaceChildren();
+      return;
+    }
+    let form=container.firstElementChild;
+    if(form?.dataset.incident!==key){
+      form=document.createElement('form');
+      form.className='panel rt-exception-editor';
+      form.dataset.incident=key;
+      form.innerHTML='<label>个人原因<textarea required maxlength="500"></textarea></label><button type="submit" class="primary"></button><p class="field-hint">结束异常后查看新任务，再确认上岗。</p>';
+      const field=form.querySelector('textarea'),button=form.querySelector('button');
+      field.name=workbench?'rotationExceptionReason':'reason';
+      (workbench?button:form).setAttribute('data-exception-report','');
+      field.value=exceptionDraft?.value||'';
+      field.oninput=()=>{exceptionDraft={key,value:field.value};};
+      container.replaceChildren(form);
+    }
+    const button=form.querySelector('button');
+    form.dataset.confirmationToken=token;
+    const label=p.canResolveException?'结束异常并重新排岗':'提交异常原因';
+    if(button.textContent!==label)button.textContent=label;
+    button.disabled=blocked;
+  }
+  globalThis.RotationTaskPresentation={render,movements,legend,syncExceptionEditor};
 })();

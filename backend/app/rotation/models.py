@@ -121,6 +121,42 @@ class RotationRosterEntry(Base):
     name_remark: Mapped[str] = mapped_column(Text, server_default="")
 
 
+class WeeklyEdition(Base):
+    """Saved overlay for one seven-day block of a formal roster import."""
+    __tablename__ = "rotation_weekly_editions"
+    __table_args__ = (UniqueConstraint("upload_id", "anchor", "revision"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    upload_id: Mapped[int] = mapped_column(Integer, index=True)
+    anchor: Mapped[str] = mapped_column(String(10))
+    revision: Mapped[int] = mapped_column(Integer)
+    cells: Mapped[str] = mapped_column(Text)
+    changes: Mapped[str] = mapped_column(Text)
+    author: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class WeeklyDayProjection(Base):
+    """The weekly edits applied while this day was still in the future."""
+    __tablename__ = "rotation_weekly_day_projections"
+    __table_args__ = (UniqueConstraint("upload_id", "work_date"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    upload_id: Mapped[int] = mapped_column(Integer)
+    work_date: Mapped[str] = mapped_column(String(10))
+    cells: Mapped[str] = mapped_column(Text)
+
+
+class WeeklyLease(Base):
+    __tablename__ = "rotation_weekly_leases"
+    __table_args__ = (UniqueConstraint("upload_id", "anchor"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    upload_id: Mapped[int] = mapped_column(Integer)
+    anchor: Mapped[str] = mapped_column(String(10))
+    owner_id: Mapped[int] = mapped_column(Integer)
+    owner: Mapped[str] = mapped_column(String(120))
+    token: Mapped[str] = mapped_column(String(64))
+    expires: Mapped[datetime] = mapped_column(DateTime)
+
+
 class RotationDay(Base):
     """某个景点圈某一天的轮岗。state_json 是引擎的当天完整状态。"""
 

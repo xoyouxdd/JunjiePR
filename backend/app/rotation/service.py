@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -252,10 +253,27 @@ def draft_roster_changed(db: Session, attraction_id: int, day: str, state: dict)
     return upload is not None and state.get('rosterUploadId') != upload.id
 
 
-def roster_for(db: Session, attraction_id: int, day: str) -> dict | None:
+def weekly_day_cells(db, upload, day):
+    if not db.info.get('rotation_formal') or upload.scope != 'week':
+        return {}
+    from app.rotation.weekly import overrides_for_day
+    return overrides_for_day(db, upload, day)
+
+
+def display_roster_upload(db, attraction_id, day):
+    row = day_row(db, attraction_id, day)
+    if row and (row.status != 'draft' or day < clock_now(load_config(db, attraction_id,read_only=True))[0]):
+        uid = json.loads(row.state_json).get('rosterUploadId')
+        if uid:
+            return db.get(tables_for(db).RotationRosterUpload, uid)
+    return roster_upload_for(db, attraction_id, day)
+
+
+def roster_for(db: Session, attraction_id: int, day: str, *, upload=None) -> dict | None:
     """把某天的名单转成引擎使用的结构。"""
     RotationRosterEntry = tables_for(db).RotationRosterEntry
-    upload = roster_upload_for(db, attraction_id, day)
+    if upload is None:
+        upload = roster_upload_for(db, attraction_id, day)
     if not upload:
         return None
     rows = db.query(RotationRosterEntry).filter(RotationRosterEntry.upload_id == upload.id, RotationRosterEntry.work_date == day).all()
@@ -265,6 +283,7 @@ def roster_for(db: Session, attraction_id: int, day: str) -> dict | None:
                                    "mark": r.mark, "name_remark": r.name_remark} for r in rows},
         "days": {day: {r.employee_no: r.cell_raw for r in rows}},
         "hours": {day: hours[day]} if day in hours else {},
+        "weekly": weekly_day_cells(db, upload, day),
     }
 
 
@@ -319,17 +338,21 @@ def save_roster(db: Session, attraction_id: int, parsed: dict, *, scope: str, fi
     return upload
 
 
-def roster_summary(db: Session, attraction_id: int, day: str) -> dict:
-    roster = roster_for(db, attraction_id, day)
-    if not roster:
+def roster_summary(db: Session, attraction_id: int, day: str, *, upload_id=None) -> dict:
+    upload = (db.get(tables_for(db).RotationRosterUpload, upload_id) if upload_id
+              else roster_upload_for(db, attraction_id, day))
+    if not upload:
         return {"date": day, "available": False, "people": []}
-    upload = roster_upload_for(db, attraction_id, day)
+    roster = roster_for(db, attraction_id, day, upload=upload)
     people = []
     for no, cell in sorted(roster["days"][day].items(), key=lambda kv: roster["people"][kv[0]]["name"]):
+        weekly = roster.get('weekly', {}).get(no, {})
+        cell = weekly.get('shift', cell)
         info = classify(cell)
         person = roster["people"][no]
         people.append({"employee_no": no, "name": person["name"], "name_remark": person["name_remark"],
-                       "cell": cell, "kind": info["kind"], "label": info.get("label", "")})
+                       "cell": cell, "kind": info["kind"], "label": info.get("label", ""),
+                       **({"weekly": weekly} if weekly else {})})
     return {
         "date": day,
         "available": True,
@@ -337,6 +360,7 @@ def roster_summary(db: Session, attraction_id: int, day: str) -> dict:
         "file_name": upload.file_name,
         "hours": roster["hours"].get(day),
         "people": people,
+        "weekly_sync": hashlib.sha256(_dumps(roster['weekly']).encode()).hexdigest() if roster['weekly'] else '',
     }
 
 
@@ -705,7 +729,7 @@ def sync_notices(db: Session, attraction_id: int, state: dict, eng: E.Engine, no
 
 # ---------------------------------------------------------------- 页面数据
 
-def assignment_view(eng: E.Engine, p: dict) -> dict | None:
+def assignment_view(eng: E.Engine, p: dict, task: dict | None = None) -> dict | None:
     a = p.get("assign")
     if not a:
         return None
@@ -716,6 +740,9 @@ def assignment_view(eng: E.Engine, p: dict) -> dict | None:
     if target:
         av.update(targetName=target["name"], targetLine=TL["id"] if TL else None,
                   targetPost=TL["posts"][ti]["name"] if TL else None)
+    if a.get("forecast") and eng.d["status"] == "live":
+        av["entryPost"] = task["entryPost"] if task else None
+        return av
     indexes = eng.rotation_posts(L)
     entry = ti if a.get("mode") == "push7" and TL is L else (indexes[0] if indexes else None)
     av["entryPost"] = L["posts"][entry]["name"] if entry is not None else None
@@ -760,11 +787,12 @@ def lines_view(eng: E.Engine, *, line_id: str | None = None, now: float | None =
     return [line for line in lines if line_id is None or line['id'] == line_id]
 
 
-def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *, committed_only: bool = False) -> dict:
+def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *, committed_only: bool = False, state=None) -> dict:
     from app.rotation.forecast import closure_previews
     from app.rotation.forecast_service import person_view
     from app.rotation.manual import fingerprint
-    state = day_state(row, use_cache=not committed_only)
+    if state is None:
+        state = day_state(row, use_cache=not committed_only)
     if state.get('ruleVersion') != 2:
         from app.rotation.replay import board_view
         result = board_view(state, state.get('lastTick', now), off_people_view(db, row.attraction_id, state))
@@ -845,6 +873,7 @@ def board_payload(db: Session, attraction_id: int, *, committed_only: bool = Fal
     if not committed_only:
         ensure_prearranged_day(db, cfg, attraction_id, day, minute)
     row = day_row(db, attraction_id, day)
+    active = day_state(row, use_cache=not committed_only) if row and row.status in ('live','ended') else None
     out = {
         "clock": clock_payload(cfg),
         "version": RUNTIME.version,
@@ -852,14 +881,14 @@ def board_payload(db: Session, attraction_id: int, *, committed_only: bool = Fal
         "settings": settings_of(cfg),
         "lines": lines_of(cfg),
         "structuralPosts": True,
-        "roster": roster_summary(db, attraction_id, day),
+        "roster": roster_summary(db, attraction_id, day, upload_id=active.get('rosterUploadId') if active else None),
         "rosterDates": [d for (d,) in db.query(RotationRosterEntry.work_date).filter(RotationRosterEntry.attraction_id == attraction_id).distinct().order_by(RotationRosterEntry.work_date.asc()).all()],
         "days": [{"date": r.work_date, "status": r.status} for r in db.query(RotationDay).filter(RotationDay.attraction_id == attraction_id).order_by(RotationDay.work_date.desc()).limit(30).all()],
         "day": None,
         "draft": None,
     }
     if row and row.status in ("live", "ended"):
-        out["day"] = live_view(db, cfg, row, minute, committed_only=committed_only)
+        out["day"] = live_view(db, cfg, row, minute, committed_only=committed_only,state=active)
     elif row and row.status == "draft":
         out["draft"] = day_state(row)
         out["roster_changed"] = draft_roster_changed(db, attraction_id, day, out["draft"])
@@ -959,6 +988,11 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
             current_notices.append(view)
         out['notices'] = current_notices
         out["person"] = person_view(eng, p, minute)
+        incident = p.get("exception")
+        if p["state"] == "exception" and incident and incident.get("at") is not None:
+            # The submission token may rotate after a shift edit within the same incident.
+            identity = [state.get("confirmationEpoch"), day, employee_no, incident["at"]]
+            out["person"]["exceptionId"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     else:
         from app.rotation.replay import person_view as replay_person
         out['readOnly'] = True

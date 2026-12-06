@@ -4,15 +4,43 @@ A batch already owns a private working state. Select directly against that
 state instead of deep-copying every line and simulating a discarded move.
 """
 from app.rotation import mode101
+from app.rotation.routing import route
 from app.rotation.engine import SHIFT_PREPARE_MINUTES
 from app.rotation.policies import (
-    EPS, PRIORITY, indexes, occupant, seven_target,
+    EPS, PRIORITY, RELIEF_SHIFT, handoff_indexes, indexes, occupant, seven_target,
     standing_since, late_shift, returning_from_break, readiness,
-    scheduled_opening, sort_time, following_post_times, off_duty_rank,
+    scheduled_opening, sort_time, following_post_times, off_duty_rank, eligible,
 )
 
 
-def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, preview_shift=False, protected=()):
+def scheduled_exit(eng, person, at):
+    if person.get('absences') and at < person['end']:
+        absence = eng.next_absence(person, at)
+        if absence and absence['start'] - eng.S['offLead'] <= at:
+            return absence
+    return None
+
+
+def timed_relief_owners(eng, now):
+    """Keep an actionable scheduled relief with its assignee through replans and confirmation."""
+    owners = {}
+    for p in eng.P.values():
+        task = p.get('assign')
+        if not task or task.get('kind') != 'out':
+            continue
+        target = eng.P.get(task.get('target'))
+        if not target or target['state'] != 'onpost' or target.get('requestedExit') == 'sick':
+            continue
+        at = max(now, readiness(p), task.get('notBefore', 0))
+        absence = scheduled_exit(eng, target, at)
+        if absence and at <= max(now, absence['start']) and eligible(eng, p, at):
+            line, i = eng.find_post(target['pid'])
+            if line and i in indexes(line, at) and not mode101.returning(line['posts'][i]):
+                owners.setdefault(target['pid'], p['pid'])
+    return owners
+
+
+def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, preview_shift=False, protected=(), timed_owners=None, now=None):
     """Return this line's highest eligible purpose, never a reserved person twice."""
     ix = indexes(line, at)
     if not ix:
@@ -38,31 +66,49 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
         opening_crew = preview_shift and p['state'] == 'notyet' and not (p.get('manualPaused') or p.get('initialPool'))
         if p['state'] != 'onpost' and not opening_crew:
             continue
-        kind = None
+        absence = scheduled_exit(eng, p, at)
+        timed_owner = (timed_owners or {}).get(p['pid'])
+        if timed_owner and timed_owner != requester:
+            continue
+        due_exit = absence and absence['start'] <= at
+        seven_owner = (seven_owners or {}).get(p['pid'])
+        opening_exit = due_exit and absence['start'] <= RELIEF_SHIFT and seven_target(p, opening_crew=opening_crew)
         if p.get('requestedExit') == 'sick':
             kind = 'sick'
+        elif opening_exit:
+            # A timed departure on a seven o'clock seat uses its one direct handoff.
+            kind = 'push7'
+        elif absence and (due_exit or timed_owner):
+            kind = 'out'
         elif seven_target(p, opening_crew=opening_crew):
             kind = 'push7'
         elif (p['end'] - at <= SHIFT_PREPARE_MINUTES and not late_shift(eng, p)):
             kind = 'off'
-        elif p.get('requestedExit') == 'out':
+        elif p.get('requestedExit') == 'out' or absence:
             kind = 'out'
         else:
-            for absence in p.get('absences', []):
-                if not absence.get('done') and absence['start'] - eng.S['offLead'] <= at < absence['end']:
-                    kind = 'out'
-                    break
+            kind = None
         if kind:
-            if kind == 'push7' and seven_owners and seven_owners.get(p['pid']) not in (None, requester):
+            if kind == 'push7' and seven_owner not in (None, requester) and not (
+                    seven_owner is False and opening_exit and now is not None and at <= now):
                 continue
             due, started, position = off_duty_rank(p, i, at) if kind == 'off' else (at, 0, -i)
-            needs.append((PRIORITY[kind], due, started, position, kind, p['pid']))
+            rank = PRIORITY['timed_out_due'] if opening_exit and kind == 'push7' else PRIORITY[kind]
+            if kind == 'out' and absence:
+                due = absence['start']
+                if timed_owner:
+                    rank = -1  # The reserved employee confirms this target even if other posts open.
+                elif due_exit:
+                    rank = PRIORITY['timed_out_due']
+            needs.append((rank, due, started, position, kind, p['pid']))
     if any(line['posts'][i].get('openRequest') and not occupant(eng, line['posts'][i], at) for i in ix):
         needs.append((PRIORITY['opening'], 0, 0, 0, 'opening', None))
     if any(not occupant(eng, line['posts'][i], at) for i in ix):
         needs.append((PRIORITY['vacancy'], 0, 0, 0, 'vacancy', None))
-    if not needs and occupant(eng, line['posts'][ix[-1]], at) in protected:
-        return None
+    if not needs:
+        available = handoff_indexes(eng, line, ix, at)
+        if not available or occupant(eng, line['posts'][available[-1]], at) in protected:
+            return None
     needs.append((PRIORITY['push'], 0, 0, 0, 'push', None))
     rank, due, started, pos, kind, target = min(needs)
     return {'kind': kind, 'target': target, 'priority': rank, 'due': due,
@@ -70,7 +116,7 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
 
 
 def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=None, *,
-                  now, preview_shift=False, protected=(), batch=False):
+                  now, preview_shift=False, protected=(), batch=False, timed_owners=None):
     options = []
     for order, real in enumerate(eng.d['lines']):
         line = seats[real['id']]
@@ -83,13 +129,29 @@ def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=N
                 option_at = min(future)
         if not p.get('manualRestored') and not eng.can_board(p, max(option_at, readiness(p)), now):
             continue
-        purpose = demand(eng, line, option_at, reserved, p['pid'], seven_owners, preview_shift=preview_shift, protected=protected)
+        purpose = demand(eng, line, option_at, reserved, p['pid'], seven_owners, preview_shift=preview_shift,
+                         protected=protected, timed_owners=timed_owners, now=now)
         if not purpose:
             continue
-        ix = indexes(line, option_at)
-        if not purpose['target'] and seven_owners:
+        ix = handoff_indexes(eng, line, indexes(line, option_at), option_at, purpose['target'])
+        if seven_owners:
+            waiting = set()
+            for i in ix:
+                pid = occupant(eng, line['posts'][i], option_at)
+                if pid not in seven_owners or seven_owners[pid] == p['pid'] or pid == purpose['target']:
+                    continue
+                absence = eng.next_absence(eng.P[pid], now)
+                if absence and absence['start'] <= RELIEF_SHIFT:
+                    waiting.add(pid)
+            if waiting:
+                # Another confirmation can move a reserved person in the middle of a chain.
+                moves = route(eng, {**purpose, 'owner': p['pid'], 'line': line['id']}, option_at, line=line)
+                if any(move['pid'] in waiting for move in moves):
+                    continue
+        if not purpose['target'] and (seven_owners or timed_owners):
             occupied = [occupant(eng, line['posts'][i], option_at) for i in ix]
-            if all(occupied) and seven_owners.get(occupied[-1], p['pid']) != p['pid']:
+            if all(occupied) and any(owners and owners.get(occupied[-1], p['pid']) != p['pid']
+                                     for owners in (seven_owners, timed_owners)):
                 continue
         if (purpose['kind'] == 'push' and not late_shift(eng, p)
                 and not returning_from_break(p, option_at)
@@ -113,13 +175,13 @@ def assignment_for(p, line, purpose, at, now):
                    'notBefore': at if at > max(now, readiness(p)) else 0, 'forecast': True}
 
 
-def batch_assignment(eng, person, now, protected):
+def batch_assignment(eng, person, now, protected, *, timed_owners=None):
     lines = {line['id']: line for line in eng.d['lines']}
     starts = {pid: p['start'] if p['state'] == 'notyet' else standing_since(p, float('inf'))
               for pid, p in eng.P.items()}
     width = max((len(line['posts']) for line in lines.values()), default=0)
     choice = select_option(eng, person, now, lines, starts, width, set(),
-                           now=now, protected=protected, batch=True)
+                           now=now, protected=protected, batch=True, timed_owners=timed_owners)
     if choice is None:
         return None
     _, line, purpose, at = choice

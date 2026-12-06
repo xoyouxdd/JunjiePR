@@ -120,9 +120,14 @@ function restSummary(people) {
 }
 
 function opWaiting(p){return p.role==='op'&&['op','notyet'].includes(p.state);}
+function weeklyOffPeople(day){
+  const participants=new Set(day.persons.map(p=>p.pid));
+  return (day.off||[]).filter(p=>p.weeklyMark&&!participants.has(p.pid))
+    .map(p=>({...p,state:'away',rosterAway:true}));
+}
 function rosterSickPeople(day){
   const live=new Set(day.persons.map(p=>p.pid));
-  return (day.off||[]).filter(p=>!live.has(p.pid)&&/(^SL\b|病假)/i.test(p.label||''))
+  return (day.off||[]).filter(p=>!p.weeklyMark&&!live.has(p.pid)&&/(^SL\b|病假)/i.test(p.label||''))
     .map(p=>({...p,state:'sick',label:'病假',rosterSick:true}));
 }
 function sickLeaveLabel(p){
@@ -137,7 +142,7 @@ function outsideRosterDetail(p){
   const kind=outsideKind(p);
   if(kind==='病假')return sickLeaveLabel(p);
   if(kind==='不轮岗')return [...new Set([kind,p.label||p.note,p.rosterNameRemark].filter(Boolean))].join(' · ');
-  return p.away?.reason||kind||'';
+  return p.away?.reason||p.weeklyMark||kind||'';
 }
 async function rtApi(path, options = {}) {
   const {timeoutMs=12000,preserveBoardOnForbidden=false,signal,...fetchOptions}=options;
@@ -383,7 +388,15 @@ function acceptLiveData(data) {
   if(formalRotation&&typeof me!=='undefined'&&me&&data.capabilities){
     const changed=JSON.stringify(me.capabilities)!==JSON.stringify(data.capabilities);
     Object.assign(me,data.identity||{},{capabilities:data.capabilities});
-    if(changed){if(!me.capabilities.can_manage)tab='board';if(!me.capabilities.can_operate&&RT.modalOpen)closeModal();renderWho();renderTabs();}
+    if(changed){
+      if(tab==='week'&&!me.capabilities.can_maintain_week){
+        clearInterval(weekUI.timer);weekUI.load++;weekUI.token='';weekUI.edits.clear();weekUI.doc=null;
+        $app.replaceChildren();
+      }
+      if(!me.capabilities.can_manage&&!(tab==='week'&&me.capabilities.can_maintain_week))tab='board';
+      if(!me.capabilities.can_operate&&RT.modalOpen&&tab!=='week')closeModal();
+      renderWho();renderTabs();
+    }
   }
   RT.data = data;
   RT.fetchedAt = Date.now();
@@ -594,7 +607,14 @@ function rotationDragSourceAtStart(event,element){
   return press.source;
 }
 function clearRotationMousePress(event){
-  if(event.pointerType==='mouse')rotationMousePress=null;
+  if(event.pointerType!=='mouse')return;
+  const press=rotationMousePress;
+  rotationMousePress=null;
+  // Scrolling before the first mousemove can suppress the browser's native dragstart.
+  if(event.type!=='pointerup'||press?.source?.kind!=='daily'||!press.element.isConnected||
+     Math.hypot(event.clientX-press.x,event.clientY-press.y)<=12)return;
+  const target=event.target.closest?.('[data-daily-slot]');
+  if(target&&press.source.key!==target.dataset.dailySlot)dailyDropSource(press.source,target.dataset.dailySlot);
 }
 window.addEventListener('pointerup',clearRotationMousePress,true);
 window.addEventListener('pointercancel',clearRotationMousePress,true);
@@ -605,7 +625,7 @@ document.addEventListener('pointerdown',event=>{
   RT.pressing=true;
   if(event.pointerType!=='mouse'||event.button!==0)return;
   const element=event.target.closest?.('[data-f-post],[data-f-drag],[data-daily-person],[data-daily-post]');
-  rotationMousePress={element,source:rotationDragSource(element)};
+  rotationMousePress={element,source:rotationDragSource(element),x:event.clientX,y:event.clientY};
 },true);
 document.addEventListener('pointerup', () => { setTimeout(() => { RT.pressing = false; }, 150); }, true);
 document.addEventListener('pointercancel', () => { RT.pressing = false; }, true);

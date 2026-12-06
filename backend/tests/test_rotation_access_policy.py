@@ -39,6 +39,10 @@ def test_effective_role_entry_and_target_circle(today,index,other,operate,manage
         else:
             assert client.post('/api/rotation-board/act',json={'action':'pool','pid':'9710000','pool':'rest'}).status_code==403
         assert client.get('/api/rotation-board/config').status_code==(200 if manage else 403)
+        notes = '/api/rotation-board/day-notes/'+board['clock']['date']
+        assert client.get(notes).status_code == 200
+        rejected = client.post(notes+'/delete', json={'upload':-1})
+        assert rejected.status_code == (409 if operate else 403)
 
 
 def test_base_gsm_from_another_circle_can_manage_screen_when_assigned_heat_pursuit():

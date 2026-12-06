@@ -1,13 +1,13 @@
-"""Private personal card and administrator-only historical reconciliation."""
+"""Private personal cards and administrator-only point maintenance."""
 import json
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, File, UploadFile
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field, StringConstraints
 
-from app.database.connection import write_transaction
+from app.database.connection import get_db, write_transaction
 from app.v2_auth import current_user
-from app.database.connection import get_db
-from app.v2_models import Attraction, AuditLog
+from app.v2_models import AuditLog
 from app.services import activity_points as points
 from app.services import legacy_points as legacy
 
@@ -56,55 +56,30 @@ def apply(payload: BackfillRequest, db=Depends(get_db), user=Depends(current_use
         return result
 
 
-def legacy_locked(db, operation):
+def highest_admin(user=Depends(current_user)):
+    if user.base_role.code != "SYSTEM_ADMIN" or user.role.code != "SYSTEM_ADMIN" or "SYSTEM_ADMIN" not in user.permissions:
+        raise HTTPException(403, "仅最高管理员可补录积点")
+    return user
+
+
+@router.get("/activity-points/manual/targets")
+def manual_targets(response: Response, keyword: str = Query("", max_length=100),
+                   attraction_id: int | None = Query(None, gt=0), limit: int = Query(30, ge=1, le=50),
+                   db=Depends(get_db), user=Depends(highest_admin)):
+    private(response)
+    return legacy.search_targets(db, keyword, attraction_id, limit)
+
+
+class ManualGrantRequest(BaseModel):
+    employee_id: int = Field(gt=0, strict=True)
+    points: int = Field(gt=0, le=legacy.LIMIT, strict=True)
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    idempotency_key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+@router.post("/activity-points/manual")
+def manual_grant(payload: ManualGrantRequest, db=Depends(get_db), user=Depends(highest_admin)):
     with write_transaction(db):
-        result = operation()
+        result = legacy.grant(db, user, payload.employee_id, payload.points, payload.note, payload.idempotency_key)
         db.commit()
         return result
-
-
-@router.get('/activity-points/legacy/options')
-def legacy_options(response: Response, db=Depends(get_db), user=Depends(current_user)):
-    private(response)
-    return {'circles': [{'id': c.id, 'name': c.name} for c in legacy.circles(db, user)]}
-
-
-@router.get('/activity-points/legacy/roster')
-def legacy_roster(circle_id: int, response: Response, db=Depends(get_db), user=Depends(current_user)):
-    private(response)
-    return {'items': [legacy.public_row(r) for r in legacy.roster(db, user, circle_id)]}
-
-
-@router.post('/activity-points/legacy/export')
-def legacy_export(circle_id: int, include_archived: bool = False, db=Depends(get_db), user=Depends(current_user)):
-    from urllib.parse import quote
-    from app.services.legacy_points_xlsx import workbook
-    def operation():
-        batch, rows = legacy.make_export(db, user, circle_id)
-        if not include_archived:
-            rows = [r for r in rows if r['status'] == '在职']
-            batch.roster_json = json.dumps(rows, ensure_ascii=False)
-        circle_name = db.get(Attraction, batch.circle_id).name
-        return workbook(batch, rows, circle_name), circle_name
-    content, circle_name = legacy_locked(db, operation)
-    return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        headers={'Content-Disposition': "attachment; filename*=UTF-8''"+quote(f'历史积点补录_{circle_name}.xlsx'),
-                 'Cache-Control': 'private, no-store', 'Vary': 'Cookie'})
-
-
-@router.post('/activity-points/legacy/preview')
-async def legacy_preview(circle_id: int, file: UploadFile = File(...), db=Depends(get_db), user=Depends(current_user)):
-    legacy.formal_gsm(db, user)
-    if not (file.filename or '').lower().endswith('.xlsx'):
-        raise HTTPException(400, '请上传本页面导出的.xlsx名单')
-    content = await file.read(5*1024*1024+1)
-    return legacy_locked(db, lambda: legacy.preview(db, user, circle_id, content))
-
-
-class LegacyApplyRequest(BaseModel):
-    preview_id: str = Field(min_length=32, max_length=32)
-
-
-@router.post('/activity-points/legacy/apply')
-def legacy_apply(payload: LegacyApplyRequest, db=Depends(get_db), user=Depends(current_user)):
-    return legacy_locked(db, lambda: legacy.apply(db, user, payload.preview_id))

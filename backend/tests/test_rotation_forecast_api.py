@@ -1262,8 +1262,8 @@ def test_stale_pool_drag_cannot_pull_someone_back_out_after_they_board(current):
     assert person(current)['state'] == 'onpost'
 
 
-@pytest.mark.parametrize('offset', [0, 4 + 59/60, 5])
-def test_personal_exception_recovery_requires_reason_and_preserves_report(current, offset):
+@pytest.mark.parametrize(('offset','role'), [(0,'member'), (4 + 59/60,'member'), (12,'member'), (12,'supervisor')])
+def test_personal_exception_recovery_requires_reason_and_preserves_report(current, offset, role):
     r = current
     with r.factory() as db, S.transaction(db):
         cfg = S.load_config(db, r.attraction_id)
@@ -1274,23 +1274,41 @@ def test_personal_exception_recovery_requires_reason_and_preserves_report(curren
     p = person(r)
     assert p['state'] == 'exception'
     member = SimpleNamespace(kind='member', member_employee_no='5', name='本人', actor_id=None)
-    assert p['canResolveException'] is (offset < 5)
+    assert p['canResolveException']
     token = p['confirmationTokens']['resolve_exception']
     payload = {'action':'resolve_exception','pid':'5','confirmation_token':token,'reason':'个人原因耽误'}
     with pytest.raises(S.ActionError, match='原因'):
         act(r, {**payload, 'reason': ' '}, member)
     with pytest.raises(S.ActionError, match='本人'):
         act(r, payload, SimpleNamespace(kind='screen'))
-    result = act(r, payload, member)
+    resolver = SimpleNamespace(kind=role, member_employee_no='5' if role=='member' else '900', name='处理人', actor_id=None)
+    result = act(r, payload, resolver)
     assert result['executed']
-    assert act(r, payload, member)['duplicate']
-    if offset < 5:
-        assert person(r)['state'] in ('rest', 'ready') and not person(r).get('exception')
-    else:
-        assert person(r)['state'] == 'exception'
+    assert act(r, payload, resolver)['duplicate']
+    restored = person(r)
+    assert restored['state'] in ('rest','ready') and not restored.get('exception')
+    assert restored['canDepart'] and restored['assign']
+    assert act(r, {'action':'depart','pid':'5','expected_line':restored['assign']['line'],
+                   'confirmation_token':restored['confirmationTokens']['depart']},resolver)['executed']
     reports = board(r)['exceptionReports']
     assert len(reports) == 1 and reports[0]['reason'] == '个人原因耽误'
-    assert reports[0]['status'] == ('self_resolved' if offset < 5 else 'reported')
+    assert reports[0]['status'] == ('self_resolved' if role=='member' else 'manager_resolved')
     with r.factory() as db:
         assert db.query(RotationEvent).filter_by(employee_no='5', event_type='forecast_timeout').count() == 1
         assert db.query(RotationEvent).filter_by(employee_no='5', event_type='exception_report').count() == 1
+
+
+def test_shift_edit_rotates_confirmation_but_keeps_the_same_exception_editor(current):
+    r = current
+    with r.factory() as db, S.transaction(db):
+        cfg = S.load_config(db, r.attraction_id)
+        row = S.day_row(db, r.attraction_id, DAY)
+        S.advance(db, cfg, row, S.day_state(row), 602)
+        S.set_sim_clock(cfg, DAY, 602, paused=True)
+    with r.factory() as db:
+        before = S.member_payload(db, r.attraction_id, '5')['person']
+    act(r, {'action': 'shift', 'pid': '5', 'start': '07:15', 'end': '17:01'})
+    with r.factory() as db:
+        after = S.committed_member_payload(db, r.attraction_id, '5')['person']
+    assert before['exceptionId'] == after['exceptionId']
+    assert before['confirmationTokens']['resolve_exception'] != after['confirmationTokens']['resolve_exception']

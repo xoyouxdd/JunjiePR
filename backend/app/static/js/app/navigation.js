@@ -48,6 +48,7 @@ function menuItems() {
   if(has('DECLARATION_STATS_VIEW'))items.push(['declarationStatistics','声明登记统计']);
   if(has('HR_MONTHLY_REPORT')&&['GSM','AM','OM','SYSTEM_ADMIN'].includes(r))items.push(['hrMonthlyReport','HR月报制作']);
   if(r==='SYSTEM_ADMIN')items.splice(5,0,['operations','系统运营']);
+  if(r==='SYSTEM_ADMIN'&&state.me.base_role_code==='SYSTEM_ADMIN'&&has('SYSTEM_ADMIN'))items.push(['activityPointsGrant','积点补录']);
   const personalAllowed=!['HR_CIRCLE','HR_ADMIN'].includes(state.me.base_role_code||r);
   if(personalAllowed&&!items.some(([id])=>id==='home')){
     const scored=['CM','TR','SUPERVISOR'].includes(state.me.base_role_code)||['TA_SUPERVISOR','SUPERVISOR'].includes(r);

@@ -30,6 +30,8 @@ DEDUCTION_RATE_VERSION = "2026.12.03.1"
 DEDUCTION_DATE_NOTE = "扣分生效日选择与更正"
 RECOGNITION_RATE_NOTE = "月度认可率与 STA 统计"
 GUEST_LETTER_OPEN_NOTE = "游客来信开信效果"
+WEEKLY_ROTATION_NOTE = "轮岗周班表与大屏更新"
+MANUAL_POINTS_NOTE = "历史积点补录入口调整"
 HR_REPORT_WORKBENCH_NOTE = "HR月报工作台升级"
 HR_ACCOUNT_RELEASE_NOTE = "员工工号与账号变更核对"
 WAREHOUSE_ADMIN_RELEASE_NOTE = "仓库负责人交接补照待办"
@@ -120,7 +122,7 @@ def test_changelog_filters_by_role() -> None:
     assert "全局月结" in admin_text
     assert "POC" in gsm_text
     assert cm[0]["current"] is True
-    assert [item["summary"] for item in cm[0]["items"]] == [GUEST_LETTER_OPEN_NOTE]
+    assert [item["summary"] for item in cm[0]["items"]] == [WEEKLY_ROTATION_NOTE]
     assert "公告中心阅读与操作体验升级" in cm_text
     assert gsm[0]["current"] is True
     assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is True
@@ -137,7 +139,7 @@ def test_changelog_filters_by_role() -> None:
     assert "新增HR月报制作与PPTX导出" not in cm_text
     assert "新增HR月报制作与PPTX导出" in admin_text
     assert admin[0]["current"] is True
-    assert [item["summary"] for item in admin[0]["items"]] == [HR_REPORT_WORKBENCH_NOTE]
+    assert [item["summary"] for item in admin[0]["items"]] == [MANUAL_POINTS_NOTE]
     assert december_feature_summaries(admin) == [HR_ACCOUNT_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
     assert [item["summary"] for release in admin if release["version"] == "2026.11.24.2" for item in release["items"]] == [
         WAREHOUSE_ADMIN_RELEASE_NOTE,
@@ -210,7 +212,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         admin = client.get("/api/changelog/announcement").json()
         assert admin["read"] is False
         assert admin["release"]["version"] == APP_VERSION
-        assert [item["summary"] for item in admin["release"]["items"]] == [HR_REPORT_WORKBENCH_NOTE]
+        assert [item["summary"] for item in admin["release"]["items"]] == [MANUAL_POINTS_NOTE]
         history = client.get("/api/changelog").json()["releases"]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [RECOGNITION_RATE_NOTE]
@@ -227,7 +229,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert first["release"]["version"] == APP_VERSION
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
-        assert [item["summary"] for item in first["release"]["items"]] == [GUEST_LETTER_OPEN_NOTE, HR_REPORT_WORKBENCH_NOTE]
+        assert [item["summary"] for item in first["release"]["items"]] == [WEEKLY_ROTATION_NOTE]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE, RECOGNITION_RATE_NOTE]
         previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)
@@ -238,7 +240,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         login(client, "SUPTEST01")
         supervisor = client.get("/api/changelog/announcement").json()
         assert supervisor["read"] is False
-        assert [item["summary"] for item in supervisor["release"]["items"]] == [GUEST_LETTER_OPEN_NOTE]
+        assert [item["summary"] for item in supervisor["release"]["items"]] == [WEEKLY_ROTATION_NOTE]
         history = client.get("/api/changelog").json()["releases"]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE]
