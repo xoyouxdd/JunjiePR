@@ -2,6 +2,13 @@
 import { api } from './api.js';
 import { portalPath } from './format.js';
 
-async function logout(){await api('/api/logout',{method:'POST'});location.href=portalPath('/login')}
+async function logout(){
+  await api('/api/logout',{method:'POST'});
+  if(window.BroadcastChannel){
+    const notice=new BroadcastChannel('rotation-session-change');
+    notice.postMessage('logout');notice.close();
+  }
+  location.href=portalPath('/login');
+}
 
 export { logout };

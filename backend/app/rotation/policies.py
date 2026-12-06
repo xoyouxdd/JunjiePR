@@ -184,7 +184,13 @@ def handoff_indexes(eng, line, ix, at, target=None):
     """A due timed exit keeps its actual seat until the task relieving it executes."""
     result = []
     for i in ix:
-        pid = line['posts'][i].get('occ')
+        post = line['posts'][i]
+        pid = post.get('occ')
+        if target and mode101.returning(post) and pid != target:
+            continue
+        # Only an intermediate relay to the worker holding this closure open is valid.
+        if post.get('closeAfterRelief') and (not result or post['closeAfterRelief'] != target):
+            continue
         person = eng.P.get(pid)
         if pid != target and person and person['state'] == 'onpost' and person.get('absences'):
             absence = eng.next_absence(person, at)

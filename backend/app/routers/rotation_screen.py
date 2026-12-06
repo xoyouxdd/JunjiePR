@@ -14,7 +14,7 @@ from app.database.connection import SessionLocal, get_db
 from app.http_utils import client_ip
 from app.rotation import service
 from app.rotation.access import (
-    ACCOUNT_COOKIE,
+    revoke_screen_session,
     KIND_SCREEN,
     SCREEN_LABEL,
     ROTATION_ATTRACTION_NAME,
@@ -25,11 +25,10 @@ from app.rotation.access import (
 )
 from app.rotation.models import RotationAccount, RotationAccountSession
 from app.rotation.namespace import runtime_for
-from app.security import request_is_https
 from app.services.audit import write_audit
 from app.services.organization import managed_attraction_ids
 from app.v2_auth import V2User, current_user
-from app.v2_crypto import hash_password, token_hash
+from app.v2_crypto import hash_password
 
 
 router = APIRouter(prefix="/rotation-screen", tags=["rotation-screen"])
@@ -127,11 +126,8 @@ async def stream(request: Request):
 
 @router.post("/logout")
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
-    raw = request.cookies.get(ACCOUNT_COOKIE)
-    if raw:
-        db.query(RotationAccountSession).filter_by(token_hash=token_hash(raw)).delete(synchronize_session=False)
-        db.commit()
-    response.delete_cookie(ACCOUNT_COOKIE, secure=request_is_https(request), httponly=True, samesite="lax")
+    revoke_screen_session(db, request, response)
+    db.commit()
     return {"ok": True}
 
 

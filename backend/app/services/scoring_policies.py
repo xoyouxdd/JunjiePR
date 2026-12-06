@@ -74,6 +74,18 @@ def stored_deduction_points(db, row, level):
                             row.occurred_on, json.loads(row.scoring_policy_json))
 
 
+def apply_corrected_deduction_type(db, row, target):
+    policy = deduction_snapshot(db, target, row.occurred_on)
+    if not policy['active']:
+        raise HTTPException(400, '该处分类型在扣分生效日尚未启用')
+    # Preserve the registered level tariffs when switching category or scoring mode.
+    policy['levels'] = (json.loads(row.scoring_policy_json).get('levels') if row.scoring_policy_json else None) or {
+        level.code: str(level.points) for level in db.query(DeductionLevel).all()}
+    row.deduction_type_id, row.deduction_type_name = target.id, target.name
+    row.scoring_policy_json = dump(policy)
+    row.points = stored_deduction_points(db, row, db.get(DeductionLevel, row.deduction_level_id))
+
+
 def validate_statement_upgrade_pair(db, row, first_id=None):
     """Validate a pair of statements; memo/warning history never raises its level.
 

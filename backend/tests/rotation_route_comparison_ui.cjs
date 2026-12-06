@@ -40,7 +40,7 @@ function assertComparisonColors([before,after]){
 async function redNotice(dialog,waiting){
   const notice=dialog.locator('.rt-route-change');await notice.waitFor();
   const text=await notice.innerText();assert.match(text,/原预计 .*现调整为/);
-  if(waiting)assert(text.includes(waiting)&&text.includes('还未上岗。'),JSON.stringify({waiting,text}));
+  if(waiting)assert(text.includes(waiting)&&text.includes('还未上岗，请确认先上。'),JSON.stringify({waiting,text}));
   else assert(!text.includes('还未上岗'));
   const [r,g,b]=await notice.evaluate(n=>getComputedStyle(n).color.match(/\d+/g).slice(0,3).map(Number));
   assert(r>g&&r>b,'Route-change notice must be red');
@@ -66,13 +66,47 @@ async function main(){try{
     await post({action:'sort_time',line:'A',time:'07:15:00'});await post({action:'sort_time',line:'B',time:'07:16:00'});
     day=await board();const first=day.persons.find(p=>p.canDepart&&p.assign?.line==='A'),later=day.persons.find(p=>p.canDepart&&p.assign?.line==='B');
     assert(first&&later,'Two independent forecasts must exist');
+    const before=day.lines.map(l=>l.posts.map(p=>p.occ));
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.goto(base+'/rotation-board');
+    await page.goto(base+'/rotation-board');await page.locator('[data-f-board="'+later.pid+'"]').click();
     const screenContext=await browser.newContext({viewport:{width:1920,height:1080}});
     await ok(await screenContext.request.post(base+'/api/login',{data:{employee_no:'6666666',password:'1243'}}));
     const screen=await screenContext.newPage();screen.on('pageerror',e=>errors.push(e.message));
     await screen.goto(base+'/rotation/screen');
+    await screen.locator('[data-f-board="'+later.pid+'"]').click();
     const screenDialog=screen.getByRole('dialog'),boardDialog=page.getByRole('dialog');
+    assert.deepEqual(await comparison(screenDialog),await comparison(boardDialog));
+    assert.deepEqual(await comparisonRows(screenDialog),await comparisonRows(boardDialog));
+    await screenDialog.getByRole('button',{name:'取消',exact:true}).click();
+    await screen.locator('[data-f-board="'+later.pid+'"]').click();
+    let screenWrites=0;
+    await screen.route('**/api/rotation-screen/state*',route=>route.fulfill({status:503,body:'unavailable'}));
+    const failedRefresh=screen.waitForResponse(response=>new URL(response.url()).pathname==='/api/rotation-screen/state'&&response.status()===503);
+    let releaseScreenPost;
+    const screenPostHeld=new Promise(resolve=>{releaseScreenPost=resolve;});
+    await screen.route('**/api/rotation-screen/act',async route=>{screenWrites++;await screenPostHeld;await route.continue();});
+    try{
+      await screenDialog.getByRole('button',{name:'确认上岗',exact:true}).click();
+      assert(await screenDialog.getByRole('button',{name:'取消',exact:true}).isDisabled());
+      await screen.keyboard.press('Escape');
+      assert(await screenDialog.isVisible());
+    }finally{releaseScreenPost();}
+    await screen.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
+    await failedRefresh;
+    await screenDialog.getByRole('button',{name:'取消',exact:true}).click();
+    assert.equal(screenWrites,1);
+    assert.deepEqual((await board()).lines.map(l=>l.posts.map(p=>p.occ)),before);
+    await screen.unroute('**/api/rotation-screen/state*');
+    await screen.unroute('**/api/rotation-screen/act');
+    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
+    const dialog=page.getByRole('dialog');await redNotice(dialog,first.name);
+    const desktop=await comparison(dialog);
+    assert(desktop.some(row=>row.name===later.name&&row.from==='待上岗'));
+    assert(desktop.some(row=>row.to==='休息室'),'Show the outgoing person and rest destination');
+    assert.deepEqual((await board()).lines.map(l=>l.posts.map(p=>p.occ)),before,'Reroute preview never executes');
+    await page.screenshot({path:path.join(report,'desktop-'+engine+'.png'),animations:'disabled'});
+    await page.getByRole('button',{name:'取消',exact:true}).click();
     const member=await browser.newContext({viewport:{width:390,height:844}});
     await ok(await member.request.post(base+'/api/login',{data:{employee_no:later.pid,password:'rotation-local-2026'}}));
     const announcement=await ok(await member.request.get(base+'/api/changelog/announcement'));
@@ -82,29 +116,24 @@ async function main(){try{
     const mobile=await member.newPage();mobile.on('pageerror',e=>errors.push(e.message));await mobile.goto(base+'/?view=actionCenter');
     await comparison(mobile.locator('[data-formal-rotation-todo]'));
     await mobile.locator('[data-rotation-task=depart]').click();
-    const receipt=mobile.locator('[data-formal-rotation-todo] .rt-confirm-result');
-    await redNotice(receipt,first.name);
-    assert.equal(await mobile.getByRole('dialog').count(),0);
-    await mobile.getByRole('button',{name:'查看推岗路线',exact:true}).click();
-    const moves=await comparison(mobile.getByRole('dialog'));
-    assert(moves.some(row=>row.name===later.name&&row.from==='待上岗'));
-    assert(moves.some(row=>row.to==='休息室'));
-    await mobile.getByRole('dialog').locator('[data-modal-confirm]').click();
+    await mobile.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
+    const reroute=mobile.getByRole('dialog',{name:'线路已改变，请重新确认',exact:true});
+    await redNotice(reroute,first.name);
+    assert.deepEqual(await comparison(reroute),desktop,'Mobile and board show identical actual routes');
+    assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await mobile.screenshot({path:path.join(report,'mobile-'+engine+'.png'),animations:'disabled'});
     await mobile.setViewportSize({width:320,height:700});
     assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    await reroute.locator('[data-modal-confirm]').click();
+    await mobile.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor();
     day=await board();assert.equal(day.lines.find(l=>l.id==='A').posts[0].occ,later.pid);assert.equal(day.persons.find(p=>p.pid===first.pid).state,'rest');
-    // The screen receives a real header change while its one-click action is in flight.
-    await screen.evaluate(()=>RT.load());
-    const expected=day.persons.find(p=>p.pid===first.pid).assign.line,other=expected==='A'?'B':'A';
-    await screen.route('**/api/rotation-screen/act',async route=>{
-      await post({action:'sort_time',line:other,time:'07:00:00'});
-      await route.continue();
-    },{times:1});
-    await screen.locator('[data-f-board="'+first.pid+'"]').click();
-    await redNotice(screen,null);
-    assert.equal(await screenDialog.count(),0);
-    assert.equal((await board()).lines.find(l=>l.id===other).posts[0].occ,first.pid);
+    // A header edit is a different cause and must never name a waiting person.
+    await page.evaluate(()=>RT.load());await page.locator('[data-f-board="'+first.pid+'"]').click();
+    const expected=(await board()).persons.find(p=>p.pid===first.pid).assign.line;
+    const other=expected==='A'?'B':'A';await post({action:'sort_time',line:other,time:'07:00:00'});
+    await page.getByRole('button',{name:'确认上岗',exact:true}).click();await page.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
+    await redNotice(page.getByRole('dialog'),null);await comparison(page.getByRole('dialog'));
+    await page.getByRole('button',{name:'取消',exact:true}).click();
     await member.close();
     // Complete a real opening from the board: its marker/task clears, its
     // actual and virtual ordering clocks stay unchanged until an ordinary push.
@@ -120,7 +149,8 @@ async function main(){try{
     day=await board();assert.equal(day.lines.find(l=>l.id==='A').sortAt,518);
     const opening=day.persons.find(p=>p.assign?.kind==='opening');assert(opening);
     assert(day.persons.some(p=>p.assign?.kind==='push'&&p.assign.line==='A'),'Virtual opening keeps the same oldest header');
-    await page.locator('[data-f-board="'+opening.pid+'"]').click();
+    await page.locator('[data-f-board="'+opening.pid+'"]').click();await comparison(page.getByRole('dialog'));
+    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
     await page.waitForFunction(pid=>!RT.modalOpen&&RT.data.day.lines.find(l=>l.id==='A').posts[0].occ===pid,opening.pid);
     day=await board();const completed=day.persons.find(p=>p.pid===opening.pid),line=day.lines.find(l=>l.id==='A');
     assert.equal(line.sortAt,518);assert.equal(line.adding,false);assert.equal(line.posts[0].since,533);
@@ -128,7 +158,7 @@ async function main(){try{
     assert(!day.persons.some(p=>p.assign?.line==='A'&&p.assign.kind==='opening'));
     await page.screenshot({path:path.join(report,'opening-'+engine+'.png'),animations:'disabled'});
     const ordinary=day.persons.find(p=>p.assign?.line==='A'&&p.assign.kind==='push');assert(ordinary);
-    await page.locator('[data-f-board="'+ordinary.pid+'"]').click();
+    await page.locator('[data-f-board="'+ordinary.pid+'"]').click();await page.getByRole('button',{name:'确认上岗',exact:true}).click();
     await page.waitForFunction(()=>RT.data.day.lines.find(l=>l.id==='A').sortAt===533);
     const setLine=async active=>{
       const data=await board(),line=data.lines.find(l=>l.id==='A');

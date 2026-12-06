@@ -175,7 +175,7 @@ function forecastPoolCard(p,key,n,{manage=false,screen=false,viewOnly=false,assi
   const checkInAction=compactCheckIn
     ? `<span class="rt-signin-action"><small>${shortRotationShift(p)}</small>${checkInButton}</span>`
     : checkInButton;
-  return `<div class="rt-chip${ready?' rt-can-board':''}"${manage?' draggable="true" data-f-drag="'+esc(p.pid)+'"':''}><div class="rt-forecast-person-head"><${personTag}${manage?' type="button"':''} class="rt-forecast-name"${manage?' data-f-person="'+esc(p.pid)+'"':''}>${name}</${personTag}>${inlineSeven?'':sevenBadge}${p.missedCheckIn?'<small class="rt-badge rt-missed-attendance">未答到</small>':''}${rotationMealBadge(p)}${forecastOverdue(p,n,screen)}</div>${detail?`<span class="rt-sub">${detail}</span>`:''}${exceptionAction}${canCheckIn?checkInAction:upcoming&&p.batchCheckedIn?'<span class="rt-sub">已签到</span>':''}${a?`<span class="rt-go">预计 ${esc(a.line)}${a.why?' · '+esc(a.why):''}${a.batchSize>1?' · 同分钟预计'+a.batchSize+'人':''}</span>`:''}${route?.routes?.length?`<details class="rt-forecast-detail"${screen?` data-screen-detail="route:${esc(p.pid)}"`:''}><summary>预计路线</summary>${forecastRoutes(route)}</details>`:''}${confirm&&ready?`<button type="button" class="primary" data-f-board="${esc(p.pid)}" ${departureAttributes(p)} ${pendingFor(p.pid)?'disabled':''}>${RT.pendingConfirmations.get(p.confirmationTokens?.depart)?.retryable?'重试本次上岗':screen?'确认去轮岗':'可上岗'}</button>`:''}${confirm&&['pending','walkback','op'].includes(p.state)?`<button type="button" class="primary" data-f-arrive="${esc(p.pid)}">${screen?'去休息':'确认休息／吃饭'}</button>`:''}</div>`;
+  return `<div class="rt-chip${ready?' rt-can-board':''}"${manage?' draggable="true" data-f-drag="'+esc(p.pid)+'"':''}><div class="rt-forecast-person-head"><${personTag}${manage?' type="button"':''} class="rt-forecast-name"${manage?' data-f-person="'+esc(p.pid)+'"':''}>${name}</${personTag}>${inlineSeven?'':sevenBadge}${p.missedCheckIn?'<small class="rt-badge rt-missed-attendance">未答到</small>':''}${rotationMealBadge(p)}${forecastOverdue(p,n,screen)}</div>${detail?`<span class="rt-sub">${detail}</span>`:''}${exceptionAction}${canCheckIn?checkInAction:upcoming&&p.batchCheckedIn?'<span class="rt-sub">已签到</span>':''}${a?`<span class="rt-go">预计 ${esc(a.line)}${a.why?' · '+esc(a.why):''}${a.batchSize>1?' · 同分钟预计'+a.batchSize+'人':''}</span>`:''}${route?.routes?.length?`<details class="rt-forecast-detail"${screen?` data-screen-detail="route:${esc(p.pid)}"`:''}><summary>预计路线</summary>${forecastRoutes(route)}</details>`:''}${confirm&&ready?`<button type="button" class="primary" data-f-board="${esc(p.pid)}">${screen?'确认去轮岗':'可上岗'}</button>`:''}${confirm&&['pending','walkback','op'].includes(p.state)?`<button type="button" class="primary" data-f-arrive="${esc(p.pid)}">${screen?'去休息':'确认休息／吃饭'}</button>`:''}</div>`;
 }
 
 function forecastPools(n,{day=RT.data.day,viewOnly=false}={}){
@@ -184,41 +184,33 @@ function forecastPools(n,{day=RT.data.day,viewOnly=false}={}){
     `<section class="rt-sect${list.length?'':' is-empty'}"${viewOnly?'':` data-f-pool="${key}"`}><h2>${title}<span class="rt-n">${list.length}</span>${manage&&key!=='exception'?'<button type="button" class="secondary rt-pool-add" data-f-add>新增人员</button>':''}</h2><div class="rt-chips${list.length?'':' empty'}">${list.map(p=>forecastPoolCard(p,key,n,{manage,screen,viewOnly})).join('')||'暂无'}</div></section>`
   ).join('');
 }
-function departureAttributes(p){
-  return `data-depart-token="${esc(p.confirmationTokens?.depart)}" data-depart-route="${esc(JSON.stringify(RotationTaskPresentation.departureFields(p)))}"`;
-}
-async function forecastConfirm(p,button,personal=false){
-  if(p&&pendingFor(p.pid))return;
-  if(!p?.canDepart){toast('当前不可上岗，请查看最新安排',true);return;}
-  if(confirmationBlocked(p.pid)){toast('看板正在同步，请稍后再试',true);return;}
-  const token=button.dataset.departToken;
-  if(token!==p.confirmationTokens.depart){toast('人员状态已变化，请查看最新安排',true);return;}
-  const path=personal?'/api/rotation-board/me/act':forecastPath();
-  const scope={attraction_id:RT.data.attraction_id};
-  const retry=RT.pendingConfirmations.has(token);
-  const submittingScope=departureScope;
-  RT.sendingDepartures.add(token);
-  const entry={token,pid:p.pid,name:p.name,date:RT.data.clock.date,action:'depart',...scope,
-    expected:RT.pendingConfirmations.get(token)?.expected||JSON.parse(button.dataset.departRoute)};
-  beginDeparture(entry);
-  button.disabled=true;
-  try{
-    const body={action:'depart',pid:p.pid,confirmation_token:token,
-      ...entry.expected,...scope};
-    const out=await RotationTaskPresentation.submitDeparture(body,b=>rtPost(path,b),()=>
-      (personal?RT.data?.person:personOf(p.pid))?.confirmationTokens?.depart===token);
-    if(submittingScope!==departureScope)return;
-    storePendingConfirmation(null,token);
-    showDepartureReceipt(entry,out.result);
-  }catch(error){
-    if(submittingScope!==departureScope)return;
-    const awaitingReceipt=retry||error.uncertain||error.status===401||error.status===403;
-    if(!awaitingReceipt){departureStore?.remove(entry);storePendingConfirmation(null,token);button.disabled=false;}
-    departureFeedback(entry,awaitingReceipt?'回执待核实':error.message);
-    return;
-  }finally{RT.sendingDepartures.delete(token);renderSyncStatus();}
-  // Refresh independently of the committed receipt, coalescing concurrent reads.
-  scheduleLoad();
+function forecastConfirm(p){
+  if(!p.canDepart){toast('餐休尚未结束或此人已退出预排',true);return;}
+  const body={action:'depart',pid:p.pid,confirmation_token:p.confirmationTokens.depart,expected_line:p.assign?.line};
+  const date=RT.data.day.date;
+  const show=(task,changed=false,previous=body.expected_line,waiting=[])=>{
+    const current=personOf(p.pid);
+    if(!task||RT.data?.day?.date!==date||!current?.canDepart||current.confirmationTokens?.depart!==body.confirmation_token){
+      toast('人员状态已变化，请查看最新安排',true);return;
+    }
+    const basis=`<p>预计 ${esc(task.line)}线 · ${esc(task.reason||'')}${Number.isFinite(task.sortAt)?` · 表头 ${esc(forecastClock(task.sortAt))} · ${task.participatingPosts}个参与岗位`:''}</p>`;
+    const names=waiting.map(person=>esc(person.name)).join('、');
+    const sameLine=previous===task.line;
+    const notice=changed?`<p class="rt-route-change" role="alert">${sameLine?'本线接替路线已更新。':`原预计 ${esc(previous)}，现调整为 ${esc(task.line)}。`}${names?`<br>${names}还未上岗，请确认先上。`:''}</p>`:'';
+    confirmBox(changed?(sameLine?'接替路线已改变，请重新确认':'线路已改变，请重新确认'):`${p.name} · 确认上岗`,`${notice}${basis}${workflowComparison({task})}`,'确认上岗',async()=>{
+      const origin=document.querySelector('#rtModal .rt-card');
+      RT.submitting=true;
+      try{
+        const result=await rtPost(forecastPath(),{...body,expected_line:task.line,expected_push7:task.push7Route??null,expected_opening:task.openingRoute??null,expected_kind:task.kind,expected_route:task.routeSignature??null});
+        if(!origin?.isConnected)return true;
+        if(result.line_changed){show(result.task,true,result.previous_line,result.waiting_predecessors||[]);return true;}
+        toast('已上岗');return true;
+      }catch(error){toast(error.message,true);return true;}
+      finally{RT.submitting=false;scheduleLoad();}
+    },{lockWhileSubmitting:true});
+    activeRotationConfirmation={pid:p.pid,date,token:body.confirmation_token,tokenAction:'depart'};
+  };
+  show(p.task);
 }
 function forecastArrive(p){
   const date=RT.data.day.date,mealSignature=JSON.stringify(p.mealOptions);
@@ -576,7 +568,7 @@ document.addEventListener('click',event=>{
   if(!forecastActive())return;
   const target=event.target.closest('[data-f-board],[data-f-check-in],[data-f-correct-check-in],[data-f-arrive],[data-f-exception],[data-f-person],[data-f-head],[data-f-add]');
   if(!target)return;event.preventDefault();event.stopImmediatePropagation();
-  if(target.hasAttribute('data-f-board'))forecastConfirm(personOf(target.dataset.fBoard),target);
+  if(target.hasAttribute('data-f-board'))forecastConfirm(personOf(target.dataset.fBoard));
   else if(target.hasAttribute('data-f-check-in')){
     const p=personOf(target.dataset.fCheckIn);
     if(p?.canBatchCheckIn){

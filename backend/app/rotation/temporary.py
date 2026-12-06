@@ -186,10 +186,11 @@ def login(db, request, response, member, password):
     if simulated is None:
         expires_at = min(expires_at, member.valid_until)
     db.add(TemporarySession(member_id=member.id,token_hash=token_hash(raw),expires_at=expires_at))
+    from app.rotation.access import revoke_screen_session
+    revoke_screen_session(db,request,response)
     db.commit()
     response.delete_cookie('rc_v2_session',secure=request_is_https(request),httponly=True,samesite='lax')
-    for cookie in ('rc_rotation_account','rc_rotation_adjust'):
-        response.delete_cookie(cookie,secure=request_is_https(request),httponly=True,samesite='lax')
+    response.delete_cookie('rc_rotation_adjust',secure=request_is_https(request),httponly=True,samesite='lax')
     response.set_cookie(COOKIE,raw,httponly=True,samesite='lax',secure=request_is_https(request),max_age=12*3600)
     return {'ok':True,'rotation_temporary':True}
 

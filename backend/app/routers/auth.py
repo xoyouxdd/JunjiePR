@@ -24,7 +24,7 @@ from app.version import APP_VERSION
 from app.security import password_policy_error, request_is_https
 from app.http_utils import client_ip
 from app.organization_queries import group_display_metadata_bulk
-from app.rotation.access import find_screen_account, rotation_login
+from app.rotation.access import find_screen_account, revoke_screen_session, rotation_login
 from app.routers.rotation_board import can_enter as can_enter_formal_rotation
 from app.services.avatars import own_avatar
 from app.warehouse.access import can_access as can_enter_warehouse
@@ -145,6 +145,7 @@ def login(payload: dict, request: Request, response: Response, db: Session = Dep
         )
     )
     write_audit(db, employee, "登录", "user_account", account.id, ip_address=client_ip(request))
+    revoke_screen_session(db, request, response)
     db.commit()
     from app.rotation.temporary import COOKIE
     response.delete_cookie(COOKIE,secure=request_is_https(request),httponly=True,samesite='lax')
@@ -162,15 +163,15 @@ def login(payload: dict, request: Request, response: Response, db: Session = Dep
 @router.post("/logout")
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     from app.rotation.temporary import TemporarySession, COOKIE
+    revoke_screen_session(db, request, response)
     temporary_raw=request.cookies.get(COOKIE)
     if temporary_raw:
         db.query(TemporarySession).filter_by(token_hash=token_hash(temporary_raw)).delete(synchronize_session=False)
-        db.commit()
     response.delete_cookie(COOKIE,secure=request_is_https(request),httponly=True,samesite='lax')
     raw_token = request.cookies.get("rc_v2_session")
     if raw_token:
         db.query(UserSession).filter(UserSession.token_hash == token_hash(raw_token)).delete(synchronize_session=False)
-        db.commit()
+    db.commit()
     response.delete_cookie("rc_v2_session", secure=request_is_https(request), httponly=True, samesite="lax")
     return {"ok": True}
 

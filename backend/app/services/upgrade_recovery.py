@@ -16,7 +16,8 @@ def upgrade_work_status_name(work, second):
     if upgrade_waits_for_reviewer(work, second):
         return "材料已就绪 · 待重新指派"
     return {"awaiting_material": "待材料就绪", "pending": "待审核",
-            "approved": "已升级", "rejected": "审核不通过"}.get(work.status, work.status)
+            "approved": "已升级", "rejected": "审核不通过",
+            "reclassified": "已办结 · 第二张声明已改类型"}.get(work.status, work.status)
 
 
 def can_recover(db, user, work, second):

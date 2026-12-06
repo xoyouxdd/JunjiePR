@@ -30,7 +30,8 @@ DEDUCTION_RATE_VERSION = "2026.12.03.1"
 DEDUCTION_DATE_NOTE = "扣分生效日选择与更正"
 RECOGNITION_RATE_NOTE = "月度认可率与 STA 统计"
 GUEST_LETTER_OPEN_NOTE = "游客来信开信效果"
-ROTATION_RECEIPT_NOTE = "轮岗上岗回执与早班安排"
+ROTATION_RECEIPT_NOTE = "轮岗上岗前核对路线"
+UPGRADE_RECLASSIFICATION_NOTE = "声明升级审核更正类型"
 MANUAL_POINTS_NOTE = "历史积点补录入口调整"
 HR_REPORT_WORKBENCH_NOTE = "HR月报工作台升级"
 HR_ACCOUNT_RELEASE_NOTE = "员工工号与账号变更核对"
@@ -227,7 +228,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert first["release"]["version"] == APP_VERSION
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
-        assert [item["summary"] for item in first["release"]["items"]] == [ROTATION_RECEIPT_NOTE]
+        assert [item["summary"] for item in first["release"]["items"]] == [ROTATION_RECEIPT_NOTE, UPGRADE_RECLASSIFICATION_NOTE]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE, RECOGNITION_RATE_NOTE]
         previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)

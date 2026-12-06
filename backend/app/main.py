@@ -3,16 +3,20 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 import base64
 import hashlib
+import json
 import re
+import secrets
 from html import escape
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.routers import v2
+from app.routers import rotation_board, rotation_screen
+from app.v2_auth import current_user
 from app.version import APP_VERSION, STATIC_CACHE_VERSION
 from app.database.connection import BASE_DIR
 from app.database.bootstrap import init_db
@@ -193,9 +197,17 @@ async def validation_error_response(request: Request, exc: RequestValidationErro
     return JSONResponse(status_code=422, content={"detail": {"code": response_code, "fields": unique_fields}})
 
 
+ROTATION_SESSION_MARKER = 'rc_rotation_session_change'
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
+    if (request.method == 'POST' and response.status_code == 200 and
+            getattr(request.scope.get('route'), 'path', '') in ('/api/login','/api/logout','/api/rotation-screen/logout')):
+        # Public change notification only. Access still requires the HttpOnly session.
+        response.set_cookie(ROTATION_SESSION_MARKER, secrets.token_hex(16), secure=request_is_https(request),
+                            samesite='lax', max_age=365 * 86400)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
     if request.url.path.startswith('/static/images/avatars/') and response.status_code == 200:
@@ -270,14 +282,43 @@ def login_page():
 
 
 @app.get("/rotation-board")
-def formal_rotation_page():
-    return render_static_page(BASE_DIR / "app" / "static" / "rotation-board.html")
+def formal_rotation_page(request: Request, db=Depends(rotation_board.formal_db)):
+    scope = None
+    try:
+        user = current_user(request, db)
+        if rotation_board.capabilities(user)['can_operate']:
+            rotation_board.staff(user, db)
+            scope = [user.employee.employee_no, rotation_board.board_attraction_id(db, user)]
+    except HTTPException as exc:
+        if exc.status_code not in (401, 403):
+            raise
+    return rotation_page_with_scope("rotation-board.html", scope, request)
 
 
 @app.get("/rotation/screen")
-def rotation_screen_page():
+def rotation_screen_page(request: Request, db=Depends(rotation_board.formal_db)):
     """休息室大屏。"""
-    return render_static_page(BASE_DIR / "app" / "static" / "rotation-screen.html")
+    scope = None
+    try:
+        device = rotation_screen.require_screen_device(request, db)
+        scope = [device.actor_id, rotation_screen.rotation_attraction_id(db)]
+    except HTTPException as exc:
+        if exc.status_code not in (401, 403):
+            raise
+    return rotation_page_with_scope("rotation-screen.html", scope, request)
+
+
+def rotation_page_with_scope(filename, scope, request):
+    response = render_static_page(BASE_DIR / "app" / "static" / filename)
+    marker = escape(request.cookies.get(ROTATION_SESSION_MARKER, '')).encode('utf-8')
+    attrs = b' data-receipt-session="' + marker + b'"'
+    if scope:
+        # Personalize only this no-store response, never the shared HTML template.
+        value = escape(json.dumps(scope, separators=(',', ':'))).encode('utf-8')
+        attrs += b' data-receipt-scope="' + value + b'"'
+    response.body = response.body.replace(b'<body ', b'<body' + attrs + b' ', 1)
+    response.headers['content-length'] = str(len(response.body))
+    return response
 
 
 @app.get("/health")

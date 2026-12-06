@@ -56,9 +56,10 @@ async function main(){try{
     await screen.waitForFunction(()=>!sessionStorage.getItem('rotation.pendingConfirmation'));
     await clock('07:30:00');await screen.locator('[data-f-board="'+pid+'"]').waitFor();
     assert.equal(await screen.locator('[data-f-board="'+pid+'"]').innerText(),'确认去轮岗');
-    await screen.locator('[data-f-board="'+pid+'"]').click();
-    await screen.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',pid);
-    assert.equal(await screen.getByRole('dialog').count(),0);
+    await screen.locator('[data-f-board="'+pid+'"]').click();await screen.getByRole('button',{name:'确认上岗',exact:true}).click();
+    const changed=screen.getByRole('heading',{name:/^(线路|接替路线)已改变，请重新确认$/});
+    await Promise.race([changed.waitFor(),screen.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',pid)]);
+    if(await changed.isVisible())await screen.getByRole('button',{name:'确认上岗',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',pid);
     current=(await ok(await display.request.get(base+'/api/rotation-screen/state'))).day;
     for(const action of ['place','pool','shift','rename_post','post_order','sort_time','all_close','entry_return','entry_adjust']){

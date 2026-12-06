@@ -96,6 +96,14 @@ def _session_row(request: Request, db: Session) -> RotationAccountSession | None
     return session
 
 
+def revoke_screen_session(db: Session, request: Request, response: Response) -> None:
+    """Revoke this browser's device session inside the caller's transaction."""
+    raw = request.cookies.get(ACCOUNT_COOKIE)
+    if raw:
+        db.query(RotationAccountSession).filter_by(token_hash=token_hash(raw)).delete(synchronize_session=False)
+    response.delete_cookie(ACCOUNT_COOKIE, secure=request_is_https(request), httponly=True, samesite='lax')
+
+
 def start_session(
     db: Session,
     request: Request,

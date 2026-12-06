@@ -1,5 +1,16 @@
 """Retain rejected work orders while releasing their first-statement claim."""
 from sqlalchemy.schema import CreateTable
+from sqlalchemy import text
+
+
+def release_reclassified_upgrade_claims(db):
+    """Replace the previous partial index without changing historical work orders."""
+    from app.v2_models import DeductionUpgradeRequest
+    name = 'uq_deduction_upgrade_occupied_first'
+    index = next(index for index in DeductionUpgradeRequest.__table__.indexes if index.name == name)
+    db.execute(text('BEGIN IMMEDIATE'))
+    db.execute(text(f'DROP INDEX IF EXISTS {name}'))
+    index.create(db.connection())
 
 
 def _full_first_unique_indexes(connection):

@@ -22,12 +22,16 @@ if(url.pathname==='/api/deduction-upgrades/preview'&&url.searchParams.get('emplo
 }
 if(url.pathname==='/api/deduction-upgrades/pending'){
   pendingReads++;
-  const mine={id:81,employee_name:'原员工',employee_no:'CM1',reviewer_id:1,reviewer_name:'本人经理'};
+  const mine={id:81,employee_name:'原员工',employee_no:'CM1',reviewer_id:1,reviewer_name:'本人经理',second_type_id:7,first_record:{id:60,deduction_type:'考勤-晚打卡'}};
   const assist={id:82,employee_name:'其他员工',employee_no:'CM2',reviewer_id:2,reviewer_name:'其他经理'};
   const notice={id:80,employee_name:'协助对象',status:'approved',result_level:'备忘录',resolved_by_name:'协助经理',resolved_at:'2026-11-09 18:00:00'};
   return route.fulfill({json:{items:assistingDone?[mine]:[mine,assist],notices:noticeDismissed?[]:[notice]}});
 }
 if(url.pathname==='/api/deduction-upgrades/80/dismiss-notice'){noticeDismissed=true;return route.fulfill({json:{ok:true}});}
+if(url.pathname==='/api/deduction-upgrades/81/type'&&req.method()==='PATCH'){
+  posts.push({url:req.url(),body:req.postData()});
+  return route.fulfill({json:{ok:true,request:{status:'reclassified'}}});
+}
 if(url.pathname==='/api/deduction-upgrades/82/resolve'){
   assistingDone=true;
   return route.fulfill({status:409,json:{detail:{code:'UPGRADE_ALREADY_RESOLVED',message:'已由其他经理处理：审核不通过'}}});
@@ -69,6 +73,13 @@ await page.getByRole('button',{name:'确认不通过'}).click();
 await page.locator('#toast').getByText('已由其他经理处理：审核不通过',{exact:true}).waitFor();
 await page.locator('[data-upgrade="82"]').waitFor({state:'detached'});
 assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+await page.getByRole('button',{name:'修改第二张声明类型'}).click();
+await page.locator('[data-modal-select]').selectOption('1');
+await page.getByRole('button',{name:'下一步'}).click();
+await page.locator('[data-modal-input]').fill('已核对第二张声明材料');
+await page.getByRole('button',{name:'保存类型'}).click();
+await page.locator('#toast').getByText('工单已办结，第二张声明已按新类型生效').waitFor();
+assert.deepEqual(JSON.parse(posts.at(-1).body),{expected_type_id:7,expected_first_id:60,type_id:1,reason:'已核对第二张声明材料'});
 workspaceRole='TA_GSM';const reads=pendingReads;
 taRecoveryAvailable=true;
 await page.evaluate(()=>actionCenter('TA_GSM'));

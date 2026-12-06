@@ -100,14 +100,14 @@ function bindRecordReviewActions(root,apiBase,isCurrent,onSaved,onUnavailable){
 }
 
 function upgradeReviewCards(items, assisting=false){
-  return items.map(row=>`<article class="group-card" data-upgrade="${row.id}"><div class="record-line"><strong>${esc(row.employee_name)} · ${esc(row.employee_no)}</strong><span class="badge warn">待审核</span></div><p>${esc(row.deduction_type)} · 指定审核人：${esc(row.reviewer_name)} · 提交人：${esc(row.submitted_by)} · ${esc(row.created_at)}</p><p><strong>A1：</strong>${esc(row.first_record?.occurred_on||'')} · ${esc(row.first_record?.description||'')} ${attachmentControl(row.first_record?.document_url||'','查看A1声明',row.first_record?.document_preview_kind||'')}</p><p><strong>A2：</strong>${esc(row.second_record?.occurred_on||'')} · ${esc(row.second_record?.description||'')} ${attachmentControl(row.second_record?.document_url||'','查看A2声明',row.second_record?.document_preview_kind||'')}</p><p class="field-hint">${esc(row.minimum_level_error||'仅两张原声明参与升级；结果按实际开具的备忘录或一级警告确认。')}</p><div class="actions"><button type="button" class="danger" data-upgrade-reject="${row.id}">${assisting?'协助判定不通过':'不通过'}</button><button type="button" class="primary" data-upgrade-approve="${row.id}" data-intern="${row.is_intern?'1':'0'}" ${row.minimum_level_error?'disabled':''}>${assisting?'协助同意升级':'同意升级'}</button></div></article>`).join('')||'<p class="empty">暂无声明升级待审核工单</p>';
+  return items.map(row=>`<article class="group-card" data-upgrade="${row.id}" data-second-type="${row.second_type_id||''}" data-first-id="${row.first_record?.id||''}"><div class="record-line"><strong>${esc(row.employee_name)} · ${esc(row.employee_no)}</strong><span class="badge warn">待审核</span></div><p>${esc(row.deduction_type)} · 指定审核人：${esc(row.reviewer_name)} · 提交人：${esc(row.submitted_by)} · ${esc(row.created_at)}</p><p><strong>A1：</strong>${esc(row.first_record?.occurred_on||'')} · ${esc(row.first_record?.deduction_type||'')} · ${esc(row.first_record?.description||'')} ${attachmentControl(row.first_record?.document_url||'','查看A1声明',row.first_record?.document_preview_kind||'')}</p><p><strong>A2：</strong>${esc(row.second_record?.occurred_on||'')} · ${esc(row.second_record?.deduction_type||'')} · ${esc(row.second_record?.description||'')} ${attachmentControl(row.second_record?.document_url||'','查看A2声明',row.second_record?.document_preview_kind||'')}</p><p class="field-hint">${esc(row.minimum_level_error||'仅两张原声明参与升级；结果按实际开具的备忘录或一级警告确认。')}</p><div class="actions"><button type="button" class="secondary" data-upgrade-type="${row.id}">修改第二张声明类型</button><button type="button" class="danger" data-upgrade-reject="${row.id}">${assisting?'协助判定不通过':'不通过'}</button><button type="button" class="primary" data-upgrade-approve="${row.id}" data-intern="${row.is_intern?'1':'0'}" ${row.minimum_level_error?'disabled':''}>${assisting?'协助同意升级':'同意升级'}</button></div></article>`).join('')||'<p class="empty">暂无声明升级待审核工单</p>';
 }
 
 function upgradeReviewWorkspace(data){
   const items=data.items||[],mine=items.filter(row=>row.reviewer_id===state.me.id);
   const assisting=items.filter(row=>row.reviewer_id!==state.me.id);
   const notices=(data.notices||[]).map(row=>{
-    const outcome=row.status==='approved'?(row.result_level?'审核通过 · 已开具'+row.result_level:'审核通过'):'审核不通过';
+    const outcome=row.status==='approved'?(row.result_level?'审核通过 · 已开具'+row.result_level:'审核通过'):row.status==='reclassified'?'已办结 · 第二张声明已改类型':'审核不通过';
     return `<article class="group-card" data-upgrade-notice="${row.id}"><div class="record-line"><strong>${esc(row.employee_name)} · 工单 #${row.id}</strong><span class="badge">已处理</span></div><p>${esc(row.resolved_by_name)} 已协助处理 · ${esc(outcome)}</p><p class="field-hint">${esc(row.resolved_at)}</p><button type="button" class="secondary" data-dismiss-upgrade-notice="${row.id}">关闭提醒</button></article>`;
   }).join('');
   return `${notices?`<h3>协助结果</h3>${notices}`:''}<h3>我的待审核</h3>${upgradeReviewCards(mine)}<h3>可协助</h3>${upgradeReviewCards(assisting,true)}`;
@@ -116,7 +116,7 @@ function upgradeReviewWorkspace(data){
 function bindUpgradeReviewActions(root,refresh){const page=captureViewContext();
   const showError=error=>{
     toast(error.message,true);
-    if(error.detail?.code==='UPGRADE_ALREADY_RESOLVED')page.refresh(refresh);
+    if(['UPGRADE_ALREADY_RESOLVED','UPGRADE_PAIR_CHANGED'].includes(error.detail?.code))page.refresh(refresh);
   };
   root.querySelectorAll('[data-dismiss-upgrade-notice]').forEach(button=>button.onclick=async()=>{
     button.disabled=true;
@@ -128,8 +128,26 @@ function bindUpgradeReviewActions(root,refresh){const page=captureViewContext();
   });
   const levels=(state.options.deduction_levels||[]).filter(x=>['MEMO','WARNING_1'].includes(x.code));
   bindFilePreviews(root);
-  root.querySelectorAll('[data-upgrade-reject]').forEach(button=>button.onclick=async()=>{const note=await promptModal('不通过声明升级','请填写处理说明（必填）','处理说明','确认不通过');if(!note)return;try{await api('/api/deduction-upgrades/'+button.dataset.upgradeReject+'/resolve',json('POST',{decision:'reject',handling_note:note}));toast('工单已处理，第二条声明已作废');page.refresh(refresh)}catch(error){showError(error)}});
-  root.querySelectorAll('[data-upgrade-approve]').forEach(button=>button.onclick=async()=>{const levelId=await selectModal('选择升级结果','请选择真实开具的处分结果。',levels.map(x=>({id:x.id,label:`${deductionLevelLabel(x,button.dataset.intern==='1')} · ${fmt(x.points)}分`})),'下一步');if(!levelId)return;const note=await promptModal('处理说明','请输入处理说明（必填）','处理说明','下一步');if(!note)return;const done=await confirmModal('确认真实处分已完成开具',`<p>请确认已开具所选处分。</p><p>处分以确认当天为生效日，计入当天所属月份。第二条声明不计分。</p>`,'是，已完成开具并继续');if(!done)return;try{await api('/api/deduction-upgrades/'+button.dataset.upgradeApprove+'/resolve',json('POST',{decision:'approve',result_level_id:levelId,handling_note:note,issued_confirmed:true}));toast('升级处分已生效');page.refresh(refresh)}catch(error){showError(error)}});
+  const pairSnapshot=button=>{
+    const card=button.closest('[data-upgrade]');
+    return {expected_type_id:Number(card.dataset.secondType),expected_first_id:Number(card.dataset.firstId)};
+  };
+  root.querySelectorAll('[data-upgrade-type]').forEach(button=>button.onclick=async()=>{
+    const pair=pairSnapshot(button);
+    const choices=(state.options.deduction_types||[]).filter(type=>type.id!==pair.expected_type_id);
+    const typeId=await selectModal('修改第二张声明类型','<p>按新类型重新匹配。能配对时继续审核；没有配对时工单办结，第二张按新类型计分，原首张可继续叠加。</p>',choices,'下一步');
+    if(!typeId)return;
+    const selected=choices.find(type=>type.id===Number(typeId));
+    const reason=await promptModal('确认改为'+selected.name,'请填写修改原因','修改原因','保存类型');
+    if(!reason)return;
+    try{
+      const result=await api('/api/deduction-upgrades/'+button.dataset.upgradeType+'/type',json('PATCH',{...pair,type_id:Number(typeId),reason}));
+      toast(result.request.status==='pending'?'类型已修改，仍需审核升级':'工单已办结，第二张声明已按新类型生效');
+      page.refresh(refresh);
+    }catch(error){showError(error);}
+  });
+  root.querySelectorAll('[data-upgrade-reject]').forEach(button=>button.onclick=async()=>{const note=await promptModal('不通过声明升级','请填写处理说明（必填）','处理说明','确认不通过');if(!note)return;try{await api('/api/deduction-upgrades/'+button.dataset.upgradeReject+'/resolve',json('POST',{...pairSnapshot(button),decision:'reject',handling_note:note}));toast('工单已处理，第二条声明已作废');page.refresh(refresh)}catch(error){showError(error)}});
+  root.querySelectorAll('[data-upgrade-approve]').forEach(button=>button.onclick=async()=>{const levelId=await selectModal('选择升级结果','请选择真实开具的处分结果。',levels.map(x=>({id:x.id,label:`${deductionLevelLabel(x,button.dataset.intern==='1')} · ${fmt(x.points)}分`})),'下一步');if(!levelId)return;const note=await promptModal('处理说明','请输入处理说明（必填）','处理说明','下一步');if(!note)return;const done=await confirmModal('确认真实处分已完成开具',`<p>请确认已开具所选处分。</p><p>处分以确认当天为生效日，计入当天所属月份。第二条声明不计分。</p>`,'是，已完成开具并继续');if(!done)return;try{await api('/api/deduction-upgrades/'+button.dataset.upgradeApprove+'/resolve',json('POST',{...pairSnapshot(button),decision:'approve',result_level_id:levelId,handling_note:note,issued_confirmed:true}));toast('升级处分已生效');page.refresh(refresh)}catch(error){showError(error)}});
 }
 
 async function renderUpgradeReview(){

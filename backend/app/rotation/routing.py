@@ -11,9 +11,9 @@ def seven_exit_outcome(eng, person, at):
 
 def route(eng, assignment, at, entry=None, *, through_opening=None, line=None):
     line = eng.line(assignment['line']) if line is None else line
-    ix = indexes(line, at)
     kind = assignment['kind']
     target = assignment.get('target')
+    ix = indexes(line, at)
     if entry is None:
         ix = handoff_indexes(eng, line, ix, at, target)
     waiting_post = next((line['posts'][i] for i in ix if line['posts'][i].get('occ') == target
@@ -32,7 +32,7 @@ def route(eng, assignment, at, entry=None, *, through_opening=None, line=None):
     if target or through_opening is not None:
         ix = [i for i in ix if not mode101.returning(line['posts'][i])]
     if entry is not None:
-        ix = [i for i in ix if i >= entry]
+        ix = [i for i in ix if i >= entry and not line['posts'][i].get('closeAfterRelief')]
     if through_opening is not None:
         ix = [i for i in ix if i == through_opening
               or i < through_opening and occupant(eng, line['posts'][i], at)]

@@ -66,7 +66,8 @@ def finish_continuous(p, now):
     if start is not None:
         p.update(lastContinuousMinutes=max(0, now - start), continuousStart=None)
 
-def transfer_moves(eng, line, moves, now, stamp):
+def transfer_moves(eng, line, moves, now, stamp, *, task_at=None):
+    task_at = now if task_at is None else task_at
     locations = {post['key']: (L, i, post) for L in eng.d['lines'] for i, post in enumerate(L['posts'])}
     for move in moves:
         q = eng.P[move['pid']]
@@ -79,10 +80,10 @@ def transfer_moves(eng, line, moves, now, stamp):
             eng._leave_line(q, oldline, i, stamp)
         if not move['to']:
             finish_continuous(q, stamp)
-            outcome = exit_outcome(eng, q, move, now)
+            outcome = exit_outcome(eng, q, move, task_at)
             away = {'reason': '出圈', 'until': None} if outcome == 'away' else None
             if outcome == 'away' and q.get('requestedExit') != 'out':
-                absence = eng.scheduled_exit(q, now)
+                absence = eng.scheduled_exit(q, task_at)
                 if absence:
                     away = fixed_away(absence)
             q.update(state='pending' if outcome == 'rest' else outcome, assign=None,

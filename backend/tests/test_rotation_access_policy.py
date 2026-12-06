@@ -2,8 +2,10 @@
 import asyncio
 from datetime import date, datetime, timedelta
 import json
+from html import escape
 from types import SimpleNamespace
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from test_rotation_formal import app,seed,formal_daytime_runtime,seed_today,login,ok,SessionLocal
@@ -19,6 +21,28 @@ from app.v2_models import Attraction, Employee, EmployeeRoleAssignment, Manageme
 @pytest.fixture
 def today():
     return seed_today(rule_version=2)
+
+
+@pytest.mark.parametrize('page,api,account,identity_key', [
+    ('/rotation-board','/api/rotation-board/whoami','9710020','employee_no'),
+    ('/rotation/screen','/api/rotation-screen/me','6666666','device_id'),
+])
+def test_receipt_shell_only_requires_authenticated_owner(today,monkeypatch,page,api,account,identity_key):
+    with TestClient(app) as client:
+        assert 'data-receipt-scope' not in client.get(page).text
+        if identity_key=='device_id':
+            ok(client.post('/api/login',json={'employee_no':account,'password':'1243'}))
+        else:
+            login(client,account)
+        identity=ok(client.get(api))
+        scope=escape(json.dumps([identity[identity_key],identity['attraction_id']],separators=(',',':')))
+        def unavailable(*args,**kwargs):
+            raise HTTPException(503,'rotation configuration unavailable')
+        monkeypatch.setattr(S,'load_config',unavailable)
+        assert client.get(api).status_code==503
+        shell=client.get(page)
+        assert shell.status_code==200 and 'no-store' in shell.headers['cache-control']
+        assert f'data-receipt-scope="{scope}"' in shell.text
 
 
 @pytest.mark.parametrize('index,other,operate,manage',[

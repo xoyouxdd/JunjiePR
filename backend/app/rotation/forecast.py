@@ -136,7 +136,7 @@ def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=Non
                     and _m(post.get('openAt'), 0) <= 420 and _m(post.get('closeAt'), 1440) > 435):
                 targets.append(pid)
     else:
-        targets = [pid for line in eng.d['lines'] for i in indexes(line, now)
+        targets = [pid for line in eng.d['lines'] for i in indexes(line, now) if not line['posts'][i].get('closeAfterRelief')
                    if (pid := line['posts'][i].get('occ')) in eng.P and seven_target(eng.P[pid])
                    and eng.P[pid].get('requestedExit') != 'sick']
     if not targets:
@@ -185,7 +185,7 @@ def shift_previews(eng, now):
             continue
         if p.get('initialPool') != 'rest' and pid in seats:
             line, i, post = eng.plan_post(seats[pid])
-            if i in indexes(line, start) and occupant(eng, post, start) in (None, pid):
+            if not post.get('closeAfterRelief') and i in indexes(line, start) and occupant(eng, post, start) in (None, pid):
                 previews[pid] = {'line': line['id'], 'entryPost': post['name'], 'why': '开班预排'}
                 continue
         delay = eng.S['breakMin'] if eng.opening_rest_candidate(p, opening_relief if start == 435 else None) else 0
@@ -245,6 +245,8 @@ def plan(eng, now, *, only_pid=None, preview_shift=False, protected=()):
         protected = set(protected)
         for line in eng.d['lines']:
             for i in indexes(line, max(now, RELIEF_SHIFT) if preview_shift else now):
+                if line['posts'][i].get('closeAfterRelief'):
+                    continue
                 target = line['posts'][i].get('occ')
                 worker = eng.P.get(target)
                 if not worker or not seven_target(worker, opening_crew=preview_shift) or worker.get('requestedExit') == 'sick':
@@ -414,9 +416,10 @@ def task_view(eng, p, now):
                             seven=seven_target(person, opening_crew=True),
                             missedCheckIn=missed_check_in(person, now))
     handoff = task_handoff(eng, line, before, after, moves, at, a['kind'])
+    participating = handoff_indexes(eng, line, indexes(line, at), at, a.get('target'))
     return {'id': p['pid'], 'revision': p.get('confirmationSequence', 0), 'batch': str(math.floor(readiness(p))),
             'batchSize': a.get('batchSize', 1), 'line': a['line'], 'entryPost': next(x['name'] for x in before if x['key'] == moves[0]['to']),
-            'sortAt': float(sort_time(line)), 'participatingPosts': len(indexes(line, at)), 'reason': a['why'],
+            'sortAt': float(sort_time(line)), 'participatingPosts': len(participating), 'reason': a['why'],
             'allowedAt': a.get('allowedAt', readiness(p)), 'deadlineAt': deadline(eng, p, now, a.get('notBefore', 0)),
             'timeoutWindowMinutes': BOARDING_TIMEOUT_MINUTES, 'status': 'forecast',
             'kind': a['kind'], 'mode': a['mode'], 'routes': route_view(eng, moves), 'beforePosts': before, 'afterPosts': after,
@@ -577,13 +580,13 @@ def clear_completed_seven_badges(target, relief):
     relief['flags'] = [flag for flag in relief.get('flags', []) if flag != '推7点']
 
 
-def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_key=None, *, base=None):
+def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_key=None, *, base=None, task_at=None):
     line = eng.line(assignment['line'])
-    change = prepare_change(line, assignment, moves, now)
+    change = prepare_change(line, assignment, moves, now if task_at is None else task_at)
     base = now if base is None else base
     # A preceding move may have a future start. Preserve nonnegative segments.
     stamp = max(base, *(eng.P[m['pid']].get('lineStart') or 0 for m in moves))
-    transfer_moves(eng, line, moves, now, stamp)
+    transfer_moves(eng, line, moves, now, stamp, task_at=change.at)
     if assignment.get('mode') != 'swap':
         mode101.after_push(line, moves, change.participants, assignment['kind'])
     completion = None
@@ -632,8 +635,7 @@ def confirmation_plan(eng, pid, now):
 
 
 def execute(eng, pid, now, actor, expected_line, expected_push7=UNSPECIFIED_ROUTE, *,
-            expected_kind=None, expected_opening=UNSPECIFIED_ROUTE, expected_route=UNSPECIFIED_ROUTE,
-            use_current_route=False):
+            expected_kind=None, expected_opening=UNSPECIFIED_ROUTE, expected_route=UNSPECIFIED_ROUTE):
     p = eng.person(pid)
     if p.get('exception') or p['state'] == 'exception':
         raise ActionError('已超时，请由大屏、主管、TR或经理拖拽安排')
@@ -658,10 +660,8 @@ def execute(eng, pid, now, actor, expected_line, expected_push7=UNSPECIFIED_ROUT
                     break
                 if (previous.get('assign') or {}).get('line') == a['line']:
                     waiting.append({'pid': previous['pid'], 'name': previous['name'], 'line': a['line']})
-        change = {'previous_line': expected_line, 'line': a['line'], 'waiting_predecessors': waiting}
-        if not use_current_route:
-            return {'ok': True, 'line_changed': True, 'task': task, **change}
-        task['routeChange'] = change
+        return {'ok': True, 'line_changed': True, 'previous_line': expected_line,
+                'line': a['line'], 'task': task, 'waiting_predecessors': waiting}
     moves = route(eng, a, now)
     execute_moves(eng, p, a, moves, now, actor)
     finish_deferred_closures(eng, now)
@@ -724,7 +724,9 @@ def schedule_closure(eng, line, i, now, *, preserve_sort=False):
         close_post(eng, line, i, now, 'system', update_sort=False if preserve_sort else None)
 
 
-def finish_deferred_closures(eng, now):
+def finish_deferred_closures(eng, now, *, batch_updates=None):
+    from app.rotation.engine import _m
+    updates = {} if batch_updates is None else batch_updates
     for line in eng.d['lines']:
         for i, post in enumerate(line['posts']):
             pid = post.get('closeAfterRelief')
@@ -734,7 +736,12 @@ def finish_deferred_closures(eng, now):
                 if (target_line is not line or target_index <= i
                         or not eng.preparing_shift_end(eng.P[pid], now)
                         or worker and worker['end'] <= now):
+                    if post.get('closeAt'):
+                        capture_batch_updates(eng, line, _m(post['closeAt']), updates)
                     close_post(eng, line, i, now, 'system')
+    if batch_updates is None:
+        for line, members, openings in updates.values():
+            refresh_batch_line(eng, line, now, members, openings)
 
 
 def release_reserved_seat(eng, p, *plans):
@@ -828,8 +835,16 @@ def handoff_instruction(chain, opening_keys=()):
     return {'instruction': ''.join(part['text'] for part in parts), 'instructionParts': parts}
 
 
+def open_scheduled_post(post):
+    post.update(open=True, opened=True, openRequest=True, manual=False, closedAuto=False)
+    post.pop('draftClosed', None)
+    post.pop('resumeScheduled', None)
+
+
 def run_batch(eng, now, start, booked):
+    from app.rotation.engine import _m
     relief = start == RELIEF_SHIFT
+    task_at = now if relief else start
     if relief:
         relief_targets = opening_push7_candidates(eng, now=now, booked=booked)
         people = [eng.P[pid] for pid in relief_targets]
@@ -852,13 +867,19 @@ def run_batch(eng, now, start, booked):
     if not relief:
         initialize(eng)
         timed_owners = timed_relief_owners(eng, now)
+        # A direct roster exit is performed by the clock, at its own boundary.
+        reserved = {q['pid'] for q in eng.P.values() if q['state'] == 'onpost'
+                    and any(a.get('direct') and not a.get('done') and now < a['start'] <= start < a['end']
+                            for a in q.get('absences', []))}
         people = [p for p in people if p['pid'] not in timed_owners.values()]
         for person in eng.P.values():
             if person['pid'] not in timed_owners.values():
                 person['assign'] = None
     before = {line['id']: post_comparison(eng, line, now) for line in eng.d['lines']}
-    participating = {line['id']: {line['posts'][i]['key'] for i in indexes(line, now)}
-                     for line in eng.d['lines']}
+    participating = {
+        line['id']: {line['posts'][i]['key'] for i in handoff_indexes(
+            eng, line, indexes(line, task_at), task_at)}
+        for line in eng.d['lines']}
     filled_openings = {lid: set() for lid in before}
     push7_targets = set()
     morning_reporting = {p['pid'] for p in people if not relief and morning_rest(p)}
@@ -871,13 +892,14 @@ def run_batch(eng, now, start, booked):
                 # This employee's opening handoff is due after the early batch.
                 continue
             line, index = eng.find_post(target)
-            if line is None or index not in indexes(line, now):
+            if (line is None or line['posts'][index].get('closeAfterRelief')
+                    or index not in indexes(line, now) or index not in indexes(line, start)):
                 continue
             base = now
             assignment = {'owner': p['pid'], 'line': line['id'], 'kind': 'push7', 'target': target}
         else:
             base = p['start'] if p['state'] == 'notyet' else readiness(p)
-            assignment = batch_assignment(eng, p, now, placed, timed_owners=timed_owners)
+            assignment = batch_assignment(eng, p, start, placed, now=now, reserved=reserved, timed_owners=timed_owners)
             p['assign'] = assignment
         p.pop('batchResult', None)
         if not assignment:
@@ -887,51 +909,98 @@ def run_batch(eng, now, start, booked):
             p['manualRestored'] = False
             p['batchResult'] = {'start': start, 'restUntil': p['readyAt']}
             continue
-        moves = route(eng, assignment, now)
+        moves = route(eng, assignment, task_at)
         line_id = assignment['line']
-        filled_openings[line_id].update(execute_moves(eng, p, assignment, moves, now, 'system', base=base))
+        destinations = {move['to'] for move in moves}
+        for post in eng.line(line_id)['posts']:
+            if post['key'] in destinations and scheduled_opening(post):
+                base = max(base, _m(post['openAt']))
+                open_scheduled_post(post)
+        filled_openings[line_id].update(execute_moves(eng, p, assignment, moves, now, 'system',
+                                                     base=base, task_at=task_at))
         if assignment['kind'] == 'push7':
             push7_targets.add(assignment['target'])
         placed[p['pid']] = line_id
         p['batchOnPost'] = start
         finish_deferred_closures(eng, now)
 
-    after = {lid: post_comparison(eng, eng.line(lid), now) for lid in set(placed.values())}
-    opening_posts = {
-        lid: [{'key': post['key'], 'name': post['name']} for post in posts
-              if post['key'] in filled_openings[lid] and post['open'] and post['occ']]
-        for lid, posts in after.items()
-    }
-    shift_end_posts = {}
-    for lid, posts in after.items():
-        final_workers = {post['occ'] for post in posts}
-        shift_end_posts[lid] = [
-            post['key'] for post in before[lid]
-            if post['occ'] and post['occ'] not in final_workers and eng.P[post['occ']]['state'] == 'done'
-        ]
-    for pid, lid in placed.items():
-        p = eng.P[pid]
-        line, i = eng.find_post(pid)
-        # A separately due closure can remove a seat used earlier in the batch.
-        if line is None:
-            if p['state'] == 'pending':
+    for lid in set(placed.values()):
+        line = eng.line(lid)
+        members = []
+        for pid, assigned_line in placed.items():
+            if assigned_line != lid:
+                continue
+            person = eng.P[pid]
+            if eng.find_post(pid)[0] is line:
+                members.append(person)
+            elif person['state'] == 'pending':
                 pool(eng, pid, 'rest', now, 'system', remaining=15, automatic=True)
-                p['manualRestored'] = False
-                p['batchResult'] = {'start': start, 'restUntil': p['readyAt']}
+                person['manualRestored'] = False
+                person['batchResult'] = {'start': start, 'restUntil': person['readyAt']}
+        record_batch_line(eng, line, now, start, members, before[lid], participating[lid],
+                          filled_openings[lid], push7_targets)
+        for person in members:
+            if person['pid'] in morning_reporting:
+                person['batchResult']['reportAt'] = MORNING_REST_END
+
+
+def record_batch_line(eng, line, now, start, members, before, participating, filled, push7_targets):
+    after = post_comparison(eng, line, now)
+    final = {post['occ']: post for post in after if post['occ']}
+    opening_posts = [{'key': post['key'], 'name': post['name']} for post in after
+                     if post['key'] in filled and post['open'] and post['occ']]
+    departed = [post for post in before if post['occ'] and post['occ'] not in final]
+    shift_end = [post['key'] for post in departed if eng.P[post['occ']]['state'] == 'done']
+    departures = [{'pid': post['occ'], 'outcome': eng.P[post['occ']]['state']} for post in departed]
+    for person in members:
+        post = final.get(person['pid'])
+        if not post or person['state'] != 'onpost' or person.get('batchOnPost') != start:
             continue
-        post = line['posts'][i]
-        handoffs = batch_handoffs(eng, before[lid], after[lid], post['key'], participating[lid], push7_targets)
-        first = {key: value for key, value in handoffs[0].items()
-                 if key not in ('postKey', 'destinationKey', 'kind')} if handoffs else None
-        p['batchResult'] = {'start': start, 'line': lid, 'post': post['name'], 'postKey': post['key'],
-                            'handoff': first, 'handoffChain': handoffs,
-                            'shiftEndPosts': shift_end_posts[lid], 'openingPosts': opening_posts[lid],
-                            'departures': [{'pid': item['occ'], 'outcome': eng.P[item['occ']]['state']}
-                                           for item in before[lid] if item['occ']
-                                           and not any(slot['occ'] == item['occ'] for slot in after[lid])],
-                            'beforePosts': before[lid], 'afterPosts': after[lid]}
-        if pid in morning_reporting:
-            p['batchResult']['reportAt'] = MORNING_REST_END
+        chain = batch_handoffs(eng, before, after, post['key'], participating, push7_targets)
+        first = {k: v for k, v in chain[0].items() if k not in ('postKey', 'destinationKey', 'kind')} if chain else None
+        person['batchResult'] = {'start': start, 'line': line['id'], 'post': post['name'], 'postKey': post['key'],
+                                 'handoff': first, 'handoffChain': chain, 'shiftEndPosts': shift_end,
+                                 'openingPosts': opening_posts, 'departures': departures,
+                                 'beforePosts': before, 'afterPosts': after}
+
+
+def capture_batch_updates(eng, line, scheduled_at, updates):
+    # A delayed completion still belongs to the batch covering its scheduled time.
+    batches = {}
+    for post in line['posts']:
+        person = eng.P.get(post.get('occ'))
+        result = (person or {}).get('batchResult') or {}
+        start = result.get('start')
+        if (start is not None and start - BATCH_LEAD_MINUTES <= scheduled_at <= start
+                and person.get('batchOnPost') == start and not result.get('superseded')
+                and result.get('line') == line['id'] and result.get('postKey') == post['key']
+                and result.get('beforePosts') and result.get('afterPosts')):
+            batches.setdefault(start, []).append(person)
+    for start, members in batches.items():
+        key = (line['id'], start)
+        if key not in updates:
+            openings = {p['key'] for p in line['posts'] if not p.get('occ')
+                        and (p.get('openRequest') or scheduled_opening(p))}
+            updates[key] = (line, members, openings)
+
+
+def refresh_batch_line(eng, line, now, members, opening_keys):
+    old = members[0]['batchResult']
+    if [(p['key'], p.get('open'), p.get('occ')) for p in line['posts']] == [
+            (p['key'], p.get('open'), p.get('occ')) for p in old['afterPosts']]:
+        return
+    start = old['start']
+    before = old['beforePosts']
+    opening_keys.update(p['key'] for p in old.get('openingPosts', []))
+    original = {p['key']: p['occ'] for p in before}
+    seven = {original[step['postKey']] for p in members for step in p['batchResult'].get('handoffChain', [])
+             if step.get('kind') == 'push7' and step.get('postKey') in original}
+    reports = {p['pid']: p['batchResult']['reportAt'] for p in members if 'reportAt' in p['batchResult']}
+    participating = {line['posts'][i]['key'] for i in handoff_indexes(eng, line, indexes(line, start), start)}
+    record_batch_line(eng, line, now, start, members, before, participating, opening_keys, seven)
+    for person in members:
+        if person['pid'] in reports:
+            person['batchResult']['reportAt'] = reports[person['pid']]
 
 
 def repair_opening_plan(eng, now):
@@ -965,6 +1034,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
         eng._freeze_daily_opening(now, freeze_at=freeze_at)
     seats = {pid: key for key, pid in eng.d['plan']['crew'].items()}
     seven = {pid: key for key, pid in eng.d['plan']['seven'].items()}
+    batch_updates = {}
     for line in eng.d['lines']:
         opening_times = set()
         # Materialize all additions first so an earlier seat can push into them at the same boundary.
@@ -972,12 +1042,15 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
             expire_closed_line_opening(line, post, now)
             if line['active'] and scheduled_opening(post) and now >= _m(post['openAt']):
                 opening_times.add(_m(post['openAt']))
-                post.update(open=True, opened=True, openRequest=True, manual=False, closedAuto=False)
-                post.pop('draftClosed', None)
-                post.pop('resumeScheduled', None)
+                capture_batch_updates(eng, line, _m(post['openAt']), batch_updates)
+                open_scheduled_post(post)
+            elif post.get('open') and not post.get('manual') and post.get('openAt') and now == _m(post['openAt']):
+                # A batch may already have staffed the opening paired with this minute's closure.
+                opening_times.add(now)
         for i, post in enumerate(line['posts']):
             if post.get('closeAt') and post.get('open') and not post.get('closedAuto') and not post.get('closeAfterRelief') and now >= _m(post['closeAt']):
                 if not post.get('hold') and not mode101.fixed(post):
+                    capture_batch_updates(eng, line, _m(post['closeAt']), batch_updates)
                     schedule_closure(eng, line, i, now, preserve_sort=_m(post['closeAt']) in opening_times)
     people = list(eng.P.values())
     opening_relief = None
@@ -1057,7 +1130,9 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
         ):
             remove(eng, p, now)
             p['state'] = 'done'
-    finish_deferred_closures(eng, now)
+    finish_deferred_closures(eng, now, batch_updates=batch_updates)
+    for line, members, openings in batch_updates.values():
+        refresh_batch_line(eng, line, now, members, openings)
     if advance_batches:
         run_due_batch(eng, now, execute_batch, batch_target=batch_target)
     plan(eng, now)
@@ -1106,7 +1181,8 @@ def closure_plan(eng, line, i, now, mode):
     posts = line['posts']
     source = posts[i]
     worker = eng.P.get(source.get('occ'))
-    participating = [index for index in indexes(line, now) if not mode101.returning(line['posts'][index])]
+    participating = [index for index in indexes(line, now) if not mode101.returning(posts[index])
+                     and not posts[index].get('closeAfterRelief')]
     downstream = [j for j in participating if j > i]
     target = None
     opening = None
@@ -1261,6 +1337,8 @@ def manual_place(eng, pid, lid, i, mode, now, actor, *, update_sort_time=False, 
         raise ActionError('请选择顺推或直接交换')
     original = post.get('occ')
     exchange = mode == 'swap' and source_line is not None and bool(original)
+    if post.get('closeAfterRelief') or (exchange and source_post.get('closeAfterRelief')):
+        raise ActionError('岗位正在等待撤岗，不能安排新的接替人员')
     if exchange:
         update_sort_time = False
     assignment = {'owner': pid, 'line': lid, 'kind': 'push', 'mode': mode, 'update_sort_time': update_sort_time}

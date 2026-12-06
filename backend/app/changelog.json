@@ -1,4 +1,8 @@
 [
+  {"version": "2026.12.06.3", "date": "2026-12-06", "status": "candidate", "items": [
+    {"summary": "轮岗上岗前核对路线", "detail": "看板、大屏和个人待办先显示预计路线。确认前若路线变化，系统会显示新路线并请操作者重新确认。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "声明升级审核更正类型", "detail": "具备权限的 GSM 可在待审核工单中更正第二张声明的类型。提交前核对原配对，避免重复计分。", "audiences": ["GSM"], "permissions": ["DEDUCTION_ALL"]}
+  ]},
   {"version": "2026.12.06.2", "date": "2026-12-06", "status": "candidate", "items": [
     {"summary": "轮岗上岗回执与早班安排", "detail": "确认上岗后显示实际执行的岗位，路线有变化时会提示。员工可填写超时原因，负责人可处理异常。早班 OP 编号和 TR 安排按当日班表核定。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
   ]},

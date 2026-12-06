@@ -56,7 +56,7 @@ function declarationRecordCard(row,levels=[],types=[],readOnly=false){
   const actions=row=>!readOnly&&standalone(row)&&((admin()&&(editable(row)||row.raw_status==='void'))||row.can_gsm_correct)?`<button type="button" class="secondary declaration-status-action" data-declaration-action="${row.raw_status==='void'?'restore':'void'}" data-record-id="${row.id}">${row.raw_status==='void'?'还原':'作废'}</button>`:'';
   const level=row=>editable(row)?`<select class="declaration-level-select" aria-label="修改${esc(row.employee_name)}的处分等级" data-correct-level="${row.id}" data-original-level="${row.level_id}">${levels.filter(x=>Object.hasOwn(declarationLevelTones,x.code)&&(!original||x.code!=='STATEMENT')).map(x=>`<option value="${x.id}" ${x.id===row.level_id?'selected':''}>${esc(deductionLevelLabel(x,row.is_intern))}${row.is_intern?` · ${fmt(x.points)} 分`:``}</option>`).join('')}</select>`:`<span class="badge declaration-level tone-${declarationLevelTone(row.level_code)}">${esc(row.level_name)}</span>`;
   const classification=row=>`<div class="declaration-classification"><label><span>类型</span>${type(row)}</label><label><span>等级</span>${level(row)}</label></div>`;
-  const history=(row.upgrade_links||[]).filter(link=>link.status==='rejected').map(link=>
+  const history=(row.upgrade_links||[]).filter(link=>['rejected','reclassified'].includes(link.status)).map(link=>
     `<div class="declaration-link-row"><span>工单 #${link.request_id} · ${esc(declarationWorkLabel(link))}</span>${declarationAssociationButtons(link,row.id)}</div>`
   ).join('');
   let reason=row.raw_status==='void'?'本条已作废，不计入绩效扣分，原记录和材料留档。':row.raw_status!=='active'?'本条尚未生效，当前不扣分。':row.upgrade_role==='source_second'?'本条是触发升级的第二次声明，不单独扣分；请查看对应备忘录或警告。':row.upgrade_role==='source_first'?(row.actual_points>0?'首次声明的扣分保留；对应备忘录或警告的扣分单独列示。':'首次声明单独计分，是否扣分按本条所属月份判断。'):row.upgrade_role==='result'?'由两张原声明升级生成，实际扣分按本条所属月份判断。':'实际扣分按本条记录所属月份及业务状态判断。';
@@ -192,7 +192,7 @@ async function renderDeclarationStatistics(){
         const row=related.get(Number(button.dataset.declarationRelated));
         if(!row)return;
         if(!area.contains(button))triggers.set(area,button);
-        const links=(row.upgrade_links||[]).filter(link=>link.status!=='rejected').map(link=>declarationAssociationButtons(link,row.id)).join('');
+        const links=(row.upgrade_links||[]).filter(link=>!['rejected','reclassified'].includes(link.status)).map(link=>declarationAssociationButtons(link,row.id)).join('');
         side.hidden=false;
         area.hidden=false;
         if(records)records.hidden=true;

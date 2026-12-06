@@ -196,14 +196,7 @@ for (const media of [screenWide, screenFiveAcross]) {
 }
 
 RT.load = async () => {
-  try{await loadLive(`${rotationScreenApi}/state`);}
-  catch(error){
-    if(!departureScope&&error.status!==401&&error.status!==403){
-      const device=await rtApi(`${rotationScreenApi}/me`);
-      selectDepartureScope(device.device_id,device.attraction_id,device.work_date);
-    }
-    throw error;
-  }
+  await loadLive(`${rotationScreenApi}/state`);
   if (RT.data?.day?.readOnly && RT.modalOpen) closeModal();
 };
 

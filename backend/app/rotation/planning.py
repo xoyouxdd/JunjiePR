@@ -27,14 +27,15 @@ def timed_relief_owners(eng, now):
         absence = eng.scheduled_exit(target, at)
         if absence and at <= max(now, absence['start']) and eligible(eng, p, at):
             line, i = eng.find_post(target['pid'])
-            if line and i in indexes(line, at) and not mode101.returning(line['posts'][i]):
+            if (line and i in indexes(line, at) and not line['posts'][i].get('closeAfterRelief')
+                    and not mode101.returning(line['posts'][i])):
                 owners.setdefault(target['pid'], p['pid'])
     return owners
 
 
 def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, preview_shift=False, protected=(), timed_owners=None, now=None):
     """Return this line's highest eligible purpose, never a reserved person twice."""
-    ix = indexes(line, at)
+    ix = [i for i in indexes(line, at) if not line['posts'][i].get('closeAfterRelief')]
     if not ix:
         return None
     needs = []
@@ -93,7 +94,8 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
                 elif due_exit:
                     rank = PRIORITY['timed_out_due']
             needs.append((rank, due, started, position, kind, p['pid']))
-    if any(line['posts'][i].get('openRequest') and not occupant(eng, line['posts'][i], at) for i in ix):
+    if any((post.get('openRequest') or scheduled_opening(post)) and not occupant(eng, post, at)
+           for post in (line['posts'][i] for i in ix)):
         needs.append((PRIORITY['opening'], 0, 0, 0, 'opening', None))
     if any(not occupant(eng, line['posts'][i], at) for i in ix):
         needs.append((PRIORITY['vacancy'], 0, 0, 0, 'vacancy', None))
@@ -113,7 +115,8 @@ def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=N
     for order, real in enumerate(eng.d['lines']):
         line = seats[real['id']]
         option_at = at
-        if not batch and not indexes(line, at) and line.get('active'):
+        if not batch and line.get('active') and not any(
+                not line['posts'][i].get('closeAfterRelief') for i in indexes(line, at)):
             from app.rotation.engine import _m
             future = [_m(x['openAt']) for x in line['posts']
                       if scheduled_opening(x) and _m(x['openAt']) > at]
@@ -167,12 +170,12 @@ def assignment_for(p, line, purpose, at, now):
                    'notBefore': at if at > max(now, readiness(p)) else 0, 'forecast': True}
 
 
-def batch_assignment(eng, person, now, protected, *, timed_owners=None):
+def batch_assignment(eng, person, start, protected, *, now, reserved=(), timed_owners=None):
     lines = {line['id']: line for line in eng.d['lines']}
     starts = {pid: p['start'] if p['state'] == 'notyet' else standing_since(p, float('inf'))
               for pid, p in eng.P.items()}
     width = max((len(line['posts']) for line in lines.values()), default=0)
-    choice = select_option(eng, person, now, lines, starts, width, set(),
+    choice = select_option(eng, person, start, lines, starts, width, reserved,
                            now=now, protected=protected, batch=True, timed_owners=timed_owners)
     if choice is None:
         return None

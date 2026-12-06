@@ -1243,7 +1243,7 @@ class DeductionUpgradeRequest(Base):
     __table_args__ = (
         Index("ix_deduction_upgrade_assignee_status", "reviewer_id", "status", "created_at"),
         Index("uq_deduction_upgrade_occupied_first", "first_deduction_id", unique=True,
-              sqlite_where=text("status != 'rejected'")),
+              sqlite_where=text("status NOT IN ('rejected', 'reclassified')")),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

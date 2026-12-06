@@ -432,11 +432,13 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act == 'depart':
         if body.get('group_confirm'):
             raise ActionError('多人预排必须逐人确认上岗')
+        # Cached one-click clients automatically resubmit a changed route. Require a fresh page.
+        if body.get('use_current_route') is True:
+            raise S.ConfirmationConflict('上岗确认流程已更新，请刷新页面后重新确认')
         result = F.execute(eng, pid, now, actor, body.get('expected_line'),
                            body.get('expected_push7', F.UNSPECIFIED_ROUTE), expected_kind=body.get('expected_kind'),
                            expected_opening=body.get('expected_opening', F.UNSPECIFIED_ROUTE),
-                           expected_route=body.get('expected_route', F.UNSPECIFIED_ROUTE),
-                           use_current_route=body.get('use_current_route') is True)
+                           expected_route=body.get('expected_route', F.UNSPECIFIED_ROUTE))
         if result.get('line_changed'):
             S.save_day(db, row, eng.d)
             return result
@@ -721,9 +723,11 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         task = result.pop('task', None)
         if task:
             receipt['task'] = {key: task[key] for key in (
-                'status', 'line', 'entryPost', 'kind', 'reason', 'pushes', 'instruction', 'instructionParts',
+                'status', 'line', 'entryPost', 'kind', 'reason', 'sortAt', 'participatingPosts',
+                'pushes', 'instruction', 'instructionParts',
                 'opening', 'shiftEndPosts', 'beforePosts', 'afterPosts',
-                'routes', 'departures', 'handoffChain', 'openingPosts', 'routeChange') if key in task}
+                'routes', 'departures', 'handoffChain', 'openingPosts', 'routeChange',
+                'routeSignature', 'openingRoute', 'push7Route') if key in task}
         eng.d.setdefault('confirmations', {})[token] = receipt
         result['result'] = receipt
     eng.d['lastTick'] = now

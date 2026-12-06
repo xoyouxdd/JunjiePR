@@ -172,37 +172,15 @@ def test_api_reroutes_later_person_without_moving_until_reconfirmed(current):
     assert person(r, '5')['assign']['line'] == 'B'
 
 
-@pytest.mark.parametrize('same_line', [True, False])
-def test_single_click_executes_current_route_and_replays_receipt(current, same_line):
+def test_cached_one_click_client_must_reload_without_moving_person(current):
     r = current
-    pid = '5' if same_line else _second_person(r)
-    act(r, {'action': 'sort_time', 'line': 'B', 'time': '07:30:00'})
-    p = person(r, pid)
-    expected = 'A' if same_line else 'B'
-    assert p['assign']['line'] == expected
-    body = {'action': 'depart', 'pid': pid, 'confirmation_token': p['confirmationTokens']['depart'],
-            'expected_line': expected, 'expected_route': 'obsolete' if same_line else p['task']['routeSignature'],
-            'use_current_route': True}
-    token = body['confirmation_token']
-    with r.factory() as db:
-        assert S.confirmation_status(db, r.attraction_id, DAY, token, pid, pid)['status'] == 'pending'
-        assert S.confirmation_status(db, r.attraction_id, DAY, '0' * 64, pid, pid)['status'] == 'obsolete'
-        with pytest.raises(S.ActionError, match='只能查看自己的确认结果'):
-            S.confirmation_status(db, r.attraction_id, DAY, token, 'another-person', pid)
-    response = act(r, body)
-    assert response['executed']
-    receipt = response['result']
-    with r.factory() as db:
-        assert S.confirmation_status(db, r.attraction_id, DAY, token, pid, pid) == {'confirmed': True, 'result': receipt}
-    assert receipt['line'] == 'A' and person(r, pid)['post'] == receipt['post']
-    assert receipt['task']['routeChange'] == {
-        'previous_line': expected, 'line': 'A',
-        'waiting_predecessors': [] if same_line else [{'pid': '5', 'name': person(r, '5')['name'], 'line': 'A'}],
-    }
-    after = board(r)['lines']
-    replay = act(r, body)
-    assert replay['duplicate'] and replay['result'] == receipt
-    assert board(r)['lines'] == after
+    p = person(r, '5')
+    before = board(r)['lines']
+    with pytest.raises(S.ConfirmationConflict, match='刷新页面'):
+        act(r, {'action': 'depart', 'pid': '5', 'expected_line': 'B',
+                'confirmation_token': p['confirmationTokens']['depart'], 'use_current_route': True})
+    assert board(r)['lines'] == before
+    assert person(r, '5')['state'] == p['state']
 
 
 def test_simultaneous_people_compare_headers_after_each_committed_execution(current):

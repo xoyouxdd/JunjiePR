@@ -13,7 +13,7 @@ from app.database.migrations.rotation import (
     ensure_rotation_six_posts,
     ensure_rotation_standby_e_line,
 )
-from app.database.migrations.upgrade_repair import ensure_rejected_upgrade_claim_release
+from app.database.migrations.upgrade_repair import ensure_rejected_upgrade_claim_release, release_reclassified_upgrade_claims
 
 from app.database.migrations.schema import (
     ensure_activity_auction_rules,
@@ -110,6 +110,7 @@ MIGRATION_RUNNERS: tuple[tuple[str, Callable[[Session], None]], ...] = (
     ('2026-12-rotation-operator-time-indexes', ensure_rotation_operator_time_indexes),
     ('2026-12-score-exclusion-period-type', ensure_score_exclusion_period_type),
     ('2026-12-separate-sta-periods', separate_sta_periods),
+    ('2026-12-reclassified-upgrade-claim-release', release_reclassified_upgrade_claims),
 )
 SCHEMA_MIGRATION_STEPS = [(key, runner.__name__) for key, runner in MIGRATION_RUNNERS]
 

@@ -214,7 +214,8 @@ def deduction_upgrade_payload(db: Session, row: DeductionUpgradeRequest, *, incl
         "employee_id": row.employee_id,
         "employee_name": first.employee_name if first else "",
         "employee_no": first.employee_no if first else "",
-        "deduction_type": first.deduction_type_name if first else "",
+        "deduction_type": second.deduction_type_name if second else "",
+        "second_type_id": second.deduction_type_id if second else None,
         "status": row.status,
         "status_name": upgrade_work_status_name(row, second),
         "awaiting_reviewer": awaiting_reviewer,
@@ -786,7 +787,7 @@ def upgrade_outcome(db: Session, row: DeductionUpgradeRequest) -> dict:
 def assisted_upgrade_notices(db: Session, user: V2User):
     return db.query(DeductionUpgradeRequest).filter(
         DeductionUpgradeRequest.reviewer_id == user.id,
-        DeductionUpgradeRequest.status.in_(("approved", "rejected")),
+        DeductionUpgradeRequest.status.in_(("approved", "rejected", "reclassified")),
         DeductionUpgradeRequest.resolved_by != DeductionUpgradeRequest.reviewer_id,
     )
 
@@ -891,25 +892,93 @@ def recover_upgrade_reviewer(request_id: int, payload: dict, request: Request,
     return {"ok": True}
 
 
+def pending_upgrade_for_review(db, user, request_id, payload, *, require_snapshot=False):
+    require_upgrade_reviewer(db, user)
+    row = db.get(DeductionUpgradeRequest, request_id, populate_existing=True)
+    if row and row.employee_id == user.id:
+        raise HTTPException(403, "不能处理本人的声明升级工单")
+    if row and row.status in {"approved", "rejected", "reclassified"}:
+        outcome = upgrade_outcome(db, row)
+        conclusion = "审核通过" if row.status == "approved" else upgrade_work_status_name(row, None)
+        if outcome["result_level"]:
+            conclusion += f"，已开具{outcome['result_level']}"
+        raise HTTPException(409, {"code": "UPGRADE_ALREADY_RESOLVED",
+                                  "message": f"已由{outcome['resolved_by_name'] or '经理'}处理：{conclusion}", **outcome})
+    if not row or row.status != "pending":
+        raise HTTPException(404, "待审核工单不存在")
+    # Older review screens have no pair snapshot. After a type correction they must refresh.
+    if require_snapshot or row.handling_note or "expected_type_id" in payload or "expected_first_id" in payload:
+        if (payload.get("expected_type_id") != row.deduction_type_id
+                or payload.get("expected_first_id") != row.first_deduction_id):
+            raise HTTPException(409, {"code": "UPGRADE_PAIR_CHANGED", "message": "声明类型或配对已变化，请重新核对工单"})
+    return row
+
+
+def check_upgrade_scoring_material(db, second):
+    material = db.get(StoredFile, second.document_file_id)
+    duplicate_id = duplicate_deduction_material_id(db, second, material, active_restored_only=True)
+    if duplicate_id is not None:
+        raise HTTPException(409, {
+            "code": "UPGRADE_DUPLICATE_RESTORED_MATERIAL",
+            "message": f"第二张声明材料已用于还原后的有效记录 #{duplicate_id}，不能再次计分",
+            "record_id": duplicate_id,
+        })
+
+
+@router.patch("/deduction-upgrades/{request_id}/type")
+def correct_upgrade_type(request_id: int, payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
+    try:
+        user = lock_upgrade_write(db, user)
+        work = pending_upgrade_for_review(db, user, request_id, payload, require_snapshot=True)
+        first = db.get(DeductionRecord, work.first_deduction_id)
+        second = db.get(DeductionRecord, work.second_deduction_id)
+        if (not first or not second or first.upgrade_request_id != work.id or second.upgrade_request_id != work.id
+                or first.employee_id != work.employee_id or second.employee_id != work.employee_id
+                or first.status != "active" or first.upgrade_role != "source_first"
+                or second.upgrade_role != "source_second" or second.status != "pending_upgrade" or second.material_status != "ready"
+                or second.deduction_type_id != work.deduction_type_id):
+            raise HTTPException(409, "来源声明已变化，请刷新后核对")
+        reason = _correction_reason(payload)
+        type_id = payload.get("type_id")
+        target = db.get(DeductionType, type_id) if type(type_id) is int else None
+        if not target or not target.active or target.id == second.deduction_type_id:
+            raise HTTPException(400, "请选择不同的有效处分类型")
+        ensure_deduction_months_open(db, second, (second.deduction_month,), "修改升级声明类型")
+        ensure_deduction_type_allowed(user, target, db, second.occurred_on)
+        before = {"first_deduction_id": first.id, "type_id": second.deduction_type_id, "type_name": second.deduction_type_name}
+        scoring_config.apply_corrected_deduction_type(db, second, target)
+        first.upgrade_request_id, first.upgrade_role, first.upgrade_state = None, None, "eligible"
+        db.flush()  # Include the released first statement in the normal pairing query.
+        candidate = scoring_config.validate_material_repeat(db, second, allow_statement_upgrade=True)
+        work.deduction_type_id = target.id
+        work.handling_note = reason
+        if candidate:
+            work.first_deduction_id = candidate.id
+            candidate.upgrade_request_id, candidate.upgrade_role, candidate.upgrade_state = work.id, "source_first", "pending"
+            second.points = Decimal("0")
+        else:
+            check_upgrade_scoring_material(db, second)
+            second.status = "active"
+            second.upgrade_request_id, second.upgrade_role, second.upgrade_state = None, None, None
+            work.status = "reclassified"
+            work.resolved_by, work.resolved_by_name, work.resolved_at = user.id, user.name, datetime.now()
+        after = {"type_id": target.id, "type_name": second.deduction_type_name, "second_deduction_id": second.id,
+                 "matched_first_id": candidate.id if candidate else None, "status": work.status, "points": second.points}
+        write_audit(db, user.employee, "更正升级工单第二张声明类型", "deduction_upgrade", work.id,
+                    before=before, after=after, reason=reason, ip_address=client_ip(request))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    invalidate_data_caches()
+    return {"ok": True, "request": deduction_upgrade_payload(db, work)}
+
+
 @router.post("/deduction-upgrades/{request_id}/resolve")
 def resolve_deduction_upgrade(request_id: int, payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     try:
-        # Read the latest status under the writer lock, including when two GSMs resolve the same work order.
         user = lock_upgrade_write(db, user)
-        require_upgrade_reviewer(db, user)
-        row = db.get(DeductionUpgradeRequest, request_id, populate_existing=True)
-        if row and row.employee_id == user.id:
-            raise HTTPException(403, "不能处理本人的声明升级工单")
-        if row and row.status in {"approved", "rejected"}:
-            outcome = upgrade_outcome(db, row)
-            conclusion = "审核通过" if row.status == "approved" else "审核不通过"
-            if outcome["result_level"]:
-                conclusion += f"，已开具{outcome['result_level']}"
-            raise HTTPException(409, {"code": "UPGRADE_ALREADY_RESOLVED",
-                                      "message": f"已由{outcome['resolved_by_name'] or '经理'}处理：{conclusion}",
-                                      **outcome})
-        if not row or row.status != "pending":
-            raise HTTPException(404, "待审核工单不存在")
+        row = pending_upgrade_for_review(db, user, request_id, payload)
         decision = str(payload.get("decision") or "")
         note = str(payload.get("handling_note") or "").strip()
         if not note:
@@ -936,14 +1005,7 @@ def resolve_deduction_upgrade(request_id: int, payload: dict, request: Request, 
                 raise HTTPException(409, "所选处分等级已停用，请刷新后重选")
             if effective_on[:7] != second.deduction_month:
                 ensure_deduction_months_open(db, second, (effective_on[:7],), "开具声明升级处分")
-            material = db.get(StoredFile, second.document_file_id)
-            duplicate_id = duplicate_deduction_material_id(db, second, material, active_restored_only=True)
-            if duplicate_id is not None:
-                raise HTTPException(409, {
-                    "code": "UPGRADE_DUPLICATE_RESTORED_MATERIAL",
-                    "message": f"第二张声明材料已用于还原后的有效记录 #{duplicate_id}，不能再次计分",
-                    "record_id": duplicate_id,
-                })
+            check_upgrade_scoring_material(db, second)
         claimed = db.execute(
             update(DeductionUpgradeRequest)
             .where(DeductionUpgradeRequest.id == row.id, DeductionUpgradeRequest.status == "pending")
@@ -1489,16 +1551,7 @@ def correct_deduction_type(record_id: int, payload: dict, request: Request,
     if type_id == expected:
         return {"ok": True}
     before = deduction_payload(row)
-    # Type corrections use the policy in force on the deduction's scoring date.
-    policy = scoring_config.deduction_snapshot(db, target, row.occurred_on)
-    if not policy['active']:
-        raise HTTPException(400, "该处分类型在扣分生效日尚未启用")
-    # Keep the original level tariffs while applying the corrected category's mode.
-    policy['levels'] = (json.loads(row.scoring_policy_json).get('levels') if row.scoring_policy_json else None) or {
-        level.code: str(level.points) for level in db.query(DeductionLevel).all()}
-    row.deduction_type_id, row.deduction_type_name = target.id, target.name
-    row.scoring_policy_json = scoring_config.dump(policy)
-    row.points = scoring_config.stored_deduction_points(db, row, db.get(DeductionLevel, row.deduction_level_id))
+    scoring_config.apply_corrected_deduction_type(db, row, target)
     if row.status == 'active':
         scoring_config.validate_material_repeat(db, row)
     write_audit(db, user.employee, "修改处分类型", "deduction", row.id,

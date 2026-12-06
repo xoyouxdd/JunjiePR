@@ -209,6 +209,158 @@ def test_batch_marks_actual_openings_and_counts_participating_posts(added, close
         ]
 
 
+def test_early_batch_uses_shift_time_for_openings_closures_and_handoff():
+    eng = batch_fixture((5,), 1)
+    line = eng.line('A')
+    posts = line['posts']
+    posts[1]['closeAt'] = '13:30'
+    for post, opening in zip(posts[2:], ('13:30', '13:30', '13:30:01')):
+        del eng.P[post['occ']]
+        post.update(openAt=opening, opened=False, open=False, occ=None)
+    F.tick(eng, 807 - 1 / 60, advance_batches=True)
+    assert not eng.P['late00'].get('batchResult')
+    F.tick(eng, 807, advance_batches=True)
+    result = API.batch_result_view(eng.P['late00']['batchResult'])
+    assert occupants(eng) == ['late00', 'A1', 'A0', None, None]
+    assert posts[2]['open'] and not posts[3]['open'] and not posts[4]['open']
+    assert result['openingPosts'] == [{'key': 'A2', 'name': 'A2'}]
+    assert result['handoffChain'][0]['steps'] == 1
+    assert '去加A2' in result['instruction']
+    assert eng.P['A0']['lineStart'] == 810
+    assert line['sortAt'] == 780
+    for at in (807, 809.99, 810):
+        F.tick(eng, at, advance_batches=True)
+    assert posts[2]['occ'] == 'A0' and not posts[2]['openRequest']
+    assert not posts[1]['open'] and posts[3]['open'] and not posts[4]['open']
+    assert eng.P['late00']['confirmationSequence'] == 1
+
+
+def test_early_batch_leaves_direct_exit_on_post_until_shift_start():
+    eng = batch_fixture((2,), 1)
+    worker = eng.P['A0']
+    worker['absences'] = [{'label': 'KAPA', 'start': 810, 'end': 840, 'direct': True}]
+    F.tick(eng, 807, advance_batches=True)
+    assert occupants(eng) == ['A0', 'late00']
+    assert worker['state'] == 'onpost'
+    F.tick(eng, 810, advance_batches=True)
+    assert worker['state'] == 'away' and worker['away']['reason'] == 'KAPA'
+
+
+def test_batch_never_enters_a_deferred_closing_head():
+    eng = batch_fixture((3,), 1)
+    add_later_shifts(eng.P, (945, 975))
+    line = eng.line('A')
+    line['posts'][0]['closeAt'] = '13:27'
+    eng.P['A2']['end'] = 812
+    F.tick(eng, 807, advance_batches=True)
+    result = eng.P['late00']['batchResult']
+    assert result['postKey'] == line['posts'][1]['key']
+    assert not line['posts'][0]['open'] and occupants(eng) == [None, 'late00', 'A1']
+    assert eng.P['late00']['confirmationSequence'] == 1
+
+
+@pytest.mark.parametrize('early_batch', [False, True])
+def test_deferred_head_after_skipped_101_post_cannot_receive_newcomer(early_batch):
+    eng = batch_fixture((4,), int(early_batch))
+    add_later_shifts(eng.P, (945, 975))
+    line = eng.line('A')
+    line['posts'][0]['mode101'] = {'phase': 'return', 'target': line['posts'][3]['key']}
+    line['posts'][1]['closeAt'] = '13:27'
+    eng.P['A3']['end'] = 818
+    person = eng.P['late00']
+    if not early_batch:
+        person.update(start=435, state='rest', readyAt=807)
+    F.tick(eng, 807, advance_batches=early_batch)
+    if not early_batch:
+        task = F.task_view(eng, person, 807)
+        assert task['entryPost'] == 'A2'
+        assert F.execute(eng, person['pid'], 807, 'test', 'A', expected_route=task['routeSignature'])['executed']
+    assert occupants(eng) == ['A0', None, 'late00', 'A2']
+    assert person['confirmationSequence'] == 1
+
+
+def test_deferred_close_finishing_after_start_refreshes_the_batch_once():
+    eng = batch_fixture((5,), 1)
+    add_later_shifts(eng.P, (945, 975))
+    line = eng.line('A')
+    closing, opening = line['posts'][2], line['posts'][4]
+    closing.update(closeAt='13:30')
+    del eng.P[opening['occ']]
+    opening.update(openAt='13:30', open=False, opened=False, occ=None)
+    F.tick(eng, 807, advance_batches=True)
+    assert opening['occ'] and closing['occ'] == 'A2'
+    target = opening['occ']
+    eng.P[target]['end'] = 824
+    F.tick(eng, 810, advance_batches=True)
+    assert closing['closeAfterRelief'] == target
+    F.pool(eng, target, 'rest', 811, 'test')
+    F.finish_deferred_closures(eng, 811)
+    for _ in range(2):
+        F.tick(eng, 811, advance_batches=True)
+        person = eng.P['late00']
+        result = person['batchResult']
+        assert API.batch_presentation(eng, person, 811)['current']
+        assert [(p['open'], p['occ']) for p in result['afterPosts']] == [(p['open'], p['occ']) for p in line['posts']]
+        assert not closing['open'] and not closing['occ']
+    assert [event[0] for event in eng.h.events].count('post_close') == 1
+    assert [event[0] for event in eng.h.events].count('depart') == 1
+
+
+def test_deferred_post_cannot_receive_a_manual_placement_or_another_withdrawals_worker():
+    eng = fixture((4,), now=600)
+    line = eng.line('A')
+    line['posts'][1].update(closeAt='10:00', closeAfterRelief='A3')
+    before = occupants(eng)
+    for mode in ('push', 'swap'):
+        with pytest.raises(F.ActionError, match='等待撤岗'):
+            F.manual_place(eng, 'new0', 'A', 1, mode, 600, 'test')
+    assert occupants(eng) == before
+    plan = F.closure_plan(eng, line, 0, 600, 'push')
+    assert plan['moves'][0]['to'] == line['posts'][2]['key']
+    assert all(move['to'] != line['posts'][1]['key'] for move in plan['moves'])
+
+
+def test_early_seven_relief_skips_a_post_closing_at_shift_start():
+    eng = fixture((1,), now=432)
+    eng.P['A0'].update(start=420, continuousStart=420, lineStart=420)
+    eng.line('A')['posts'][0]['closeAt'] = '07:15'
+    eng.d['plan'].update(seven={'A#0': 'A0'}, push7=['new0'], push7Targets={'new0':'A0'})
+    eng.P['new0'].update(state='notyet', readyAt=None, batchCheckedInFor=435)
+    F.tick(eng, 432, advance_batches=True)
+    assert occupants(eng) == ['A0'] and not eng.P['new0'].get('batchOnPost')
+    F.tick(eng, 435, advance_batches=True)
+    assert not eng.line('A')['posts'][0]['open'] and occupants(eng) == [None]
+
+
+@pytest.mark.parametrize('mode', ['direct', 'rest', 'push', 'push_open'])
+def test_scheduled_withdrawal_updates_personal_batch_chain_without_redispatch(mode):
+    eng = batch_fixture((5,), 2)
+    line = eng.line('A')
+    posts = line['posts']
+    posts[2].update(closeAt='13:30', closeMode=mode)
+    del eng.P[posts[4]['occ']]
+    posts[4].update(openAt='13:30', opened=False, open=False, occ=None)
+    F.tick(eng, 807, advance_batches=True)
+    sequences = {pid: eng.P[pid]['confirmationSequence'] for pid in ('late00', 'late01')}
+    assert posts[2]['occ'] == 'A2' and posts[4]['occ']
+    assert all(eng.P[pid]['batchResult']['postKey'] != posts[2]['key'] for pid in ('late00','late01'))
+    for at in (809.99, 810, 810):
+        F.tick(eng, at, advance_batches=True)
+    assert not posts[2]['open'] and not posts[2]['occ']
+    assert sequences == {pid: eng.P[pid]['confirmationSequence'] for pid in sequences}
+    assert sum(e[0]=='post_close' for e in eng.h.events) == 1
+    assert sum(e[0]=='depart' for e in eng.h.events) == 2
+    for pid in ('late00', 'late01'):
+        person = eng.P[pid]
+        result = person['batchResult']
+        assert API.batch_presentation(eng, person, 810)['current']
+        assert [(p['occ'], p['open']) for p in result['afterPosts']] == [(p['occ'],p['open']) for p in posts]
+        for step in result['handoffChain']:
+            if step['outcome'] == 'post':
+                assert next(p['occ'] for p in posts if p['key']==step['destinationKey']) == step['name']
+    assert len({p['occ'] for p in posts if p['occ']}) == sum(bool(p['occ']) for p in posts)
+
+
 def test_batch_shift_end_marker_stays_on_the_affected_line():
     eng = batch_fixture((5, 5), 4)
     add_later_shifts(eng.P, (945, 975))

@@ -745,7 +745,7 @@ function memberView() {
   const can = action === 'arrive' || (action === 'depart' && canDepartNow(p, n));
   const departure = d.confirmations?.find(receipt=>receipt.action==='depart'&&!['reversed','superseded'].includes(receipt.status));
   const routeReview = departure?.task ? '<button type="button" class="secondary" data-personal-route>查看推岗路线</button>' : '';
-  const actionButton = action ? `<div class="rt-actions"><button type="button" class="primary" data-member-act="${action}" ${action==='depart'?departureAttributes(p):''} ${can && !confirmationBlocked(p.pid) ? '' : 'disabled'}>${pendingFor(p.pid) ? '正在核实确认结果' : RT.submitting ? '正在提交' : action==='entry_return'?'确认知晓，重新领取':action === 'arrive' ? '确认已到休息室' : can ? '确认上岗，开始推岗' : '等待出发'}</button></div>` : '';
+  const actionButton = action ? `<div class="rt-actions"><button type="button" class="primary" data-member-act="${action}" ${can && !confirmationBlocked() ? '' : 'disabled'}>${RT.pendingConfirmation ? '正在核实确认结果' : RT.submitting ? '正在提交' : action==='entry_return'?'确认知晓，重新领取':action === 'arrive' ? '确认已到休息室' : can ? '确认上岗，开始推岗' : '等待出发'}</button></div>` : '';
   const todo = `<section class="panel rt-todo"><div class="rt-todo-head"><h2>待办</h2></div>
     ${open.length ? open.map(x => `<article class="rt-notice ${esc(x.kind)}"><strong>${esc(x.title)}</strong>${x.body ? `<p>${esc(x.body)}</p>` : ''}</article>`).join('') : '<p class="field-hint">当前没有轮岗待办。</p>'}
     ${action === 'depart' ? `<div class="rt-route">${assignmentDescription(assignment)}${p.task?workflowComparison(p):''}${p.task?`<p>${taskTime(p.task.allowedAt)} 可出发 · ${taskTime(p.task.deadlineAt)} 前确认</p>${n<p.task.allowedAt?`<p>餐休剩 ${Math.max(0,Math.ceil((p.readyAt??n)-n))} 分钟 · 距允许出发 ${Math.max(0,Math.ceil(p.task.allowedAt-n))} 分钟</p>`:''}`:''}</div>` : ''}${actionButton}${routeReview}
@@ -769,7 +769,7 @@ function memberView() {
   const today = (d.today || []).map(s => `<span class="rt-pill">${esc(s.line)} ${hm(s.start)}-${hm(s.end)}</span>`).join('');
   const week = Object.entries(d.week_minutes || {}).sort().map(([lineId, m]) => `<span class="rt-pill">${esc(lineId)} ${Math.round(m)} 分钟</span>`).join('');
   const results = (d.confirmations || []).filter(r=>!['reversed','superseded'].includes(r.status));
-  const resultCard = r => `<article class="rt-confirmation"><strong>${hm(r.minute)} · ${r.action === 'depart' ? '已确认进线' : r.action==='entry_return'?'已恢复可分配状态':'已确认到达休息室'}</strong>${r.action === 'depart' ? `<p>进入 ${esc(r.line)} 线 · ${esc(r.post)}</p>${r.task?.routeChange?`<p class="rt-route-change">${esc(RotationTaskPresentation.routeChangeText(r.task))}</p>`:''}${r.assignment?.targetName ? `<p>${esc(r.assignment.why || (r.assignment.mode === 'push7' ? '推7点' : '替换'))}：${esc(r.assignment.targetName)}<br>原岗位：${esc(r.assignment.targetLine || r.assignment.line)} · ${esc(r.assignment.targetPost)}</p>` : ''}${r.assignment?.mode === 'chain' ? '<p class="field-hint">从入口岗依次推进，推至目标人员所在岗位。</p>' : ''}` : r.action==='entry_return'?'<p>立即恢复分配，不新增休息时间。</p>':`<p>${STATE_NAME[r.state] || ''}${['rest','meal','ready'].includes(r.state) && r.readyAt ? `至 ${hm(r.readyAt)}` : ''}</p>`}<small>${r.source === 'member' ? '个人待办确认' : r.source==='screen'?'大屏确认':'主管确认'}</small></article>`;
+  const resultCard = r => `<article class="rt-confirmation"><strong>${hm(r.minute)} · ${r.action === 'depart' ? '已确认进线' : r.action==='entry_return'?'已恢复可分配状态':'已确认到达休息室'}</strong>${r.action === 'depart' ? `<p>进入 ${esc(r.line)} 线 · ${esc(r.post)}</p>${r.assignment?.targetName ? `<p>${esc(r.assignment.why || (r.assignment.mode === 'push7' ? '推7点' : '替换'))}：${esc(r.assignment.targetName)}<br>原岗位：${esc(r.assignment.targetLine || r.assignment.line)} · ${esc(r.assignment.targetPost)}</p>` : ''}${r.assignment?.mode === 'chain' ? '<p class="field-hint">从入口岗依次推进，推至目标人员所在岗位。</p>' : ''}` : r.action==='entry_return'?'<p>立即恢复分配，不新增休息时间。</p>':`<p>${STATE_NAME[r.state] || ''}${['rest','meal','ready'].includes(r.state) && r.readyAt ? `至 ${hm(r.readyAt)}` : ''}</p>`}<small>${r.source === 'member' ? '个人待办确认' : r.source==='screen'?'大屏确认':'主管确认'}</small></article>`;
   const confirmations = results.length ? `<section class="panel"><h2>本次确认</h2>${resultCard(results[0])}${results.length > 1 ? `<details><summary>此前确认 ${results.length - 1} 条</summary>${results.slice(1).map(resultCard).join('')}</details>` : ''}</section>` : '';
   return `${todo}<section class="panel"><h2>${esc(p.name)}</h2><p class="rt-status">${status}</p>${next}<p class="field-hint">班次 ${hm(p.start)}-${hm(p.end)}${p.mealEligible ? (p.ate ? '，已吃饭' : '，有吃饭') : ''}${badges(p)}</p></section>${confirmations}${line}
     <section class="panel"><h2>今天去过的线</h2><div class="rt-row">${today || '<span class="field-hint">暂无</span>'}</div><h2>本周各线累计</h2><div class="rt-row">${week || '<span class="field-hint">暂无</span>'}</div></section>`;
@@ -849,7 +849,6 @@ let rotationPageReady = false;
 RT.load = async () => {
   if (!me) {
     me = await rtApi('/api/rotation-board/whoami');
-    if(!personalRotation)selectDepartureScope(me.employee_no,me.attraction_id,me.work_date);
     if ((!me.capabilities.can_manage && !(tab==='week'&&me.capabilities.can_maintain_week)) || personalRotation) tab = 'board';
     renderWho();
   }
@@ -884,6 +883,32 @@ $app.addEventListener('submit', async event => {
   }
 });
 
+async function confirmPersonalDeparture(person) {
+  if (confirmationBlocked() || !person.canDepart) return;
+  const token=person.confirmationTokens.depart;
+  const send=async task=>{
+    if(confirmationBlocked())return false;
+    if(RT.data.person?.confirmationTokens?.depart!==token)return true;
+    RT.submitting=true;
+    storePendingConfirmation({token,pid:person.pid,date:RT.data.clock.date});
+    try{
+      const result=await rtPost('/api/rotation-board/me/act',{action:'depart',pid:person.pid,
+        confirmation_token:token,expected_line:task?.line||person.assign?.line,
+        expected_push7:task?.push7Route??null,expected_opening:task?.openingRoute??null,
+        expected_kind:task?.kind,expected_route:task?.routeSignature??null});
+      storePendingConfirmation(null);
+      if(result.line_changed){
+        confirmBox('接替路线已改变，请重新确认',workflowComparison({task:result.task}),'确认上岗',()=>send(result.task),{lockWhileSubmitting:true});
+        return true;
+      }
+      toast('已确认上岗，请按路线执行');
+      return true;
+    }catch(error){if(!error.uncertain)storePendingConfirmation(null);toast(error.message,true);return false;}
+    finally{RT.submitting=false;scheduleLoad();}
+  };
+  await send(person.task);
+}
+
 $app.addEventListener('click', event => {
   if(event.target.closest('[data-opening-settings]')&&tab==='board'&&me.capabilities.can_manage&&RT.data?.day?.prestartPlanRevision){
     void openOpeningSettings();
@@ -900,7 +925,7 @@ $app.addEventListener('click', event => {
   }
   const button = event.target.closest('[data-member-act]');
   if (!button || button.disabled || !personalRotation || RT.data?.readOnly || !RT.data?.person) return;
-  if(button.dataset.memberAct==='depart'){void forecastConfirm(RT.data.person,button,true);return;}
+  if(button.dataset.memberAct==='depart'){void confirmPersonalDeparture(RT.data.person);return;}
   confirmRotation(RT.data.person, button.dataset.memberAct, '/api/rotation-board/me/act');
 });
 

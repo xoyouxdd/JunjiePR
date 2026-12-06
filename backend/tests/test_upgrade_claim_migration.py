@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateTable
 
 from test_deduction_upgrade_atomicity import upgrade_db
-from app.database.migrations.upgrade_repair import ensure_rejected_upgrade_claim_release, _full_first_unique_indexes
+from app.database.migrations.upgrade_repair import ensure_rejected_upgrade_claim_release, _full_first_unique_indexes, release_reclassified_upgrade_claims
 from app.v2_models import DeductionUpgradeRequest, DeductionUpgradeTransfer, DeductionRecord, AuditLog
 
 
@@ -26,6 +26,7 @@ def legacy_schema(sessions,kind):
         for index in table.indexes:
             if index.name!='uq_deduction_upgrade_occupied_first' and not(kind=='index' and index.name=='ix_deduction_upgrade_requests_first_deduction_id'):
                 index.create(bind=c)
+        if kind=='partial':c.exec_driver_sql("CREATE UNIQUE INDEX uq_deduction_upgrade_occupied_first ON deduction_upgrade_requests(first_deduction_id) WHERE status != 'rejected'")
         if kind=='index':c.exec_driver_sql('CREATE UNIQUE INDEX ix_deduction_upgrade_requests_first_deduction_id ON deduction_upgrade_requests(first_deduction_id)')
         c.commit();c.exec_driver_sql('PRAGMA foreign_keys=ON');c.commit()
 
@@ -50,13 +51,16 @@ def prepare_history(sessions,ids,kind):
         db.commit();return snapshot(db)
 
 
-@pytest.mark.parametrize('kind',[None,'inline','index'])
+@pytest.mark.parametrize('kind',[None,'inline','index','partial'])
 def test_upgrade_migration_preserves_all_history_and_is_idempotent(upgrade_db,kind):
     sessions,ids=upgrade_db;before=prepare_history(sessions,ids,kind)
     with sessions() as db:
         ensure_rejected_upgrade_claim_release(db)
         assert snapshot(db)==before
         ensure_rejected_upgrade_claim_release(db)
+        assert snapshot(db)==before
+        release_reclassified_upgrade_claims(db)
+        db.commit()
         assert snapshot(db)==before
         assert not _full_first_unique_indexes(db.connection())
         assert db.execute(text('PRAGMA foreign_keys')).scalar()==1
@@ -80,7 +84,7 @@ def test_upgrade_migration_preserves_all_history_and_is_idempotent(upgrade_db,ki
             db.add(work(extra_ids[1],'pending'))
             with pytest.raises(IntegrityError):db.commit()
             db.rollback()
-        db.get(DeductionUpgradeRequest,active_id).status='rejected';db.commit()
+        db.get(DeductionUpgradeRequest,active_id).status='reclassified';db.commit()
         db.add(work(extra_ids[1],'pending'));db.commit()
         assert db.query(DeductionUpgradeRequest).filter_by(first_deduction_id=ids['first']).count()==3
         with pytest.raises(IntegrityError):
