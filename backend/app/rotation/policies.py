@@ -7,6 +7,7 @@ import math
 
 from app.rotation import mode101
 from app.rotation.engine import SHIFT_FINISH_MINUTES
+from app.rotation.opening_op import STARTS as EARLY_PENDING_SHIFTS
 
 EPS = 1e-8
 SHIFT_PREVIEW_MINUTES = 20
@@ -18,7 +19,6 @@ LEGACY_BOARDING_TIMEOUT_MINUTES = 3
 SEVEN_SHIFT = 420
 RELIEF_SHIFT = 435
 MORNING_REST_END = 450
-EARLY_PENDING_SHIFTS = {300, 315}
 PRIORITY = {'sick': 0, 'mode101_exit': 0.5, 'timed_out_due': 0.75, 'push7': 1, 'off': 2, 'opening': 3, 'vacancy': 3, 'out': 4, 'push': 5}
 POOLS = {'pending', 'rest', 'meal', 'away', 'other'}
 WITHDRAWAL_PUSH_MODES = ('push', 'push_off', 'push_open', 'push_sick')
@@ -63,13 +63,22 @@ def set_sort_time(line, value, *, record_same=False):
 def batch_shift(start):
     return start > RELIEF_SHIFT
 
+def opening_absence(p):
+    return next((a for a in p.get('absences', ()) if not a.get('done')
+                 and a['start'] <= p['start'] < a['end']), None)
+
+def fixed_away(absence):
+    return {'reason': absence.get('label') or '出圈',
+            'until': absence.get('returnAt', absence['end']), 'fixed': True}
+
 def batch_member(p):
     return (p['state'] == 'notyet' and p['role'] == 'rotation' and not p.get('manualPaused')
-            and not p.get('initialPool') and batch_shift(p['start']))
+            and not p.get('initialPool') and not opening_absence(p) and batch_shift(p['start']))
 
 def attendance_candidate(p):
     return (p['state'] in ('notyet', 'onpost') and p['role'] in ('rotation', 'op')
-            and not p.get('manualPaused') and p.get('initialPool') not in ('sick', 'away'))
+            and not p.get('manualPaused') and p.get('initialPool') not in ('sick', 'away')
+            and not opening_absence(p))
 
 def can_check_in_for_day(state, p, now):
     return (state['status'] == 'live' and attendance_candidate(p)

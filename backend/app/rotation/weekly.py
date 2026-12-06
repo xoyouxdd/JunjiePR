@@ -10,7 +10,7 @@ from app.database.connection import reserve_writer
 from app.rotation import service as S
 from app.rotation.models import WeeklyEdition, WeeklyLease, WeeklyDayProjection
 from app.rotation.namespace import tables_for
-from app.rotation.roster import SICK_LEAVE_RE, WEEKLY_NON_SHIFT_MARKERS, weekly_shift_match
+from app.rotation.roster import SICK_LEAVE_RE, WEEKLY_NON_SHIFT_MARKERS, classify, weekly_shift_match
 
 LEASE_SECONDS = 120
 EMPTY = dict(shift='', mark='', reason='', note='', **{'from': '', 'until': ''})
@@ -42,7 +42,8 @@ def overrides_for_day(db, upload, day):
 def imported_cell(raw):
     value = (raw or '').strip()
     shift = weekly_shift_match(value)
-    mark = '病假' if SICK_LEAVE_RE.search(value) else '放休' if '放休' in value else ''
+    label = classify(value).get('label')
+    mark = label if label in ('病假', '放休') else ''
     if mark:
         value = (SICK_LEAVE_RE.sub('', value).replace('放休', '').strip() if shift else '')
     return {**EMPTY, 'shift': value, 'mark': mark}

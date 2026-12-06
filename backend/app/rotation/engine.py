@@ -8,6 +8,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 from app.rotation.roster import classify, fmt, hm
+from app.rotation.opening_op import STARTS as OP_STARTS
 
 MIN_MEAL_SHIFT_MINUTES = 390
 
@@ -308,7 +309,7 @@ def roster_people(date, roster, open_at, only=None):
             p['weeklyMark'] = weekly['reason'] or mark
             if info.get('initialPool'):
                 p['initialPool'] = 'away'
-        if p['role'] == 'rotation' and not p.get('initialPool') and p['start'] <= open_at - 60:
+        if p['role'] == 'rotation' and not p.get('initialPool') and p['start'] in OP_STARTS:
             p['role'] = 'op'
     return persons, off
 
@@ -513,6 +514,17 @@ class Engine:
         if a is not None:
             return a['start'], 'out', a
         return p['end'], 'off', None
+
+    def scheduled_exit(self, p, at):
+        """Direct roster activities start on time. Other fixed exits allow relief in advance."""
+        if not p.get('absences') or at >= p['end']:
+            return None
+        absence = self.next_absence(p, at)
+        if absence:
+            lead = 0 if absence.get('direct') else self.S['offLead']
+            if at >= absence['start'] - lead:
+                return absence
+        return None
 
     def can_board(self, p, arrival, now):
         """按下班、出圈限制及已开始的餐休判断能否上岗。"""

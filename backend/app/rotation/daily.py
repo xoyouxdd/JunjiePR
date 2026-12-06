@@ -73,7 +73,7 @@ def prestart(state, now):
 
 
 def plan_revision(state):
-    content = {'lines': state['lines'], 'plan': state['plan'], 'closeAt': state.get('closeAt'),
+    content = {'lines': state['lines'], 'plan': state['plan'], 'openingOp': state.get('openingOp', {}), 'closeAt': state.get('closeAt'),
                'persons': {pid: {k: p.get(k) for k in (
                    'role', 'start', 'end', 'state', 'initialPool', 'initialPoolRemaining', 'manualPaused')}
                    for pid, p in state['persons'].items()}}
@@ -123,6 +123,10 @@ def day_payload(db,attraction_id,work_date,at=None):
     result['plan_revision'] = plan_revision(state) if state else None
     result['frozen'] = False
     result['opening_source'] = None
+    if at is None and current_rules and work_date >= today and row.status in ('draft', 'live'):
+        from app.rotation.opening_op import candidates
+        result['op_tr_candidates'] = [{'pid': pid, 'name': state['persons'][pid]['name']}
+                                      for pid in candidates(state)]
     if at is None and state:
         opening_live = current_rules and work_date == today and showing_opening_plan(state, now)
         editable_live = opening_live and prestart(state, now)
@@ -439,6 +443,28 @@ def edit(db,attraction_id,actor,work_date,body):
     if not valid_live and (type(revision) is not int or revision!=(row.version if row else 0)):raise S.ConfirmationConflict('班表已更新，请刷新后重新调整')
     action=body.get('action')
     if not isinstance(action,str):raise S.ActionError('操作必须是字符串')
+    if action == 'opening_tr':
+        from app.rotation import forecast
+        from app.rotation.opening_op import prepare
+        if not state or state.get('ruleVersion') != 2 or row.status not in ('draft', 'live'):
+            raise S.ActionError('请先生成当天预排')
+        if row.status == 'draft' and S.draft_roster_changed(db,attraction_id,work_date,state):
+            raise S.ConfirmationConflict('班表已更新，请先重新生成预排')
+        pid = body.get('pid')
+        if not isinstance(pid, str) or not pid:
+            raise S.ActionError('请选择一名早班人员')
+        if row.status == 'live':
+            S.advance(db,cfg,row,state,now)
+        prepare(db,state,designated=pid)
+        hooks=S.DbHooks(db,attraction_id,work_date,identity_state=state)
+        hooks.now=now if work_date==today else 0
+        hooks.log('opening_tr',actor,pid,None,None,{'duty':'TR'})
+        if row.status == 'live':
+            eng=S.E.Engine(state,S.settings_of(cfg),hooks)
+            forecast.tick(eng,now)
+            S.sync_notices(db,attraction_id,state,eng,now)
+        S.save_day(db,row,state)
+        return
     if action=='draft_batch':
         if not row or row.status!='draft' or work_date<=today or S.draft_roster_changed(db,attraction_id,work_date,state):
             raise S.ConfirmationConflict('此预排已变化，请重新打开')
@@ -494,15 +520,17 @@ def edit(db,attraction_id,actor,work_date,body):
         if operation == 'shift':
             previous_shift = [p['start'], p['end']]
             start, end = shift_values(body)
-            p.update(start=start, end=end)
+            from app.rotation.opening_op import change_shift
+            change_shift(p, start, end)
         elif operation in ('sick', 'away', 'back'):
             p['initialPool'] = {'sick': 'sick', 'away': 'away', 'back': 'rest'}[operation]
             p.pop('initialPoolRemaining', None)
+        else:
+            raise S.ActionError('不支持的人员调整')
+        if operation != 'shift' or p['role'] == 'op':
             for kind in ('crew', 'seven'):
                 state['plan'][kind] = {key: value for key, value in state['plan'][kind].items() if value != pid}
             state['plan']['push7'] = [value for value in state['plan']['push7'] if value != pid]
-        else:
-            raise S.ActionError('不支持的人员调整')
         normalize_seven_assignments(state, previous_slots)
         validate_plan(state)
         if live_edit:

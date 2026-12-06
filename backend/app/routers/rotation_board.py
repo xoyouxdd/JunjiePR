@@ -153,9 +153,11 @@ def call(fn, *args, **kwargs):
 @router.get('/whoami')
 def whoami(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
     if not set(user.role_codes)&ROLES:raise HTTPException(403,'此身份只可使用本人轮岗待办')
+    aid = board_attraction_id(db, user)
+    work_date = S.clock_now(S.load_config(db, aid, read_only=True))[0] if aid else None
     return {'kind': 'supervisor' if capabilities(user)['can_operate'] else 'member',
             'kind_label': user.display_role_name, 'name': user.name, 'employee_no': user.employee.employee_no,
-            'attraction_name': identity(user)['attraction_name'], 'formal': True,
+            'attraction_name': identity(user)['attraction_name'], 'formal': True, 'attraction_id': aid, 'work_date': work_date,
             'capabilities': {**capabilities(user, db), 'can_maintain_week':can_maintain_week(db,user)}}
 
 
@@ -165,14 +167,17 @@ def board(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
     aid = board_attraction_id(db,user)
     db.rollback()
     data = call(S.board_payload, db, aid, committed_only=True)
-    data.update(capabilities={**capabilities(user, db), 'can_maintain_week':can_maintain_week(db,user)},identity=identity(user))
+    data.update(attraction_id=aid, capabilities={**capabilities(user, db), 'can_maintain_week':can_maintain_week(db,user)},identity=identity(user))
     if not capabilities(user)['can_manage']:
         for key in ('roster','rosterDates','days','draft'): data.pop(key, None)
         data['settings']={'departEarly':data['settings']['departEarly']}
         if data['day']:
             data['day'].pop('exceptionReports', None)
     if data['day'] and not capabilities(user)['can_operate']:
-        for p in data['day']['persons']: p.pop('confirmationTokens', None)
+        for p in data['day']['persons']:
+            tokens = p.pop('confirmationTokens', {})
+            if p['pid'] == user.employee.employee_no and 'resolve_exception' in tokens:
+                p['confirmationTokens'] = {'resolve_exception': tokens['resolve_exception']}
     return data
 
 
@@ -237,7 +242,7 @@ def me_act(payload: dict, request: Request, db: Session = Depends(formal_db), us
     if employee_number(payload.get('pid',user.employee.employee_no)) != user.employee.employee_no:
         raise HTTPException(403, '只能确认本人待办')
     action = payload.get('action')
-    if not isinstance(action, str) or action not in S.SCREEN_ACTIONS:
+    if not isinstance(action, str) or action not in S.PERSONAL_ACTIONS:
         raise HTTPException(403, '只可确认本人轮岗待办')
     if not payload.get('confirmation_token'): raise HTTPException(400, '请刷新待办后重新确认')
     with runtime_for(db).lock:
@@ -366,7 +371,7 @@ def people_search(q: str = '', db: Session = Depends(formal_db), user: V2User = 
 
 
 @router.get('/confirmation')
-def confirmation(token: str, date: str, attraction_id: int | None = None, db: Session = Depends(formal_db), user: V2User = Depends(staff)):
+def confirmation(token: str, date: str, depart_pid: str | None = None, attraction_id: int | None = None, db: Session = Depends(formal_db), user: V2User = Depends(staff)):
     from app.rotation.participation import personal_scope
     board_aid=board_attraction_id(db,user)
     if capabilities(user)['can_operate'] and attraction_id in (None,board_aid):
@@ -377,7 +382,7 @@ def confirmation(token: str, date: str, attraction_id: int | None = None, db: Se
     work_day,_=S.clock_now(S.load_config(db,aid))
     if parse_iso_date(date).isoformat()!=work_day: raise HTTPException(400, '仅可核对当前工作日确认')
     return call(S.confirmation_status, db, aid, date, token,
-                None if capabilities(user)['can_operate'] and aid==board_aid else user.employee.employee_no)
+                None if capabilities(user)['can_operate'] and aid==board_aid else user.employee.employee_no, depart_pid)
 
 
 @router.get('/weeks')

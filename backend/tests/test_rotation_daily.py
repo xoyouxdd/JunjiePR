@@ -22,6 +22,54 @@ from app.v2_models import Attraction
 FUTURE = '2026-10-05'
 
 
+@pytest.mark.parametrize('identified', [True, False])
+def test_mixed_opening_op_labels_and_tr_designation(rotation, identified):
+    from app.v2_models import Employee, EmployeeRoleAssignment, Role
+    aid = rotation.attraction_id
+    set_clock(rotation, DAY, 280)
+    members = [str(9910000+i) for i in range(8)]
+    shifts = {pid: ('05:00' if i % 2 else '05:15')+'-14:00' for i, pid in enumerate(members)}
+    shifts['other'] = '06:00-14:00'
+    with rotation.factory() as db:
+        if identified:
+            role = Role(code='TR', name='培训员', rank=2)
+            trainer = Employee(employee_no=members[0], name='当班培训员', attraction_id=aid, is_active=True, hired_on=DAY)
+            db.add_all([role, trainer])
+            db.flush()
+            db.add(EmployeeRoleAssignment(employee_id=trainer.id, role_id=role.id, starts_on=DAY,
+                                          assignment_type='permanent', status='active'))
+            db.commit()
+        S.save_roster(db, aid, {'people': {pid: {'name':pid} for pid in shifts}, 'days':{DAY:shifts}},
+                      scope='day', file_name='opening.xlsx', uploader_id=None, uploader_name='test')
+        S.do_draft_action(db,aid,'test',{'action':'draft_generate','date':DAY})
+        payload = D.day_payload(db,aid,DAY)
+        duties = payload['draft']['openingOp']
+        assert set(duties) == set(members)
+        assert {v for v in duties.values() if v.startswith('OP')} == {f'OP{i}' for i in range(1,8)}
+        if identified:
+            assert duties[members[0]]=='TR' and not payload['op_tr_candidates']
+        else:
+            assert len(payload['op_tr_candidates'])==8 and 'TR' not in duties.values()
+            D.edit(db,aid,'test',DAY,{'action':'opening_tr','pid':members[0],'revision':payload['revision']})
+        S.do_draft_action(db,aid,'test',{'action':'publish','date':DAY})
+        set_clock(rotation, DAY, 300)
+        S.tick_attraction(aid)
+        board = S.board_payload(db,aid)['day']
+        selected = next(p for p in board['persons'] if p['pid']==members[0])
+        assert selected['state']=='notyet' and selected['opDuty']=='TR'
+        set_clock(rotation, DAY, 315)
+        S.tick_attraction(aid)
+        board = S.board_payload(db,aid)['day']
+        people = {p['pid']:p for p in board['persons']}
+        assert people[members[0]]['state']=='away' and people[members[0]]['away']['reason']=='TR'
+        assert not people['other'].get('opDuty')
+        p = people[members[1]]
+        S.do_live_action(db,aid,'test',{'action':'arrive','pid':p['pid'],'confirmation_token':p['confirmationTokens']['arrive']})
+        saved = S.day_state(S.day_row(db,aid,DAY))['persons']
+        assert saved[p['pid']]['state']=='rest' and not saved[p['pid']].get('opDuty')
+        assert all(saved[pid]['opDuty']==people[pid]['opDuty'] for pid in members if pid!=p['pid'])
+
+
 def test_board_and_screen_prearrange_at_exactly_0100_without_early_staffing(rotation):
     with rotation.factory() as db,S.transaction(db):
         cfg=S.load_config(db,rotation.attraction_id)

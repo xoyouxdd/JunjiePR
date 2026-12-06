@@ -88,10 +88,11 @@ def test_future_unsigned_shift_is_not_guaranteed_supply_and_fixed_workers_are_co
     eng.P['new0'].update(state='notyet', manualPaused=False, start=1200)
     eng.line('A')['posts'][1]['hold'] = {'pid': 'A1'}
     point = next(p for p in warnings(eng, 1140) if p['at'] == 1200)
-    assert point['gap'] == 1 and point['available'] == 2
+    assert point['gap'] == 0 and point['available'] == 2 and point['pendingArrival'] == 1
     assert point['uncertain'][0]['reason'] == '未签到'
     eng.P['new0']['batchCheckedInFor'] = 1200
-    assert next(p for p in warnings(eng, 1140) if p['at'] == 1200)['gap'] == 0
+    point = next(p for p in warnings(eng, 1140) if p['at'] == 1200)
+    assert point['gap'] == point['pendingArrival'] == 0 and point['available'] == 3
     eng.d['status'] = 'ended'
     assert warnings(eng, 1140) == []
 
@@ -101,6 +102,34 @@ def test_preopening_prearrangement_is_not_reported_as_an_operating_shortage():
     for p in eng.P.values():
         if p['state'] == 'onpost': p['state'] = 'notyet'
     assert warnings(eng, 240) == []
+
+
+@pytest.mark.parametrize('missing', [0, 1])
+def test_unsigned_opening_relief_and_seven_worker_cover_one_post(missing):
+    eng = fixture((3,), now=404)
+    for p in eng.P.values():
+        p.update(state='other', manualPaused=True)
+    plan = eng.d['plan']
+    plan.update(seven={'A#0':'A0'}, crew={'A#1':'A1', 'A#2':'A2'},
+                push7=['new0'], push7Targets={'new0':'A0'})
+    for pid in ('A0', 'A1', 'A2', 'new0'):
+        eng.P[pid].update(state='notyet', start=420 if pid=='A0' else 435, manualPaused=False)
+    if missing:
+        eng.P['A2']['state']='sick'
+    eng.P['A1']['batchCheckedInFor']=435
+    eng.P['new1'].update(state='pending', role='op', start=315, manualPaused=False)
+    for minute in (404,435):
+        if minute==435:
+            for pid in ('A0','A1','A2'):
+                p=eng.P[pid]
+                if p['state']=='notyet':
+                    p.update(state='onpost', lineStart=p['start'])
+            eng.P['new0'].update(state='ready', openingReliefTarget='A0')
+        point=next(w for w in warnings(eng,minute) if w['at']==435)
+        assert (point['available'],point['pendingArrival'],point['gap'])==(1,2-missing,missing)
+    eng.P['A0']['batchCheckInCorrectionFor']=420
+    point=next(w for w in warnings(eng,435) if w['at']==435)
+    assert (point['available'],point['pendingArrival'],point['gap'])==(2,1-missing,missing)
 
 
 def test_signed_batch_already_placed_before_shift_start_is_not_counted_as_missing():

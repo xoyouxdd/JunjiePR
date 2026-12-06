@@ -1,4 +1,7 @@
 [
+  {"version": "2026.12.06.2", "date": "2026-12-06", "status": "candidate", "items": [
+    {"summary": "轮岗上岗回执与早班安排", "detail": "确认上岗后显示实际执行的岗位，路线有变化时会提示。员工可填写超时原因，负责人可处理异常。早班 OP 编号和 TR 安排按当日班表核定。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
   {"version": "2026.12.06.1", "date": "2026-12-06", "status": "candidate", "items": [
     {"summary": "轮岗周班表与大屏更新", "detail": "具备资格的账号可维护周班表，按工作日核对并发布调整。轮岗大屏优化平板布局。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
     {"summary": "历史积点补录入口调整", "detail": "最高管理员可查找员工、核对当前积点后逐人补录。", "audiences": ["SYSTEM_ADMIN"], "permissions": ["SYSTEM_ADMIN"]}

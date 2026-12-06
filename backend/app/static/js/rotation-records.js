@@ -11,7 +11,7 @@ const EVENT_NAME = {
   draft_set:'调整预排站位',draft_role:'修改预排角色',draft_post:'调整预排岗位',draft_rename_post:'预排岗位改名',
   post_transfer:'跨线移岗',post_create:'新建岗位',post_delete:'删除岗位',draft_post_create:'预排新建岗位',draft_post_delete:'预排删除岗位',
   batch_check_in:'班前签到',correct_check_in:'补记已到',
-  draft_fill_spares: '补齐备用岗位',draft_line:'预排线路启停',
+  draft_fill_spares: '补齐备用岗位',draft_line:'预排线路启停',opening_tr:'指定早班 TR',
   workflow_checkpoint:'操作恢复点',workflow_restore:'恢复线路上一步',rename_post:'岗位改名',hold101:'101定岗',resume101:'取消101定岗',delete_day_note:'删除当日备注',exception_report:'异常处理原因',forecast_timeout:'上岗超时',task_timeout:'任务超时',task_transfer:'任务转接',task_refresh:'任务刷新',
   force_place:'强制安排上岗',entry_group:'整组上岗',entry_ready:'本人确认到位',entry_solo:'调整单人上岗',entry_adjust:'调整协同组合',entry_return:'本人到场重新领取安排',
   post_hold:'设置持续定岗',post_resume:'结束定岗', publish: '发布', crew_start: '开园上岗', push: '推岗进线', push7: '推 7 点', chain_out: '推下班/推出圈', pushed_off: '下线', pushed_out: '被推出',

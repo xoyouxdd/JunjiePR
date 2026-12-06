@@ -114,7 +114,7 @@ def test_moving_head_to_middle_without_replacement_does_not_claim_a_new_head_arr
     assert e.line('A')['sortAt'] == 435
 
 
-def test_scheduled_out_returns_at_interval_end_then_rests_fifteen_minutes():
+def test_scheduled_out_waits_for_manual_return_after_interval_end():
     e = engine((3,))
     e.P['A1']['absences'] = [{'start': 610, 'end': 630, 'label': '现场工作'}]
     F.plan(e, 600)
@@ -122,7 +122,10 @@ def test_scheduled_out_returns_at_interval_end_then_rests_fifteen_minutes():
     F.execute(e, 'new0', 600, 'test', 'A')
     assert e.P['A1']['away']['until'] == 630
     F.tick(e, 630)
-    assert e.P['A1']['state'] == 'rest' and e.P['A1']['readyAt'] == 645
+    F.tick(e, 637)
+    assert e.P['A1']['state'] == 'away' and e.P['A1']['away']['until'] == 630
+    F.pool(e, 'A1', 'rest', 637, 'test', remaining=15)
+    assert e.P['A1']['state'] == 'rest' and e.P['A1']['readyAt'] == 652
 
 
 def test_manual_return_during_fixed_absence_does_not_immediately_bounce_out_again():

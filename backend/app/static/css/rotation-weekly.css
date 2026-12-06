@@ -15,7 +15,7 @@
 .wk-grid .sel{outline:2px solid #2572a7;outline-offset:-2px}
 .wk-mark{display:block;color:#754126;font-weight:700}
 .wk-side label{display:grid;gap:4px;margin:10px 0}
-.wk-side input,.wk-side select{width:100%}
+.wk-side input,.wk-side select,.wk-side textarea{width:100%}
 .wk-side{position:sticky;top:8px}
 @media(max-width:800px){.wk-layout{grid-template-columns:minmax(0,1fr)}.wk-scroll{max-height:47vh}.wk-side{position:static}}
 

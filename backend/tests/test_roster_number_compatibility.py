@@ -108,6 +108,25 @@ def test_ztp_sick_shift_accepts_cell_font_rich_text_and_attached_sl():
     assert shifts[4] == {'kind': 'off', 'label': 'OFF'}
 
 
+def test_struck_shift_with_replacement_keeps_reason_and_new_transfer_hours():
+    strike = InlineFont(strike=True)
+    parsed = parse_roster(ztp([['甲', '1234567', 'CM', 'SDMT',
+        CellRichText(TextBlock(strike, '07:15-16:00'), '\n离职'),
+        CellRichText(TextBlock(strike, '15:15-21:45'), '\n15:00-21:00 TO WTP'),
+        '09:00-17:00\nOpen', '07:15-11:15\n0.5AL', '13:15-22:15\n疏散练习',
+        '13:15-22:15\n疏散练习SL', 'OFF']]))
+    cells = [rows['1234567'] for rows in parsed['days'].values()]
+    assert all('SL' not in cell for cell in cells[:2])
+    for legacy_suffix in ('', '\nSL'):
+        assert classify(cells[0] + legacy_suffix)['label'] == '离职'
+        loan = classify(cells[1] + legacy_suffix)
+        assert (loan['kind'], loan['start'], loan['end']) == ('excluded', 900, 1260)
+    open_shift, half, drill, sick = map(classify, cells[2:6])
+    assert all(p['kind'] == 'rotation' and not p['absences'] for p in (open_shift, half, drill))
+    assert (open_shift['note'], half['end'], half['note'], drill['note']) == ('Open', 675, '0.5AL', '疏散练习')
+    assert sick['label'] == '病假'
+
+
 def test_ztp_preflight_retains_raw_values_and_checks_only_selected_dates():
     weekly = ztp([
         ['甲', '01234567', 'CM', '', ' 08点半到十七点 ', '08:60-16:00', '08:00-16:000',

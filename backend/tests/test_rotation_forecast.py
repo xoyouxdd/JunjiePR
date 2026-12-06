@@ -50,6 +50,38 @@ def test_end_exception_before_timed_exit_replans_only_when_boardable():
     assert p['state']=='rest' and not p['assign']
 
 
+def test_daily_cell_training_starts_outside_without_checkin_and_keeps_all_reasons():
+    eng = fixture((1,), now=410)
+    p = eng.P['new0']
+    raw = '07:00-15:30\n1215-1415 kapa\n电子轮岗测试'
+    shift = E.classify(raw)
+    p.update(state='notyet', start=shift['start'], end=shift['end'], absences=shift['absences'], readyAt=None)
+    assert not F.can_check_in(eng, p, 410)
+    F.tick(eng, 420)
+    assert p['state'] == 'away' and p['away']['reason'].splitlines() == raw.splitlines()[1:]
+    assert p['away']['until'] == 855
+    assert F.fixed_away(E.classify('07:00-15:30\n电子轮岗测试')['absences'][0])['until'] is None
+    F.tick(eng, 735)
+    assert p['state'] == 'away' and F.can_reenter(p, 735)
+    F.pool(eng, p['pid'], 'rest', 735, 'member')
+    F.tick(eng, 736)
+    assert p['absences'][0]['done'] and p['state'] == 'rest'
+
+
+def test_kapa_at_start_time_vacates_post_once_and_waits_for_manual_return():
+    eng = fixture((2,), now=734)
+    p = eng.P['A0']
+    p['absences'] = E.classify('08:30-17:30\n1215-1415 kapa\n热力焕新')['absences']
+    assert eng.scheduled_exit(p, 734) is None
+    assert eng.scheduled_exit(p, 735) == p['absences'][0]
+    F.tick(eng, 735)
+    assert p['state'] == 'away' and p['away']['until'] == 855
+    assert eng.find_post(p['pid']) == (None, None)
+    assert p['away']['reason'].splitlines() == ['1215-1415 kapa', '热力焕新']
+    F.tick(eng, 862)
+    assert p['state'] == 'away' and F.can_reenter(p, 862)
+
+
 @pytest.mark.parametrize('open_request', [True, False])
 def test_due_scheduled_exit_beats_opening_or_vacancy_and_keeps_its_owner(open_request):
     e = fixture((1, 2), now=600)
@@ -429,6 +461,32 @@ def test_timeout_removes_only_unconfirmed_person_and_refreshes_forecasts():
         F.execute(e, 'new0', 601, 'test', 'A')
     F.manual_place(e, 'new0', 'A', 0, 'push', 604, 'screen')
     assert e.P['new0']['state'] == 'onpost' and not e.P['new0'].get('exception')
+
+
+@pytest.mark.parametrize('status', ['pending', 'reported'])
+def test_kapa_moves_timed_out_worker_without_resolving_original_incident(status):
+    eng = fixture()
+    person = eng.P['new0']
+    raw = '08:30-17:30\n1100-1130 Talent Pool\n1215-1415 KAPA\n热力焕新'
+    person['absences'] = E.classify(raw)['absences']
+    F.tick(eng, 600)
+    F.tick(eng, 601)
+    report = next(r for r in eng.d['exceptionReports'] if r['pid'] == person['pid'])
+    if status == 'reported':
+        report.update(reason='原异常说明', reportedAt=602, status=status)
+    original = deepcopy(report)
+    for minute in (660, 734):
+        F.tick(eng, minute)
+        assert person['state'] == 'exception'
+    for minute in (735, 735, 855, 862):
+        F.tick(eng, minute)
+        assert person['state'] == 'away' and not person.get('exception')
+        assert person['away'] == {'reason': '\n'.join(raw.splitlines()[1:]), 'until': 855, 'fixed': True}
+    moves = [event[-1] for event in eng.h.events if event[0] == 'pool_move' and event[2] == person['pid']]
+    assert len(moves) == 1 and not moves[0].get('endedException')
+    assert F.can_reenter(person, 862)
+    F.pool(eng, person['pid'], 'rest', 862, 'member')
+    assert [r for r in eng.d['exceptionReports'] if r['pid'] == person['pid']] == [original]
 
 
 def test_fixed_absence_does_not_clear_a_boarding_timeout_without_manager_action():

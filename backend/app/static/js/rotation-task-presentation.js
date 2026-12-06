@@ -89,5 +89,61 @@
     if(button.textContent!==label)button.textContent=label;
     button.disabled=blocked;
   }
-  globalThis.RotationTaskPresentation={render,movements,legend,syncExceptionEditor};
+  function awayTime(p,now,formatTime){
+    const until=p.away?.until;
+    if(p.state!=='away'||!Number.isFinite(until))return '';
+    if(now<=until)return '约定回圈 '+formatTime(until);
+    const minutes=Math.floor(now-until);
+    return minutes?'回圈时间已超 '+minutes+' 分钟':'回圈时间已超不足 1 分钟';
+  }
+  function departureFields(p){
+    return {use_current_route:true,expected_line:p.task?.line||p.assign?.line,
+      expected_push7:p.task?.push7Route??null,expected_opening:p.task?.openingRoute??null,
+      expected_kind:p.task?.kind,expected_route:p.task?.routeSignature};
+  }
+  function routeChangeText(task){
+    const change=task?.routeChange;
+    if(!change)return '';
+    const line=change.previous_line===change.line?'本线接替路线已更新。':`原预计 ${change.previous_line}，现调整为 ${change.line}。`;
+    const names=change.waiting_predecessors.map(p=>p.name).join('、');
+    return line+(names?`${names}还未上岗。`:'');
+  }
+  async function submitDeparture(body,send,stillCurrent){
+    let out=await send(body),preview;
+    // Only older servers return previews. Each retry uses the same personal
+    // token and the exact route the server just offered. Network errors propagate.
+    while(out.line_changed){
+      if(!stillCurrent())throw new Error('人员状态已变化，请查看最新安排');
+      preview=out;
+      out=await send({...body,...departureFields({task:preview.task})});
+    }
+    if(preview&&out.executed&&out.result?.task&&!out.result.task.routeChange){
+      out.result.task.routeChange={previous_line:body.expected_line,line:out.result.line,
+        waiting_predecessors:preview.line===out.result.line?preview.waiting_predecessors||[]:[]};
+    }
+    return out;
+  }
+  // One key per confirmation: another tab finishing its own request cannot overwrite this one.
+  function receiptStore(view,account){
+    const prefix='rotation.departure.v1.'+JSON.stringify([view,String(account)])+'.';
+    const key=entry=>prefix+JSON.stringify([entry.attraction_id,entry.date,entry.token]);
+    return {
+      put(entry){try{localStorage.setItem(key(entry),JSON.stringify(entry));}catch{}},
+      remove(entry){try{localStorage.removeItem(key(entry));}catch{}},
+      entries(){
+        const records=[];
+        try{
+          for(const k of Object.keys(localStorage)){
+            if(!k.startsWith(prefix))continue;
+            const raw=localStorage.getItem(k);
+            if(!raw)continue;
+            let entry;try{entry=JSON.parse(raw);}catch{continue;}
+            if(entry?.token&&entry.pid&&entry.date&&k===key(entry))records.push(entry);
+          }
+        }catch{}
+        return records;
+      }
+    };
+  }
+  globalThis.RotationTaskPresentation={render,movements,legend,syncExceptionEditor,awayTime,departureFields,routeChangeText,submitDeparture,receiptStore};
 })();

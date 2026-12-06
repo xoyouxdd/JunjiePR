@@ -13,14 +13,6 @@ from app.rotation.policies import (
 )
 
 
-def scheduled_exit(eng, person, at):
-    if person.get('absences') and at < person['end']:
-        absence = eng.next_absence(person, at)
-        if absence and absence['start'] - eng.S['offLead'] <= at:
-            return absence
-    return None
-
-
 def timed_relief_owners(eng, now):
     """Keep an actionable scheduled relief with its assignee through replans and confirmation."""
     owners = {}
@@ -32,7 +24,7 @@ def timed_relief_owners(eng, now):
         if not target or target['state'] != 'onpost' or target.get('requestedExit') == 'sick':
             continue
         at = max(now, readiness(p), task.get('notBefore', 0))
-        absence = scheduled_exit(eng, target, at)
+        absence = eng.scheduled_exit(target, at)
         if absence and at <= max(now, absence['start']) and eligible(eng, p, at):
             line, i = eng.find_post(target['pid'])
             if line and i in indexes(line, at) and not mode101.returning(line['posts'][i]):
@@ -66,7 +58,7 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
         opening_crew = preview_shift and p['state'] == 'notyet' and not (p.get('manualPaused') or p.get('initialPool'))
         if p['state'] != 'onpost' and not opening_crew:
             continue
-        absence = scheduled_exit(eng, p, at)
+        absence = eng.scheduled_exit(p, at)
         timed_owner = (timed_owners or {}).get(p['pid'])
         if timed_owner and timed_owner != requester:
             continue

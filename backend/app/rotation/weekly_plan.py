@@ -149,6 +149,8 @@ def refresh(db, aid, day, changed, cfg, uid, actor, *, minute):
         assign_as='seven' if post.get('seven') and candidate['start']==420 else kind
         plan[assign_as][key]=pid
     state['weeklyVacancies']=unresolved
+    from app.rotation.opening_op import prepare
+    prepare(db, state)
     plan['lost']=[pid for pid in plan.get('lost',[]) if pid not in changed or (
         pid in updated and updated[pid]['role']=='rotation' and not updated[pid].get('initialPool')
         and updated[pid]['start']>=720 and updated[pid]['end']-updated[pid]['start']>settings['mealThreshold'])]

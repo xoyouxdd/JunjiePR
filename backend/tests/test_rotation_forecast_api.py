@@ -1262,7 +1262,7 @@ def test_stale_pool_drag_cannot_pull_someone_back_out_after_they_board(current):
     assert person(current)['state'] == 'onpost'
 
 
-@pytest.mark.parametrize(('offset','role'), [(0,'member'), (4 + 59/60,'member'), (12,'member'), (12,'supervisor')])
+@pytest.mark.parametrize(('offset','role'), [(0,'member'), (4 + 59/60,'member'), (12,'member'), (12,'supervisor'), (12,'screen')])
 def test_personal_exception_recovery_requires_reason_and_preserves_report(current, offset, role):
     r = current
     with r.factory() as db, S.transaction(db):
@@ -1279,8 +1279,6 @@ def test_personal_exception_recovery_requires_reason_and_preserves_report(curren
     payload = {'action':'resolve_exception','pid':'5','confirmation_token':token,'reason':'个人原因耽误'}
     with pytest.raises(S.ActionError, match='原因'):
         act(r, {**payload, 'reason': ' '}, member)
-    with pytest.raises(S.ActionError, match='本人'):
-        act(r, payload, SimpleNamespace(kind='screen'))
     resolver = SimpleNamespace(kind=role, member_employee_no='5' if role=='member' else '900', name='处理人', actor_id=None)
     result = act(r, payload, resolver)
     assert result['executed']

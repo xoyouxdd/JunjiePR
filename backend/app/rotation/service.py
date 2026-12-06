@@ -574,6 +574,10 @@ def day_state(row: RotationDay, *, use_cache: bool = True) -> dict:
         from app.rotation.forecast import upgrade_opening_requests
         upgrade_opening_requests(state)
         if state['status'] in ('draft', 'live'):
+            if 'openingOp' not in state:
+                from sqlalchemy.orm import object_session
+                from app.rotation.opening_op import prepare
+                prepare(object_session(row), state)
             E.clear_retired_101(state)
             E.trim_unused_spares(state)
             if state.get('initialDraft'):
@@ -586,6 +590,9 @@ def retired_draft(state: dict) -> bool:
 
 
 def save_day(db: Session, row: RotationDay, state: dict, *, notify: bool = True) -> None:
+    if state.get('ruleVersion') == 2 and state['status'] in ('draft', 'live'):
+        from app.rotation.opening_op import prepare
+        prepare(db, state)
     state.setdefault("confirmationEpoch", uuid4().hex)
     row.state_json = _dumps(state)
     row.status = state["status"]
@@ -1026,19 +1033,30 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
 # ---------------------------------------------------------------- 操作
 
 @transactional
-def confirmation_status(db: Session, attraction_id: int, work_date: str, token: str, employee_no: str | None) -> dict:
+def confirmation_status(db: Session, attraction_id: int, work_date: str, token: str, employee_no: str | None,
+                        depart_pid: str | None = None) -> dict:
     try:
         Date.fromisoformat(work_date)
     except ValueError as exc:
         raise ActionError("日期格式需为 YYYY-MM-DD") from exc
     row = day_row(db, attraction_id, work_date)
-    result = day_state(row).get("confirmations", {}).get(token) if row else None
+    if depart_pid and employee_no is not None and depart_pid != employee_no:
+        raise ActionError("只能查看自己的确认结果")
+    state = day_state(row) if row else {}
+    result = state.get("confirmations", {}).get(token)
+    if depart_pid and not result:
+        from app.rotation.forecast import confirmation_token
+        person = state.get("persons", {}).get(depart_pid)
+        current = (state.get("status") == "live" and state.get("ruleVersion") == 2 and person is not None
+                   and confirmation_token(state, person, "depart") == token)
+        return {"confirmed": False, "result": None, "status": "pending" if current else "obsolete"}
     if result and employee_no is not None and result["pid"] != employee_no:
         raise ActionError("只能查看自己的确认结果")
     return {"confirmed": bool(result) and result.get('status') not in ('reversed','superseded'), "result": result}
 
 SCREEN_ACTIONS = {"arrive", "depart", "batch_check_in", "correct_check_in", "resolve_exception"}
-LIVE_ACTIONS = SCREEN_ACTIONS | {
+PERSONAL_ACTIONS = SCREEN_ACTIONS | {"reenter"}
+LIVE_ACTIONS = PERSONAL_ACTIONS | {
     "post", "line", "away", "back", "leave", "set_close", "add_person", "plan_place", "move",
     "post_order", "post_transfer", "post_create", "post_delete", "post_hold", "rename_post", "mode101", "mode101_target", "mode101_swap", "pool", "break_time",
     "shift", "sort_time", "place", "sick",
@@ -1098,7 +1116,7 @@ def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
         state = day_state(row)
         token = body.get("confirmation_token")
         if token is not None:
-            if act not in SCREEN_ACTIONS or not isinstance(token, str) or len(token) != 64:
+            if act not in PERSONAL_ACTIONS or not isinstance(token, str) or len(token) != 64:
                 raise ActionError("请刷新后重新确认")
             completed = state.get("confirmations", {}).get(token)
             if completed:

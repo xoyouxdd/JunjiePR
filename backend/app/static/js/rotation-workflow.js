@@ -19,7 +19,7 @@ function shortRotationShift(p){
   const part=value=>{const h=Math.floor(value/60)%24,m=Math.floor(value%60);return `${pad2(h)}:${pad2(m)}`;};
   return part(p.end);
 }
-function rotationName(p){return `<span class="rt-name-row"><strong>${esc(p.name)}</strong><small>${shortRotationShift(p)}</small></span>`;}
+function rotationName(p){return `<span class="rt-name-row"><strong>${esc(p.name)}${p.opDuty?' · '+esc(p.opDuty):''}</strong><small>${shortRotationShift(p)}</small>${p.note&&p.note!==p.away?.reason?`<small>${esc(p.note)}</small>`:''}</span>`;}
 function workflowComparison({task},batch=false){
   const group=RT.data?.day?.lines.find(line=>line.id===task?.line)?.group||'';
   return globalThis.RotationTaskPresentation.render(task,{batch,group,entryTime:rotationPostEntryTime});

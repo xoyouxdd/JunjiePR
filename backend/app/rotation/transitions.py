@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 
 from app.rotation import mode101
-from app.rotation.policies import exit_outcome, indexes, set_sort_time, sort_time_advances
+from app.rotation.policies import exit_outcome, fixed_away, indexes, set_sort_time, sort_time_advances
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,9 +82,9 @@ def transfer_moves(eng, line, moves, now, stamp):
             outcome = exit_outcome(eng, q, move, now)
             away = {'reason': '出圈', 'until': None} if outcome == 'away' else None
             if outcome == 'away' and q.get('requestedExit') != 'out':
-                absence = eng.next_absence(q, now)
-                if absence and absence['start'] - eng.S['offLead'] <= now < absence['end']:
-                    away = {'reason': absence.get('label') or '出圈', 'until': absence['end'], 'fixed': True}
+                absence = eng.scheduled_exit(q, now)
+                if absence:
+                    away = fixed_away(absence)
             q.update(state='pending' if outcome == 'rest' else outcome, assign=None,
                      readyAt=None, breakStart=None, breakKind=None, arriveAnchor=None,
                      walkbackSince=now, away=away)

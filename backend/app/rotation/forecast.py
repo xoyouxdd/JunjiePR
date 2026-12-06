@@ -11,6 +11,7 @@ import math
 from uuid import uuid4
 
 from app.rotation import mode101
+from app.rotation.roster import kapa_periods
 from app.rotation.policies import (
     awaiting_shift_entry,
     shift_counts,
@@ -22,6 +23,8 @@ from app.rotation.policies import (
     set_sort_time,
     batch_shift,
     batch_member,
+    opening_absence,
+    fixed_away,
     attendance_candidate,
     can_check_in_for_day,
     can_check_in,
@@ -65,7 +68,7 @@ from app.rotation.planning import demand, select_option, assignment_for, batch_a
 from app.rotation.routing import route
 from app.rotation.transitions import (settle_openings, finish_continuous, transfer_moves,
                                       prepare_change, project_change)
-from app.rotation.engine import ActionError, push7_rank
+from app.rotation.engine import ActionError, CLOSING_WORK, push7_rank
 
 UNSPECIFIED_ROUTE = object()
 
@@ -116,7 +119,8 @@ def candidates(eng, now):
 
 def preparing_shift_start(p, now):
     return (p.get('state') == 'notyet' and p.get('role') == 'rotation' and not p.get('manualPaused')
-            and p.get('initialPool') not in ('sick', 'away') and 0 < p['start'] - now <= SHIFT_PREVIEW_MINUTES)
+            and p.get('initialPool') not in ('sick', 'away') and not opening_absence(p)
+            and 0 < p['start'] - now <= SHIFT_PREVIEW_MINUTES)
 
 
 def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=None):
@@ -425,6 +429,9 @@ def task_view(eng, p, now):
 
 
 def remove(eng, p, now):
+    if p['pid'] in eng.d.get('openingOp', {}):
+        p.pop('opDuty', None)
+        p['opCompleted'] = True
     if p.get('batchResult'):
         p['batchResult']['superseded'] = True
     line, i = eng.find_post(p['pid'])
@@ -449,28 +456,45 @@ def restore(p, now):
 
 
 def cancel_active_absences(eng, p, now, actor):
+    current = p.get('away') or {}
     for absence in p.get('absences', []):
-        if not absence.get('done') and absence['start'] <= now < absence['end']:
+        returning = current.get('fixed') and fixed_away(absence) == current
+        if not absence.get('done') and (returning or absence['start'] <= now < absence['end']):
             absence.update(done=True, cancelledByManual=True)
             eng.h.log('cancel_fixed_absence', actor, p['pid'], None, None,
                       {k: absence.get(k) for k in ('start', 'end', 'label')})
 
 
-def resolve_exception_report(eng, p, evidence, now):
-    """Close the original report for every manual exit from the exception pool."""
+def can_reenter(p, now):
+    return (p.get('state') == 'away' and p['start'] <= now < p['end']
+            and p.get('weeklyMark') not in ('病假', '放休')
+            and (p.get('away') or {}).get('reason') != CLOSING_WORK)
+
+
+def start_fixed_absence(eng, p, absence, now):
+    pool(eng, p['pid'], 'away', now, 'system', automatic=True, scheduled_absence=absence)
+
+
+def retain_exception_report(eng, p, evidence):
     if not evidence or evidence.get('at') is None:
         return
     reports = eng.d.setdefault('exceptionReports', [])
     report = next((r for r in reversed(reports) if r['pid'] == p['pid'] and r['at'] == evidence['at']), None)
     if report is None:
         report = {'pid': p['pid'], 'name': p['name'], 'at': evidence['at'],
-                  'line': evidence.get('assignment', {}).get('line')}
+                  'line': evidence.get('assignment', {}).get('line'), 'status': 'pending'}
         reports.append(report)
-    if report.get('status') != 'self_resolved':
+    return report
+
+
+def resolve_exception_report(eng, p, evidence, now):
+    """Close the original report for every manual exit from the exception pool."""
+    report = retain_exception_report(eng, p, evidence)
+    if report is not None and report.get('status') != 'self_resolved':
         report.update(status='manager_resolved', resolvedAt=now)
 
 
-def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False):
+def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False, *, scheduled_absence=None):
     if destination not in POOLS:
         raise ActionError('人员池不正确')
     p = eng.person(pid)
@@ -507,7 +531,10 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
     if start_with_shift and destination == 'rest' and p['start'] == RELIEF_SHIFT and remaining is None:
         duration = MORNING_REST_END - RELIEF_SHIFT
     old_exception = p.pop('exception', None)
-    resolve_exception_report(eng, p, old_exception, now)
+    if scheduled_absence is not None:
+        retain_exception_report(eng, p, old_exception)
+    else:
+        resolve_exception_report(eng, p, old_exception, now)
     if not automatic:
         cancel_active_absences(eng, p, now, actor)
     remove(eng, p, now)
@@ -528,10 +555,14 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
         if destination == 'meal':
             p['ate'] = True
     elif destination == 'away':
-        p['away'] = {'reason': '出圈', 'until': None}
+        p['away'] = fixed_away(scheduled_absence) if scheduled_absence is not None else {'reason': '出圈', 'until': None}
     elif destination == 'other':
         p['manualPaused'] = True
-    detail = {'pool': destination, 'remaining': remaining, 'endedException': old_exception}
+    detail = {'pool': destination, 'remaining': remaining}
+    if scheduled_absence is not None:
+        detail['away'] = deepcopy(p['away'])
+    else:
+        detail['endedException'] = old_exception
     if start_with_shift:
         detail['scheduledAt'] = p['start']
     if credited_rest is not None:
@@ -601,7 +632,8 @@ def confirmation_plan(eng, pid, now):
 
 
 def execute(eng, pid, now, actor, expected_line, expected_push7=UNSPECIFIED_ROUTE, *,
-            expected_kind=None, expected_opening=UNSPECIFIED_ROUTE, expected_route=UNSPECIFIED_ROUTE):
+            expected_kind=None, expected_opening=UNSPECIFIED_ROUTE, expected_route=UNSPECIFIED_ROUTE,
+            use_current_route=False):
     p = eng.person(pid)
     if p.get('exception') or p['state'] == 'exception':
         raise ActionError('已超时，请由大屏、主管、TR或经理拖拽安排')
@@ -626,8 +658,10 @@ def execute(eng, pid, now, actor, expected_line, expected_push7=UNSPECIFIED_ROUT
                     break
                 if (previous.get('assign') or {}).get('line') == a['line']:
                     waiting.append({'pid': previous['pid'], 'name': previous['name'], 'line': a['line']})
-        return {'ok': True, 'line_changed': True, 'previous_line': expected_line,
-                'line': a['line'], 'task': task, 'waiting_predecessors': waiting}
+        change = {'previous_line': expected_line, 'line': a['line'], 'waiting_predecessors': waiting}
+        if not use_current_route:
+            return {'ok': True, 'line_changed': True, 'task': task, **change}
+        task['routeChange'] = change
     moves = route(eng, a, now)
     execute_moves(eng, p, a, moves, now, actor)
     finish_deferred_closures(eng, now)
@@ -666,8 +700,7 @@ def schedule_closure(eng, line, i, now, *, preserve_sort=False):
             if worker and worker['state'] == 'onpost':
                 was_seven = seven_target(worker)
                 outcome = {'sick': 'sick', 'out': 'away'}.get(worker.get('requestedExit'), 'rest')
-                absence = eng.next_absence(worker, now)
-                if outcome == 'rest' and absence and absence['start'] - eng.S['offLead'] <= now < absence['end']:
+                if outcome == 'rest' and eng.scheduled_exit(worker, now):
                     outcome = 'away'
                 moves = [{'pid': worker['pid'], 'from': post['key'], 'to': None, 'outcome': outcome}]
                 transfer_moves(eng, line, moves, now, max(now, worker.get('lineStart') or now))
@@ -957,6 +990,13 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                 and p.get('manualRestoredAt', -1) < p['start']):
             p['manualRestored'] = False
             p.pop('manualRestoredAt', None)
+        if (p.get('opDuty') == 'TR' and p['state'] in ('notyet', 'op', 'pending')
+                and p['start'] <= now < p['end'] and not p.get('manualPaused')):
+            active = [a for a in p.get('absences', []) if not a.get('done') and a['start'] <= now < a['end']]
+            reasons = dict.fromkeys(['TR', *(a['label'] for a in active if a.get('label'))])
+            start_fixed_absence(eng, p, {'label': '\n'.join(reasons), 'end': p['end'], 'returnAt': None}, now)
+            p['opDuty'] = 'TR'
+            continue
         if p['state'] == 'notyet' and now >= p['start'] and not p.get('manualPaused'):
             initial = p.pop('initialPool', None)
             deferred_move = 'initialPoolRemaining' in p
@@ -968,6 +1008,11 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                     pool(eng, p['pid'], initial, p['start'] if deferred_move else now, 'system', remaining=remaining)
                     if initial=='away' and p.get('weeklyMark') and p.get('away'):
                         p['away']['reason']=p['weeklyMark']
+                continue
+            absence = opening_absence(p)
+            if absence and now < p['end']:
+                release_reserved_seat(eng, p, seats, seven)
+                start_fixed_absence(eng, p, absence, now)
                 continue
             if p['start'] in EARLY_PENDING_SHIFTS and p['role'] in ('rotation', 'op'):
                 release_reserved_seat(eng, p, seats, seven)
@@ -995,18 +1040,16 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
             p.update(state='pending', readyAt=None)
         if p['state'] == 'meal' and p.get('readyAt') is not None and now + EPS >= p['readyAt'] - MEAL_TO_REST_MINUTES:
             p.update(state='rest', breakKind='meal_rest')
-        if p['state'] == 'away' and (p.get('away') or {}).get('until') is not None and now >= p['away']['until']:
+        if p['state'] in ('rest', 'meal', 'ready', 'pending', 'op', 'walkback', 'onpost', 'exception'):
             for a in p.get('absences', []):
-                if a['end'] == p['away']['until']:
-                    a['done'] = True
-            pool(eng, p['pid'], 'rest', now, 'system', remaining=15, automatic=True)
-        # 上岗超时的人员留在异常池，固定出圈由主管决定。
-        if p['state'] in ('rest', 'meal', 'ready', 'pending'):
-            for a in p.get('absences', []):
-                if not a.get('done') and a['start'] <= now < a['end']:
-                    pool(eng, p['pid'], 'away', now, 'system', automatic=True)
-                    p['away'].update(reason=a.get('label') or '出圈',until=a['end'], fixed=True)
-                    break
+                if a.get('done') or not a['start'] <= now < a['end']:
+                    continue
+                if p['state'] == 'exception' and not any(start <= now < end for start, end in kapa_periods(a)):
+                    continue
+                if p['state'] in ('op', 'walkback', 'onpost') and (not a.get('direct') or eng.held(p['pid'])):
+                    continue
+                start_fixed_absence(eng, p, a, now)
+                break
         if not p.get('manualRestored') and (
             (p['state'] in WAITING_TO_REST and finishes_on_exit(eng, p, now))
             or (now >= p['end'] and (p['state'] in ('rest', 'meal', 'ready', 'away', 'exception')
@@ -1270,8 +1313,14 @@ def manual_place(eng, pid, lid, i, mode, now, actor, *, update_sort_time=False, 
 
 
 def token(eng, p, action):
-    value = [eng.d.get('confirmationEpoch'), eng.d['date'], p['pid'], action,
+    return confirmation_token(eng.d, p, action)
+
+
+def confirmation_token(day, p, action):
+    value = [day.get('confirmationEpoch'), day['date'], p['pid'], action,
              p.get('confirmationSequence', 0), p['state'], p.get('readyAt')]
     if action in ('batch_check_in', 'correct_check_in'):
         value.append(p['start'])
+    if action == 'resolve_exception':
+        value.append((p.get('exception') or {}).get('at'))
     return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()

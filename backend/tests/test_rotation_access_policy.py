@@ -187,7 +187,7 @@ def test_screen_rejects_every_non_confirmation_action_without_writes(today):
         with SessionLocal() as db:assert db.query(F.RotationEvent).count()==count
 
 
-def test_screen_can_confirm_depart_and_rest_but_not_resolve_exception(today):
+def test_screen_can_confirm_depart_and_rest(today):
     with TestClient(app) as manager,TestClient(app) as screen:
         login(manager,'9710021')
         ok(manager.put('/api/rotation-board/config',json={'settings':{'mealForceAfterStart':2000}}))

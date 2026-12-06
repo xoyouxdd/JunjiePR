@@ -51,7 +51,8 @@ const RT = {
   sync: 'connecting',
   lastSyncedAt: 0,
   submitting: false,
-  pendingConfirmation: null,
+  pendingConfirmations: new Map(),
+  sendingDepartures: new Set(),
   checkingConfirmation: false,
   render: () => {},
   load: async () => {},
@@ -160,7 +161,7 @@ async function rtApi(path, options = {}) {
     });
   } catch (_) {
     if(signal?.aborted)throw new DOMException('查询已取消','AbortError');
-    const error = new Error(RT.pendingConfirmation ? '网络连接中断，正在核实确认结果' : '网络连接失败，恢复后将重新同步');
+    const error = new Error(RT.pendingConfirmations.size ? '网络连接中断，正在核实确认结果' : '网络连接失败，恢复后将重新同步');
     error.uncertain = true;
     RT.sync = 'offline';
     renderSyncStatus();
@@ -191,14 +192,15 @@ async function rtApi(path, options = {}) {
 const rtPost = (path, body) => rtApi(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 
 let toastTimer = null;
-function toast(message, bad = false) {
+function toast(message, bad = false, routeChange = false) {
   const el = document.getElementById('toast');
   clearTimeout(toastTimer);
   el.textContent = message;
   el.classList.toggle('error', bad);
+  el.classList.toggle('rt-route-change', routeChange);
   el.setAttribute('role', bad ? 'alert' : 'status');
   el.classList.add('show');
-  toastTimer = setTimeout(() => el.classList.remove('show'), bad ? 6000 : 2600);
+  toastTimer = setTimeout(() => el.classList.remove('show'), bad || routeChange ? 6000 : 2600);
 }
 
 // 当前分钟：模拟时钟按倍速走，暂停时不动。
@@ -373,7 +375,7 @@ function renderSyncStatus() {
   const labels = {live: '实时同步', polling: '定时同步', connecting: '正在连接', offline: '连接中断'};
   el.className = `rt-sync ${RT.sync === 'offline' || stale ? 'offline' : ''}`;
   const last = RT.lastSyncedAt ? ` · ${new Date(RT.lastSyncedAt).toLocaleTimeString('zh-CN', {hour12:false})} 更新` : '';
-  el.textContent = `${RT.submitting ? '正在提交' : RT.pendingConfirmation ? '正在核实确认结果' : stale ? '正在核实连接' : labels[RT.sync]}${last}`;
+  el.textContent = `${RT.submitting || RT.sendingDepartures.size ? '正在提交' : RT.pendingConfirmations.size ? '正在核实确认结果' : stale ? '正在核实连接' : labels[RT.sync]}${last}`;
 }
 
 const retiredSyncEpochs = new Set();
@@ -399,6 +401,11 @@ function acceptLiveData(data) {
     }
   }
   RT.data = data;
+  selectDepartureScope(screenRotation?data.device_id:data.identity?.employee_no,data.attraction_id,data.clock?.date);
+  if(data.clock?.date&&[...departureRows.values()].some(row=>row.entry.date!==data.clock.date)){
+    for(const [token,row] of departureRows)if(row.entry.date!==data.clock.date)departureRows.delete(token);
+    saveReceiptRefs();renderDepartureRows();
+  }
   RT.fetchedAt = Date.now();
   RT.lastSyncedAt = Date.now();
   if (RT.sync === 'offline') RT.sync = 'polling';
@@ -440,46 +447,144 @@ async function loadLive(path) {
   if (acceptLiveData(data)) acceptedRequest = request;
 }
 
-function confirmationBlocked() {
-  return !!RT.data?.day?.readOnly || RT.submitting || !!RT.pendingConfirmation || RT.sync === 'offline'
+function pendingFor(pid){
+  return [...RT.pendingConfirmations.values()].some(entry=>entry.pid===pid&&!entry.retryable);
+}
+function confirmationBlocked(pid) {
+  return !!RT.data?.day?.readOnly || RT.submitting || (pid?pendingFor(pid):!!RT.pendingConfirmations.size) || RT.sync === 'offline'
     || !RT.lastSyncedAt || Date.now() - RT.lastSyncedAt > 20000;
 }
 
-function storePendingConfirmation(value) {
-  RT.pendingConfirmation = value;
+const legacyPendingKey=formalRotation?'formalRotation.pendingConfirmation':'rotation.pendingConfirmation';
+let pendingStorageKey=legacyPendingKey;
+let departureScope='',departureStore=null;
+function restoreReceiptEntries(entries){
+  for(const entry of entries){
+    if(!entry?.token||RT.pendingConfirmations.has(entry.token))continue;
+    RT.pendingConfirmations.set(entry.token,entry);
+    if(isDeparture(entry))departureFeedback(entry,'回执待核实');
+  }
+}
+function selectDepartureScope(account,aid,date){
+  if(account==null||!aid||!date)return;
+  const view=screenRotation?'screen':personalRotation?'personal':'board';
+  const scope=JSON.stringify([view,account,aid,date]);
+  if(scope===departureScope)return;
+  const first=!departureScope;
+  departureScope=scope;
+  departureStore=RotationTaskPresentation.receiptStore(view,account);
+  RT.pendingConfirmations.clear();departureRows.clear();renderDepartureRows();
+  pendingStorageKey=legacyPendingKey+'.'+scope;
+  completedStorageKey=pendingStorageKey+'.receipts';
+  try{
+    for(const k of [completedStorageKey,pendingStorageKey,...(first?[legacyPendingKey+'.receipts',legacyPendingKey]:[])]){
+      const saved=JSON.parse(sessionStorage.getItem(k)||'[]');
+      restoreReceiptEntries((Array.isArray(saved)?saved:[saved]).filter(e=>e?.date===date&&(!e.attraction_id||e.attraction_id===aid)));
+      if(k===legacyPendingKey||k===legacyPendingKey+'.receipts')sessionStorage.removeItem(k);
+    }
+  }catch{}
+  for(const entry of departureStore.entries()){
+    if(entry.attraction_id!==aid)continue;
+    if(entry.date<date)departureStore.remove(entry);
+    else if(entry.date===date)restoreReceiptEntries([entry]);
+  }
+  // Migrate outstanding same-tab records from the previous UI on its first authenticated load.
+  for(const entry of RT.pendingConfirmations.values())if(isDeparture(entry)){
+    entry.attraction_id=aid;departureStore.put(entry);
+  }
+}
+function storePendingConfirmation(value,token=value?.token) {
+  if(value)RT.pendingConfirmations.set(token,value);
+  else RT.pendingConfirmations.delete(token);
   try {
-    if (value) sessionStorage.setItem(formalRotation?'formalRotation.pendingConfirmation':'rotation.pendingConfirmation', JSON.stringify(value));
-    else sessionStorage.removeItem(formalRotation?'formalRotation.pendingConfirmation':'rotation.pendingConfirmation');
+    const entries=[...RT.pendingConfirmations.values()];
+    if(entries.length)sessionStorage.setItem(pendingStorageKey,JSON.stringify(entries));
+    else sessionStorage.removeItem(pendingStorageKey);
   } catch (_) { /* Memory still protects this page when browser storage is unavailable. */ }
   renderSyncStatus();
 }
 
+const departureRows=new Map();
+let completedStorageKey=pendingStorageKey+'.receipts';
+function isDeparture(entry){return entry.action==='depart'||(!entry.action&&!!entry.name);}
+function renderDepartureRows(){
+  const host=document.getElementById('rtDepartureReceipts');
+  if(!host)return;
+  const rows=[...departureRows.values()].filter(row=>!personalRotation||RT.data?.person?.pid===row.entry.pid);
+  host.hidden=!rows.length;
+  const markup=rows.map(row=>`<div data-receipt-token="${esc(row.entry.token)}"><strong>${esc(row.entry.name||row.entry.pid)}</strong> · ${esc(row.message)}${row.change?`<p class="rt-route-change">${esc(row.change)}</p>`:''}</div>`).join('');
+  const list=document.getElementById('rtReceiptList');
+  if(list&&list.innerHTML!==markup)list.innerHTML=markup;
+  const dismiss=document.getElementById('rtReceiptDismiss');
+  if(dismiss)dismiss.hidden=rows.some(row=>RT.pendingConfirmations.has(row.entry.token));
+}
+function saveReceiptRefs(){
+  const refs=[...departureRows.values()].filter(row=>row.confirmed).map(row=>{
+    const {date,pid,token,name,attraction_id}=row.entry;
+    return {date,pid,token,name,attraction_id,action:'depart'};
+  });
+  try{
+    if(refs.length)sessionStorage.setItem(completedStorageKey,JSON.stringify(refs));
+    else sessionStorage.removeItem(completedStorageKey);
+  }catch(_){}
+}
+function departureFeedback(entry,message,change='',confirmed=false){
+  departureRows.set(entry.token,{entry,message,change,confirmed,at:Date.now()});
+  renderDepartureRows();
+}
+function beginDeparture(entry){
+  const old=[...departureRows.values()];
+  if(old.length&&old.every(row=>!RT.pendingConfirmations.has(row.entry.token)&&Date.now()-row.at>10000)){
+    for(const row of old)departureStore?.remove(row.entry);
+    departureRows.clear();saveReceiptRefs();
+  }
+  departureStore?.put(entry);
+  storePendingConfirmation(entry);
+  departureFeedback(entry,'正在提交上岗');
+}
+function showDepartureReceipt(entry,receipt){
+  departureFeedback(entry,`已上岗 · ${receipt.line}线 · ${receipt.post}`,RotationTaskPresentation.routeChangeText(receipt.task),true);
+  saveReceiptRefs();
+}
+document.getElementById('rtReceiptDismiss')?.addEventListener('click',()=>{
+  for(const [token,row] of departureRows)if(!RT.pendingConfirmations.has(token)){
+    departureStore?.remove(row.entry);departureRows.delete(token);
+  }
+  saveReceiptRefs();renderDepartureRows();
+});
+
 async function checkPendingConfirmation() {
-  if (!RT.pendingConfirmation || RT.submitting || RT.checkingConfirmation) return;
-  if (screenRotation && RT.data?.day?.readOnly) {
-    storePendingConfirmation(null);
-    toast('旧版记录已设为只读，请联系主管核对此前确认。', true);
-    return;
-  }
-  if (RT.data?.clock.date && RT.pendingConfirmation.date !== RT.data.clock.date) {
-    storePendingConfirmation(null);
-    toast('此前轮岗确认已跨日，请联系主管核对当日记录。', true);
-    return;
-  }
-  if (RT.data?.person && RT.pendingConfirmation.pid && RT.data.person.pid !== RT.pendingConfirmation.pid) {
-    storePendingConfirmation(null);
-    return;
-  }
-  RT.checkingConfirmation = true;
-  try {
-    const pending = RT.pendingConfirmation;
-    const api = screenRotation ? rotationScreenApi : '/api/rotation-board';
-    const out = await rtApi(`${api}/confirmation?token=${encodeURIComponent(pending.token)}&date=${encodeURIComponent(pending.date)}`);
-    storePendingConfirmation(null);
-    toast(out.result?.status==='waiting'?'已核实本人安排确认，仍在等待同行人':out.result?.status==='superseded'?'此前同行安排已调整，请查看最新任务':out.confirmed ? '已核实：确认成功，画面已同步' : '本次未确认，请查看最新安排后重新确认', !out.confirmed);
-    await RT.load();
-  } catch (_) { /* Keep unresolved operations blocked until connectivity returns. */ }
-  finally { RT.checkingConfirmation = false; }
+  if(!RT.pendingConfirmations.size||RT.submitting||RT.checkingConfirmation)return;
+  RT.checkingConfirmation=true;
+  try{
+    await Promise.all([...RT.pendingConfirmations.values()].map(async entry=>{
+      if(RT.sendingDepartures.has(entry.token))return;
+      if(screenRotation&&RT.data?.day?.readOnly||RT.data?.clock.date&&entry.date!==RT.data.clock.date){
+        storePendingConfirmation(null,entry.token);
+        departureRows.delete(entry.token);saveReceiptRefs();renderDepartureRows();
+        toast('此前轮岗确认已跨日或已归档，请联系主管核对当日记录。',true);return;
+      }
+      if(personalRotation&&entry.pid!==RT.data?.person?.pid)return;
+      const api=screenRotation?rotationScreenApi:'/api/rotation-board';
+      const query=new URLSearchParams({token:entry.token,date:entry.date});
+      if(entry.attraction_id)query.set('attraction_id',entry.attraction_id);
+      if(isDeparture(entry))query.set('depart_pid',entry.pid);
+      let out;
+      try{out=await rtApi(`${api}/confirmation?${query}`);}
+      catch(_){return;}
+      if(RT.pendingConfirmations.get(entry.token)!==entry||RT.sendingDepartures.has(entry.token))return;
+      if(isDeparture(entry)&&!out.result&&out.status!=='obsolete'){
+        entry.retryable=true;
+        departureFeedback(entry,'回执待核实');return;
+      }
+      storePendingConfirmation(null,entry.token);
+      if(out.confirmed&&out.result?.action==='depart')showDepartureReceipt(entry,out.result);
+      else if(isDeparture(entry)){
+        departureStore?.remove(entry);
+        departureFeedback(entry,out.status==='obsolete'?'原上岗任务已失效':'原上岗安排已撤销');saveReceiptRefs();
+      }else toast(out.result?.status==='waiting'?'已核实本人安排确认，仍在等待同行人':out.result?.status==='superseded'?'此前同行安排已调整，请查看最新任务':out.confirmed?'已核实：确认成功，画面已同步':'本次未确认，请查看最新安排后重新确认',!out.confirmed);
+    }));
+  }finally{RT.checkingConfirmation=false;}
 }
 
 function assignmentDescription(a) {
@@ -500,7 +605,7 @@ function arrivalConfirmationText(outcome) {
 }
 
 function confirmRotation(p, action, path) {
-  if (confirmationBlocked()) { toast('请等待联网同步或确认结果核实后再操作', true); return; }
+  if (confirmationBlocked(p.pid)) { toast('请等待联网同步或确认结果核实后再操作', true); return; }
   const date = RT.data.clock.date;
   const token = p.confirmationTokens?.[action];
   if (!token) { toast('任务已变化，请等待最新画面', true); scheduleLoad(); return; }
@@ -520,7 +625,7 @@ function confirmRotation(p, action, path) {
   confirmBox(`${esc(p.name)} · ${action === 'depart' ? '去轮岗' : '到达休息室'}`, text,
     action === 'depart' ? '确认去轮岗' : '确认已到达', async () => {
       if (RT.data?.clock.date !== date) { toast('轮岗日期已变化，请重新确认', true); return true; }
-      if (confirmationBlocked()) { toast('当前连接不可用，请稍后确认', true); return false; }
+      if (confirmationBlocked(p.pid)) { toast('当前连接不可用，请稍后确认', true); return false; }
       RT.submitting = true;
       storePendingConfirmation({token, pid:p.pid, date});
       let out;
@@ -530,7 +635,7 @@ function confirmRotation(p, action, path) {
           ...(step.checkArrival?{expected_arrival_outcome:expectedOutcome}:{}),
           meal_choice:action==='arrive'?document.querySelector('[name=rtMealChoice]:checked')?.value||'rest':undefined});
       } catch (error) {
-        if (!error.uncertain) storePendingConfirmation(null);
+        if (!error.uncertain) storePendingConfirmation(null,token);
         RT.submitting = false;
         renderSyncStatus();
         toast(error.message, true);
@@ -546,7 +651,7 @@ function confirmRotation(p, action, path) {
       }
       RT.submitting = false;
       if (activeRotationConfirmation === step) activeRotationConfirmation = null;
-      storePendingConfirmation(null);
+      storePendingConfirmation(null,token);
       toast(out.duplicate ? '已确认，无需重复操作' : action === 'depart' ? `已进 ${out.result.line} 线 · ${out.result.post}` : '已确认到达休息室');
       // The mutation succeeded even if the subsequent view refresh fails.
       try { await RT.load(); } catch (_) { toast('确认成功，等待画面恢复同步'); }
@@ -556,9 +661,10 @@ function confirmRotation(p, action, path) {
 }
 
 function scheduleLoad() {
+  void checkPendingConfirmation();
   if (RT.loading) { RT.queued = true; return; }
   RT.loading = true;
-  RT.load().then(() => checkPendingConfirmation()).catch(() => {
+  RT.load().catch(() => {
     RT.sync = 'offline'; renderSyncStatus();
   }).finally(() => {
     RT.loading = false;
@@ -568,7 +674,11 @@ function scheduleLoad() {
 
 function connectLive() {
   let poll = null;
-  try { RT.pendingConfirmation = JSON.parse(sessionStorage.getItem(formalRotation?'formalRotation.pendingConfirmation':'rotation.pendingConfirmation') || 'null'); } catch (_) { /* No persisted request. */ }
+  try {
+    const refs=JSON.parse(sessionStorage.getItem(completedStorageKey)||'[]');
+    const saved=JSON.parse(sessionStorage.getItem(pendingStorageKey)||'[]');
+    if(!departureScope)restoreReceiptEntries([...refs,...(Array.isArray(saved)?saved:[saved])]);
+  } catch (_) { /* Continue with requests already tracked in memory. */ }
   const startPolling = () => { if (!poll) poll = setInterval(scheduleLoad, 5000); };
   if (!window.EventSource) { RT.sync = 'polling'; startPolling(); renderSyncStatus(); checkPendingConfirmation(); return; }
   const stream = screenRotation ? `${rotationScreenApi}/stream` : '/api/rotation-board/stream';

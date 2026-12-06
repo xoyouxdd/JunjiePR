@@ -118,7 +118,7 @@ function screenView(day, sections, n) {
 }
 
 const renderedScreenRegions = new WeakMap();
-const screenFocusKeys = ['data-screen-heading','data-screen-toggle-e','data-f-arrive','data-f-board','data-f-check-in','data-f-correct-check-in','data-rotation-batch'];
+const screenFocusKeys = ['data-screen-heading','data-screen-toggle-e','data-f-arrive','data-f-exception','data-f-board','data-f-check-in','data-f-correct-check-in','data-rotation-batch'];
 
 function replaceScreenRegion(region, html) {
   if (renderedScreenRegions.get(region) === html) return false;
@@ -196,7 +196,14 @@ for (const media of [screenWide, screenFiveAcross]) {
 }
 
 RT.load = async () => {
-  await loadLive(`${rotationScreenApi}/state`);
+  try{await loadLive(`${rotationScreenApi}/state`);}
+  catch(error){
+    if(!departureScope&&error.status!==401&&error.status!==403){
+      const device=await rtApi(`${rotationScreenApi}/me`);
+      selectDepartureScope(device.device_id,device.attraction_id,device.work_date);
+    }
+    throw error;
+  }
   if (RT.data?.day?.readOnly && RT.modalOpen) closeModal();
 };
 

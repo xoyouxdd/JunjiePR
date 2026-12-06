@@ -15,6 +15,7 @@ function toast(message, bad=false, duration=0, tone='') {
   toastEl.textContent = message;
   toastEl.classList.toggle('error', bad);
   toastEl.classList.toggle('success', resolvedTone === 'success');
+  toastEl.classList.toggle('rt-route-change', resolvedTone === 'route-change');
   toastEl.classList.toggle('warn', resolvedTone === 'warn');
   toastEl.classList.toggle('encouragement', resolvedTone === 'encouragement');
   toastEl.classList.add('show');

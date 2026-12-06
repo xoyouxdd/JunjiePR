@@ -8,17 +8,18 @@ document.addEventListener('toggle',event=>{
 function staffingWarningView(day){
   const points=day.staffingWarnings||[];
   if(!points.length)return '';
-  const worst=points.reduce((a,b)=>b.gap>a.gap?b:a);
+  const worst=points.reduce((a,b)=>b.gap>a.gap||(b.gap===a.gap&&b.pendingArrival>a.pendingArrival)?b:a);
   const key='staffing:'+day.date;
+  const coverage=p=>[p.gap?`缺 ${p.gap} 人`:'',p.pendingArrival?`${p.pendingArrival} 岗待确认到岗`:''].filter(Boolean).join(' · ');
   const details=(id,body,cls='')=>`<details class="${cls}" data-staffing-detail="${esc(id)}" ${staffingExpanded.has(id)?'open':''}>${body}</details>`;
   const rows=points.map(point=>{
     const people=point.leaving.map(p=>`<li><span>${esc(p.line)} · ${esc(p.post)}</span><strong>${esc(p.name)}</strong><time>${hm(p.end)}下班</time></li>`).join('');
     const uncertain=point.uncertain.map(p=>`<li><strong>${esc(p.name)}</strong><span>${esc(p.reason)}</span></li>`).join('');
     const counts=`需接替 ${point.leaving.length} 人${point.uncertain.length?` · 待确认 ${point.uncertain.length} 人`:''}`;
-    return `<section class="rt-staffing-point"><div class="rt-staffing-point-heading"><strong>${hm(point.at)}</strong><span>保留 ${point.requiredPosts} 岗 · 可在岗 ${point.available} 人${point.gap?` · 缺 ${point.gap} 人`:''}</span></div>${point.leaving.length||point.uncertain.length?details(key+':'+Math.round(point.at),`<summary>${counts}<span class="rt-staffing-expand">查看人员</span></summary>${people?`<ul class="rt-staffing-people">${people}</ul>`:''}${uncertain?`<p class="field-hint">待确认，未计入可在岗人数</p><ul class="rt-staffing-people">${uncertain}</ul>`:''}`,'rt-staffing-person-details'):''}</section>`;
+    return `<section class="rt-staffing-point"><div class="rt-staffing-point-heading"><strong>${hm(point.at)}</strong><span>${[`保留 ${point.requiredPosts} 岗`,`已确认可在岗 ${point.available} 人`,coverage(point)].filter(Boolean).join(' · ')}</span></div>${point.leaving.length||point.uncertain.length?details(key+':'+Math.round(point.at),`<summary>${counts}<span class="rt-staffing-expand">查看人员</span></summary>${people?`<ul class="rt-staffing-people">${people}</ul>`:''}${uncertain?`<p class="field-hint">待确认人员及原因</p><ul class="rt-staffing-people">${uncertain}</ul>`:''}`,'rt-staffing-person-details'):''}</section>`;
   }).join('');
-  const basis=details(key+':basis','<summary>计算口径</summary><p>预估未来60分钟，按当前开岗、班次和已确认餐休计算。未签到、未确认休息不计入可在岗人数；未来加撤岗另行核对。</p>','rt-staffing-basis');
-  return details(key,`<summary><span class="rt-staffing-label">${worst.gap?'人力预警':'接班提醒'}</span><time>${hm(worst.at)}</time><span>保留 ${worst.requiredPosts} 岗</span><strong>${worst.gap?`预计缺 ${worst.gap} 人`:`需接替 ${worst.leaving.length} 人`}</strong><span class="rt-staffing-open-label">详情</span><span class="rt-staffing-close-label">收起</span></summary><div class="rt-staffing-details">${rows}${basis}</div>`,'rt-staffing-warning');
+  const basis=details(key+':basis','<summary>计算口径</summary><p>按当前开放岗位预估未来 60 分钟。班表已覆盖、还需签到的岗位显示待确认到岗；当班可排人员仍不足时显示缺员。开班时同岗接替只计一个岗位，餐休人员按已确认的可上岗时间计入。</p>','rt-staffing-basis');
+  return details(key,`<summary><span class="rt-staffing-label">${worst.gap?'人力预警':worst.pendingArrival?'到岗提醒':'接班提醒'}</span><time>${hm(worst.at)}</time><span>保留 ${worst.requiredPosts} 岗</span><strong>${coverage(worst)||`需接替 ${worst.leaving.length} 人`}</strong><span class="rt-staffing-open-label">详情</span><span class="rt-staffing-close-label">收起</span></summary><div class="rt-staffing-details">${rows}${basis}</div>`,'rt-staffing-warning');
 }
 
 function forecastTransferForm(lineId){

@@ -12,14 +12,20 @@ WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 SHIFT_RE = re.compile(r'^\s*(\d{1,2}:\d{2})\s*[-–—－]\s*(\d{1,2}:\d{2})(.*)$', re.S)
 SICK_LEAVE_RE = re.compile(r'(?<![A-Z])SL(?![A-Z])|病假', re.I)
 TRAINING_NAME_NOTE = re.compile(r'新人(?:评估|复训)')
+TIME_RANGE = re.compile(r'(?<!\d)([01]?\d|2[0-3]):?([0-5]\d)\s*[-–—－]\s*'
+                        r'([01]?\d|2[0-3]|24(?=:?00)):?([0-5]\d)(?!\d)')
+WTP_TRANSFER = re.compile(TIME_RANGE.pattern + r'\s+TO\s+WTP\b', re.I)
+TRAINING = re.compile(r'Talent\s+Pool|Trainer\s+Fundamental@DU', re.I)
+KAPA = re.compile(r'\bkapa\b', re.I)
+OTHER_AWAY_WORK = re.compile(r'电子轮岗测试|' + KAPA.pattern, re.I)
 NAME_NOTE_SEPARATORS = ' \t\r\n　-—_·•:：,，;；/、()（）[]【】{}'
 
 # 注释中出现这些词：当天不进入轮岗，单独列出
-EXCLUDE_WORDS = ['OJT', 'ZPD', '考试', 'Open', 'AP M&G', 'summer break', '不轮岗']
+EXCLUDE_WORDS = ['OJT', 'ZPD', '考试', 'AP M&G', 'summer break', '不轮岗']
 # 周表整格标记：休假、借调、培训或尚未排班。
 WEEKLY_NON_SHIFT_MARKERS = frozenset(word.casefold() for word in (
     'OFF', 'AL', 'ML', 'LOA', 'NA', 'TA LEAD', 'WTP', 'SDMT', 'SL', 'PH',
-    'MAZE', 'CCL', 'TBD', '病假', '放休', '轮休', '休假', '休息', '不在本区', *EXCLUDE_WORDS,
+    'MAZE', 'CCL', 'TBD', 'Open', '离职', '病假', '放休', '轮休', '休假', '休息', '不在本区', *EXCLUDE_WORDS,
 ))
 
 
@@ -73,10 +79,15 @@ def _strike_styles(z):
             if style.get('fontId', '0') in fonts}
 
 
+def _strike_implies_sick(shift):
+    note = shift.group(3)
+    return not (SICK_LEAVE_RE.search(note) or '离职' in note or WTP_TRANSFER.search(note))
+
+
 def _rich_shift_text(node):
     value = _text(node)
     match = weekly_shift_match(value)
-    if not match or SICK_LEAVE_RE.search(match.group(3)):
+    if not match or not _strike_implies_sick(match):
         return value
     times = (match.span(1), match.span(2))
     offset = 0
@@ -138,7 +149,7 @@ def read_xlsx(path_or_file):
                         val = v.text
                 if c.get('s', '0') in strike_styles and isinstance(val, str):
                     shift = weekly_shift_match(val)
-                    if shift and not SICK_LEAVE_RE.search(shift.group(3)):
+                    if shift and _strike_implies_sick(shift):
                         val += '\nSL'
                 while len(cells) <= ci:
                     cells.append(None)
@@ -161,6 +172,59 @@ def fmt(m):
     return '%02d:%02d' % ((m // 60) % 24, m % 60)
 
 
+def _interval(match):
+    sh, sm, eh, em = map(int, match.groups())
+    start, end = 60 * sh + sm, 60 * eh + em
+    return start, end if end > start else end + 1440
+
+
+def _shift_interval(match, start, end):
+    begin, finish = _interval(match)
+    if end > 1440 and begin < start and finish <= end - 1440:
+        return begin + 1440, finish + 1440
+    return begin, finish
+
+
+def kapa_periods(absence):
+    """Read the KAPA time from the saved shift reasons, including existing live days."""
+    start, end = absence['start'], absence['end']
+    for line in (absence.get('label') or '').splitlines():
+        if KAPA.search(line):
+            ranges = list(TIME_RANGE.finditer(line))
+            if not ranges:
+                yield start, end
+            for match in ranges:
+                begin, finish = _shift_interval(match, start, end)
+                if begin < end and start < finish:
+                    yield max(begin, start), min(finish, end)
+
+
+def _shift_absences(note, start, end):
+    if not note:
+        return []
+    lines = [line.strip() for line in note.splitlines() if line.strip()]
+    reasons = [line for line in lines if not re.fullmatch(r'Open(?:\s+TR)?|0\.5\s*AL', line, re.I)]
+    label = '\n'.join(reasons)
+    ranges = list(TIME_RANGE.finditer(label))
+    activities = [line for line in reasons if TRAINING.search(line) or OTHER_AWAY_WORK.search(line)]
+    # A full-shift activity and a timed activity in the same cell are one
+    # continuous absence. Returning manually consumes that absence once.
+    untimed = [line for line in activities if not TIME_RANGE.search(line)]
+    timed = [_shift_interval(match, start, end) for match in ranges]
+    periods = [(start, end)] if untimed else timed
+    reason = label if activities else TIME_RANGE.sub('', label).strip() or '固定暂离'
+    absences = []
+    for begin, finish in periods:
+        absence = dict(start=begin, end=finish, label=reason)
+        if activities:
+            absence['direct'] = True
+        if untimed and not any(TRAINING.search(line) for line in untimed):
+            # The work shift bounds availability. Only a written activity end is a return deadline.
+            absence['returnAt'] = max((stop for _, stop in timed), default=None)
+        absences.append(absence)
+    return absences
+
+
 def classify(cell):
     """把一个单元格解释为当天安排。"""
     s = '' if cell is None else str(cell).strip()
@@ -172,9 +236,16 @@ def classify(cell):
     start, end = hm(m.group(1)), hm(m.group(2))
     if end <= start:
         end += 1440
-    if SICK_LEAVE_RE.search(m.group(3)):
+    note = m.group(3).strip()
+    # Previously imported struck shifts may already contain a synthesized SL.
+    if '离职' in note:
+        return dict(kind='excluded', label='离职', start=start, end=end)
+    transfer = WTP_TRANSFER.search(note)
+    if transfer:
+        start, end = _interval(transfer)
+        return dict(kind='excluded', label=f'TO WTP 借调 {fmt(start)}–{fmt(end)}', start=start, end=end)
+    if SICK_LEAVE_RE.search(note):
         return {'kind': 'off', 'label': '病假', 'start': start, 'end': end}
-    note = re.sub(r'\s+', ' ', m.group(3)).strip()
     info = {'start': start, 'end': end, 'note': note, 'tags': [], 'absences': []}
     low = note.lower()
     if note.startswith('(s)') or note.startswith('(m)'):
@@ -189,11 +260,7 @@ def classify(cell):
             return info
     if '嚎叫节' in note:
         info['tags'].append('嚎叫节')
-    for a, b in re.findall(r'(\d{4})\s*-\s*(\d{4})', note):
-        s1 = int(a[:2]) * 60 + int(a[2:])
-        e1 = int(b[:2]) * 60 + int(b[2:])
-        label = re.sub(r'\d{4}\s*-\s*\d{4}', '', note).strip() or '固定暂离'
-        info['absences'].append({'start': s1, 'end': e1, 'label': label})
+    info['absences'] = _shift_absences(note, start, end)
     info['kind'] = 'rotation'
     return info
 

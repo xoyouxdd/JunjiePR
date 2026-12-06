@@ -25,9 +25,7 @@ def route(eng, assignment, at, entry=None, *, through_opening=None, line=None):
         person = eng.P[target]
         outcome = (seven_exit_outcome(eng, person, at) if kind == 'push7'
                    else {'sick': 'sick', 'out': 'away'}.get(person.get('requestedExit'), 'rest'))
-        absence = eng.next_absence(person, at)
-        if (kind != 'push7' and outcome == 'rest' and absence
-                and absence['start'] - eng.S['offLead'] <= at < absence['end']):
+        if kind != 'push7' and outcome == 'rest' and eng.scheduled_exit(person, at):
             outcome = 'away'
         return [{'pid': assignment['owner'], 'from': None, 'to': post['key']},
                 {'pid': target, 'from': post['key'], 'to': None, 'outcome': outcome}]

@@ -97,6 +97,8 @@ def advance(db, cfg, row, state, target):
                     boundaries.append(p['readyAt'] - F.MEAL_TO_REST_MINUTES)
             for a in p.get('absences', []):
                 boundaries.extend([a['start'] - eng.S['offLead'], a['start'], a['end']])
+                if p['state'] == 'exception' and not a.get('done'):
+                    boundaries.extend(start for start, _ in F.kapa_periods(a))
         boundaries.append(_m(eng.S['opReleaseAt']))
         for line in state['lines']:
             for post in line['posts']:
@@ -202,7 +204,9 @@ def notices(eng, now):
             text = '。'.join(filter(None, (result['heading'], result['instruction']))) if result.get('line') else '本批岗位已排满，自动休息15分钟。'
             title = '07:30 上岗安排' if result.get('reportAt') else '批量上岗结果'
             out[(p['pid'], 'batch')] = ('batch_result', title, text)
-        if state in F.WAITING_TO_REST:
+        if F.can_reenter(p, now):
+            out[(p['pid'], 'step')] = ('reenter', '圈外 · 可手动进圈', (p.get('away') or {}).get('reason') or '出圈')
+        elif state in F.WAITING_TO_REST:
             out[(p['pid'], 'step')] = ('arrive', '请选择休息或吃饭', '确认后开始餐休并显示预计线路。')
         elif F.morning_rest(p) and now < F.MORNING_REST_END:
             text = '系统将在 07:27 安排岗位。' if F.checked_in(p) else '休息至 07:30 后请本人确认上岗。'
@@ -260,6 +264,8 @@ def person_view(eng, p, now):
                and now + F.EPS >= (p.get('assign') or {}).get('notBefore', 0)
                and now < F.deadline(eng, p, now, (p.get('assign') or {}).get('notBefore', 0)))
     actions = ['arrive'] if p['state'] in F.WAITING_TO_REST else ['depart'] if task else []
+    if eng.d['status'] == 'live' and F.can_reenter(p, now):
+        actions.append('reenter')
     check_in = F.can_check_in(eng, p, now) and not F.attendance_recorded(p)
     if check_in:
         actions.append('batch_check_in')
@@ -366,15 +372,17 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     from app.rotation import service as S, mode101
     act = body['action']
     pid = body.get('pid')
-    if act == 'resolve_exception' and getattr(actor, 'kind', None) not in ('member', 'supervisor'):
-        raise ActionError('异常原因须由本人或现场负责人提交')
+    if act == 'resolve_exception' and getattr(actor, 'kind', None) not in ('member', 'supervisor', 'screen'):
+        raise ActionError('异常原因须由本人、现场负责人或休息室大屏提交')
     if getattr(actor, 'kind', None) == 'screen' and act not in S.SCREEN_ACTIONS:
         raise ActionError('休息室大屏只可确认去休息或去轮岗')
     if getattr(actor, 'kind', None) == 'member':
-        if act not in S.SCREEN_ACTIONS or actor.member_employee_no != pid:
+        if act not in S.PERSONAL_ACTIONS or actor.member_employee_no != pid:
             raise ActionError('只能确认本人轮岗')
     token = body.get('confirmation_token')
-    if act in S.SCREEN_ACTIONS:
+    if act == 'reenter' and getattr(actor, 'kind', None) != 'member':
+        raise ActionError('请在本人待办确认进圈')
+    if act in S.PERSONAL_ACTIONS:
         p = eng.person(pid)
         if not isinstance(token, str) or token != F.token(eng, p, act):
             raise S.ConfirmationConflict('人员状态已变化，请刷新后重新确认')
@@ -397,6 +405,8 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         if p.get('state') != 'exception' or not p.get('exception'):
             raise S.ConfirmationConflict('当前没有待提交的异常，请刷新')
         recover = F.can_resolve_exception(eng, p, now)
+        if 'expected_recovery' in body and body['expected_recovery'] is not recover:
+            raise S.ConfirmationConflict('上岗条件已变化，请重新打开当前异常')
         result['recovered'] = recover
         reason = body.get('reason')
         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
@@ -425,22 +435,27 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         result = F.execute(eng, pid, now, actor, body.get('expected_line'),
                            body.get('expected_push7', F.UNSPECIFIED_ROUTE), expected_kind=body.get('expected_kind'),
                            expected_opening=body.get('expected_opening', F.UNSPECIFIED_ROUTE),
-                           expected_route=body.get('expected_route', F.UNSPECIFIED_ROUTE))
+                           expected_route=body.get('expected_route', F.UNSPECIFIED_ROUTE),
+                           use_current_route=body.get('use_current_route') is True)
         if result.get('line_changed'):
             S.save_day(db, row, eng.d)
             return result
-    elif act == 'arrive':
+    elif act in ('arrive', 'reenter'):
         choice = body.get('meal_choice') or 'rest'
         if choice not in {'rest', 'meal'}:
             raise ActionError('请选择休息或吃饭')
-        if eng.person(pid)['state'] not in F.WAITING_TO_REST:
+        if act == 'reenter' and not F.can_reenter(p, now):
+            raise S.ConfirmationConflict('当前无法进圈，请刷新待办')
+        if act == 'arrive' and p['state'] not in F.WAITING_TO_REST:
             raise ActionError('此人不在待确定休息')
         options = eng.meal_options(eng.person(pid), now)
         if options['forced']:
+            if act == 'reenter' and choice != 'meal':
+                raise S.ConfirmationConflict('用餐条件已更新，请重新选择')
             choice = 'meal'
         elif choice == 'meal' and not options['canChoose']:
             raise ActionError('当前不满足吃饭条件或轮岗储备不足；人工安排请拖入吃饭区')
-        F.pool(eng, pid, choice, now, actor, repeat_meal=body.get('repeat_meal') is True)
+        F.pool(eng, pid, choice, now, actor, repeat_meal=act == 'arrive' and body.get('repeat_meal') is True)
     elif act == 'pool':
         if 'roster_sick' in body:
             restore_roster_sick(db, eng, pid, body['roster_sick'], now, actor)
@@ -504,7 +519,11 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         p = eng.person(pid)
         start, end = shift_values(body)
         old = [p['start'], p['end']]
-        p.update(start=start, end=end)
+        if p['state'] in ('notyet', 'op', 'pending'):
+            from app.rotation.opening_op import change_shift
+            change_shift(p, start, end)
+        else:
+            p.update(start=start, end=end)
         eng.__dict__.pop('_forecast_shift_counts', None)
         p.pop('batchCheckedInFor', None)
         p.pop('batchCheckInCorrectionFor', None)
@@ -689,7 +708,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     else:
         raise ActionError('新预排流程不支持此旧任务操作')
     F.tick(eng, now)
-    if act in {'arrive', 'depart', 'batch_check_in', 'resolve_exception'}:
+    if act in {'arrive', 'reenter', 'depart', 'batch_check_in', 'resolve_exception'}:
         if act != 'depart':
             eng.P[pid]['confirmationSequence'] = eng.P[pid].get('confirmationSequence', 0) + 1
         p = eng.P[pid]
@@ -704,7 +723,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             receipt['task'] = {key: task[key] for key in (
                 'status', 'line', 'entryPost', 'kind', 'reason', 'pushes', 'instruction', 'instructionParts',
                 'opening', 'shiftEndPosts', 'beforePosts', 'afterPosts',
-                'routes', 'departures', 'handoffChain', 'openingPosts') if key in task}
+                'routes', 'departures', 'handoffChain', 'openingPosts', 'routeChange') if key in task}
         eng.d.setdefault('confirmations', {})[token] = receipt
         result['result'] = receipt
     eng.d['lastTick'] = now

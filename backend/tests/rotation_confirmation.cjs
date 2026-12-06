@@ -5,12 +5,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const root = path.join(__dirname, '../app/static/js');
-function context({realScheduling=false}={}) {
+function context({realScheduling=false,personal=true}={}) {
   const elements = new Map();
   const element = () => ({textContent:'', className:'', innerHTML:'', addEventListener(){},
     querySelectorAll(){return [];}, classList:{toggle(){},add(){},remove(){}}, setAttribute(){}});
   const storage = new Map();
-  const ctx = vm.createContext({location:{pathname:'/rotation-board',search:'?personal=1'}, Date, console, URL, URLSearchParams,
+  const ctx = vm.createContext({location:{pathname:'/rotation-board',search:personal?'?personal=1':''}, Date, console, URL, URLSearchParams,
     localStorage:{getItem(){return null;}},
     sessionStorage:{setItem(k,v){storage.set(k,v);},getItem(k){return storage.get(k);},removeItem(k){storage.delete(k);}},
     AbortController, encodeURIComponent, setTimeout:()=>0, clearTimeout(){},
@@ -23,6 +23,7 @@ function context({realScheduling=false}={}) {
   vm.runInContext(fs.readFileSync(path.join(root,'rotation-common.js'),'utf8'),ctx);
   vm.runInContext(fs.readFileSync(path.join(root,'rotation-task-presentation.js'),'utf8'),ctx);
   vm.runInContext(fs.readFileSync(path.join(root,'rotation-workflow.js'),'utf8'),ctx);
+  vm.runInContext(fs.readFileSync(path.join(root,'rotation-forecast.js'),'utf8'),ctx);
   vm.runInContext(fs.readFileSync(path.join(root,'rotation.js'),'utf8'),ctx);
   vm.runInContext(`
     const productionRtApi=rtApi;
@@ -49,7 +50,7 @@ async function main() {
     assert.match(html,/员工2.*原岗位 A · 出口/s);
     assert.match(html,/入口岗依次推进/);
     vm.runInContext('RT.data.clock.minute=485;',c);
-    assert.match(vm.runInContext('memberView()',c),/data-member-act="depart" disabled/);
+    assert.match(vm.runInContext('memberView()',c),/data-member-act="depart"[^>]*\bdisabled\b/);
     vm.runInContext(`RT.data.confirmations=[{minute:490,action:'depart',line:'A',post:'入口',source:'screen',
       assignment:{mode:'chain',why:'推下班',targetName:'员工2',targetLine:'A',targetPost:'原出口'}}];
       RT.data.person.assign.targetPost='新岗位';`,c);
@@ -61,7 +62,7 @@ async function main() {
       RT.load=async()=>{throw new Error('view unavailable');};
       confirmRotation(RT.data.person,'depart','/api/rotation-board/me/act');`,c);
     assert.equal(await c.run(),true);
-    assert.equal(vm.runInContext('RT.pendingConfirmation',c),null);
+    assert.equal(vm.runInContext('RT.pendingConfirmations.size',c),0);
     assert.ok(c.messages.some(x=>x.message.includes('确认成功')));
   }
   {
@@ -70,21 +71,21 @@ async function main() {
       confirmRotation(RT.data.person,'depart','/api/rotation-board/me/act');`,c);
     assert.equal(await c.run(),false);
     assert.equal(vm.runInContext('confirmationBlocked()',c),true);
-    const saved=vm.runInContext('RT.pendingConfirmation.token',c);
+    const saved=vm.runInContext('[...RT.pendingConfirmations.keys()][0]',c);
     assert.equal(saved,'a'.repeat(64));
     vm.runInContext(`reads=[]; rtApi=productionRtApi;
       fetch=async path=>{reads.push(path);return {ok:true,json:async()=>({confirmed:true,result:{}})};};`,c);
     await vm.runInContext('checkPendingConfirmation()',c);
     assert.equal(c.writes,1,'Result verification must not repeat the mutation');
     assert.match(c.reads[0],/^\/api\/rotation-board\/confirmation\?token=/);
-    assert.equal(vm.runInContext('RT.pendingConfirmation',c),null);
+    assert.equal(vm.runInContext('RT.pendingConfirmations.size',c),0);
   }
   {
     const c=context();
     vm.runInContext(`rtApi=async()=>{const e=new Error('安排已更新');e.status=409;throw e;};
       confirmRotation(RT.data.person,'depart','/api/rotation-board/me/act');`,c);
     await c.run();
-    assert.equal(vm.runInContext('RT.pendingConfirmation',c),null);
+    assert.equal(vm.runInContext('RT.pendingConfirmations.size',c),0);
     assert.equal(vm.runInContext('RT.modalOpen',c),false);
   }
   {
@@ -152,12 +153,32 @@ async function main() {
     `,c);
     assert.equal(await c.run(),true);
     assert.equal(c.writes,0);
-    assert.equal(vm.runInContext('RT.pendingConfirmation',c),null);
+    assert.equal(vm.runInContext('RT.pendingConfirmations.size',c),0);
     vm.runInContext(`storePendingConfirmation({token:'a'.repeat(64),pid:'1',date:'2026-10-11'});`,c);
     await vm.runInContext('checkPendingConfirmation()',c);
     assert.equal(c.writes,0,'Yesterday’s receipt must not keep today’s confirmations locked');
     assert.equal(vm.runInContext('confirmationBlocked()',c),false);
     assert.ok(c.messages.some(x=>x.message.includes('联系主管核对当日记录')));
+  }
+  {
+    const c=context({personal:false});
+    vm.runInContext(`
+      RT.data.person=null;
+      const pendingA={token:'a'.repeat(64),pid:'1',date:RT.data.clock.date};
+      const pendingB={token:'b'.repeat(64),pid:'2',name:'员工2',date:RT.data.clock.date};
+      storePendingConfirmation(pendingA);storePendingConfirmation(pendingB);
+      rtApi=async path=>{
+        if(path.includes(pendingA.token))throw new Error('read unavailable');
+        return {confirmed:true,result:{action:'depart',token:pendingB.token,line:'B',post:'入口',
+          task:{routeChange:{previous_line:'A',line:'B',waiting_predecessors:[]}}}};
+      };
+    `,c);
+    assert.equal(vm.runInContext('JSON.parse(sessionStorage.getItem(pendingStorageKey)).length',c),2);
+    await vm.runInContext('checkPendingConfirmation()',c);
+    assert.equal(vm.runInContext('pendingFor("1")&&!pendingFor("2")',c),true);
+    assert.equal(vm.runInContext('JSON.parse(sessionStorage.getItem(pendingStorageKey)).length',c),1);
+    const list=vm.runInContext("document.getElementById('rtReceiptList').innerHTML",c);
+    assert(list.includes('员工2')&&list.includes('已上岗 · B线 · 入口')&&list.includes('原预计 A，现调整为 B。'));
   }
   console.log('rotation confirmation: mobile UI, snapshots, unknown results, conflicts and response ordering passed');
 }

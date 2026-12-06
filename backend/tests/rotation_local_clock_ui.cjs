@@ -64,11 +64,6 @@ async function main(){try{
     const personal=await member.newPage();personal.on('pageerror',e=>errors.push(e.message));
     await personal.goto(base+'/?view=actionCenter');
     await personal.locator('[data-rotation-task=depart]').click();
-    // A later forecast may now select a different actual line while earlier
-    // people remain unconfirmed. Preserve the required second confirmation.
-    const changed=personal.getByRole('dialog',{name:'线路已改变，请重新确认',exact:true});
-    await Promise.race([changed.waitFor(),personal.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor()]);
-    if(await changed.isVisible())await changed.locator('[data-modal-confirm]').click();
     await personal.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor();
     assert.equal((await ok(await member.request.get(base+'/api/rotation-board/me'))).person.state,'onpost');
     assert.notEqual((await state()).day.persons.find(p=>p.pid===ids[1]).state,'onpost');

@@ -46,11 +46,12 @@ async function main(){try{
     }finally{await display.close();}
     assert(await page.locator('[data-f-board="'+seated+'"]').locator('..').evaluate(el=>el.classList.contains('rt-can-board')));
     await page.locator('[data-f-board="'+seated+'"]').click();
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',seated);
     assert.equal((await board()).persons.find(p=>p.pid===seated).state,'onpost');
     const head=page.locator('[data-f-head=A]');
-    const previousTime=await head.locator('.rt-sort-time').innerText();
+    const currentLine=(await board()).lines.find(l=>l.id==='A');
+    const previousTime=await page.evaluate(value=>forecastClock(value),currentLine.sortAt);
+    await head.locator('.rt-sort-time').filter({hasText:previousTime}).waitFor();
     await head.click({button:'right'});
     await page.getByRole('button',{name:'修改排序时间',exact:true}).click();
     await page.locator('[name=time]').fill('00:00:01');
@@ -103,27 +104,29 @@ async function main(){try{
     ]);
     await ok(placed);
     await page.waitForFunction(pid=>RT.data.day.lines[0].posts[0].occ===pid,dragPid);
-    // An open confirmation may be rerouted repeatedly, never executed on the
-    // old line, and must name the immediately preceding route each time.
+    // The click submits the displayed forecast; a concurrent header edit uses the actual route.
     const reviewPid=person.pid;
     await post({action:'break_time',pid:reviewPid,remaining:0});await page.evaluate(()=>RT.load());
     const before=(await board()).persons.find(p=>p.pid===reviewPid),original=before.assign.line,other=original==='A'?'B':'A';
+    let attempts=0;
+    await page.route('**/api/rotation-board/act',async route=>{
+      const body=route.request().postDataJSON();
+      assert.equal(body.confirmation_token,before.confirmationTokens.depart);
+      attempts++;
+      if(attempts<=2){
+        const next=attempts===1?other:original,previous=attempts===1?original:other;
+        assert.equal(body.expected_line,previous);
+        await post({action:'sort_time',line:previous,time:'23:59:00'});await post({action:'sort_time',line:next,time:'00:00:00'});
+      }
+      await route.continue({postData:JSON.stringify({...body,use_current_route:false})});
+    },{times:3});
     await page.locator('[data-f-board="'+reviewPid+'"]').click();
-    await post({action:'sort_time',line:original,time:'23:59:00'});await post({action:'sort_time',line:other,time:'00:00:00'});
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
-    await page.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
-    assert.equal((await board()).persons.find(p=>p.pid===reviewPid).state,'rest');
-    await post({action:'sort_time',line:other,time:'23:59:00'});await post({action:'sort_time',line:original,time:'00:00:00'});
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
-    await page.waitForFunction(previous=>document.getElementById('rtModal').textContent.includes('原预计 '+previous),other);
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
-    await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',reviewPid);
-    // Expiration while the modal is open closes the stale confirmation rather
-    // than leaving an executable-looking dialog above the exception pool.
-    await post({action:'pool',pid:reviewPid,pool:'rest'});await post({action:'break_time',pid:reviewPid,remaining:0});await page.evaluate(()=>RT.load());
-    await page.locator('[data-f-board="'+reviewPid+'"]').click();
-    await ok(await request.post(base+'/__fixture/rotation-clock',{data:{action:'jump',minutes:1}}));await page.evaluate(()=>RT.load());
+    await page.waitForFunction(({pid,line})=>RT.data.day.lines.find(l=>l.id===line).posts.some(p=>p.occ===pid),{pid:reviewPid,line:original});
+    assert.equal(attempts,3,'One click follows two successive legacy previews');
     assert.equal(await page.getByRole('dialog').count(),0);
+    // Expiration still removes the action and places the person in the exception pool.
+    await post({action:'pool',pid:reviewPid,pool:'rest'});await post({action:'break_time',pid:reviewPid,remaining:0});await page.evaluate(()=>RT.load());
+    await ok(await request.post(base+'/__fixture/rotation-clock',{data:{action:'jump',minutes:1}}));await page.evaluate(()=>RT.load());
     assert.equal((await board()).persons.find(p=>p.pid===reviewPid).state,'exception');
     assert.equal(await page.locator('[data-f-board="'+reviewPid+'"]').count(),0);
     // The working day and live clock continue after midnight; readiness and
@@ -136,7 +139,7 @@ async function main(){try{
     assert.equal(await page.evaluate(()=>RT.data.clock.date),'2026-10-04');
     const liveMinute=await page.evaluate(()=>{const paused=RT.data.clock.paused,fetched=RT.fetchedAt;RT.data.clock.paused=false;RT.fetchedAt=Date.now()-1000;const value=nowMin();RT.data.clock.paused=paused;RT.fetchedAt=fetched;return value;});
     assert(liveMinute>=1445&&liveMinute<1446,'overnight live clock '+liveMinute);
-    await page.locator('[data-f-board="'+reviewPid+'"]').click();await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.locator('[data-f-board="'+reviewPid+'"]').click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',reviewPid);
     await page.locator('[data-f-add]').first().click();
     assert.equal(await page.locator('[name=start_day_offset]').inputValue(),'1');

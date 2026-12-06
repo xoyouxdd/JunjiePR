@@ -256,7 +256,7 @@ function weekSide(){
   const field=(label,inner)=>`<label>${label}${inner}</label>`;
   const reason=weekReasons.includes(c.reason)?c.reason:'自定义';
   side.innerHTML=`<h3>${esc(s.doc.people[pid].name)} · ${weekDay(day)}</h3><small>${esc(pid)}</small>`+(s.token?
-    field('班次',`<input data-wfield="shift" value="${esc(c.shift)}">`)+field('当日状态',`<select data-wfield="mark">${opts([['','无标记'],...['病假','放休','出圈'].map(x=>[x,x])],c.mark)}</select>`)+
+    field('班次',`<textarea data-wfield="shift" rows="2">${esc(c.shift)}</textarea>`)+field('当日状态',`<select data-wfield="mark">${opts([['','无标记'],...['病假','放休','出圈'].map(x=>[x,x])],c.mark)}</select>`)+
     (c.mark==='出圈'?field('出圈事由',`<select id="wk-reason">${opts([...weekReasons,'自定义'].map(x=>[x,x]),reason)}</select>`)+(reason==='自定义'?field('自定义事由',`<input data-wfield="reason" value="${esc(c.reason)}">`):'')+field('出圈时段',`<select id="wk-time">${opts([['all','全天'],['timed','指定时间']],c.from?'timed':'all')}</select>`)+(c.from?field('开始',`<input type="time" data-wfield="from" value="${esc(c.from)}">`)+field('结束（选填）',`<input type="time" data-wfield="until" value="${esc(c.until)}">`):''):'')+
     field('每日班表备注',`<input data-wfield="note" placeholder="每日班表与看板备注" value="${esc(c.note)}">`)+(c.mark?'<button id="wk-clear">取消状态标记</button>':''):
     `<p>${weekText(c)}</p>`)+weekLogHtml(weekHistory(pid,day));

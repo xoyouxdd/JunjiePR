@@ -111,7 +111,7 @@ def pending_formal_steps(db, employee_no, home_attraction_id):
                 continue
             assignment = person.get('assign')
             early = S.settings_of(cfg)['departEarly']
-            if person['state'] in ('walkback', 'pending') or (
+            if F.can_reenter(person, minute) or person['state'] in ('walkback', 'pending') or (
                 person['state'] == 'ready' and assignment and minute >= max(
                     person.get('readyAt') or minute, assignment.get('notBefore', 0), assignment.get('departAt', 1440) - early
                 )
