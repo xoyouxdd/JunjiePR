@@ -55,6 +55,8 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     for(const width of [320,390,430,768,1440]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,engine+' inbox overflow '+width);}
     const shots=process.env.ROTATION_FORMAL_SCREENSHOTS;
     if(shots){await page.locator('#toast.show').waitFor({state:'hidden'});fs.mkdirSync(shots,{recursive:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(shots,engine+'-formal-todo.png'),fullPage:true});}
+    // Leave the old live page before changing its session through the fixture API.
+    await page.goto('about:blank');
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710010',password:'formal-fixture-2026'}})).ok());
     await page.goto(base+'/rotation-board');await page.locator('.rt-line').first().waitFor();
     assert.equal(await page.locator('[data-tab=records]').count(),0);assert.equal(await page.locator('[data-tab=settings]').count(),0);
@@ -93,6 +95,8 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     await page.getByRole('button',{name:'确认结束',exact:true}).click();
     await page.waitForFunction(()=>RT.data.day.lines[0].posts[0].mode101.phase==='return');
     await page.locator('.rt-mode101-fixed').waitFor({state:'detached'});
+    // Leave the old live page before changing its session through the fixture API.
+    await page.goto('about:blank');
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710020',password:'formal-fixture-2026'}})).ok());
     await page.goto(base+'/rotation-board');await page.locator('[data-tab=settings]').click();await page.locator('#settingsForm').waitFor();
     assert.equal(await page.locator('[data-reset]:visible').count(),0);assert.equal(await page.locator('#rtClockBar').isVisible(),false);
