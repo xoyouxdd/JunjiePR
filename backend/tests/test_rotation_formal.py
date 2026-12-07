@@ -244,12 +244,13 @@ def test_live_settings_only_publish_affected_personal_tasks():
             short_shift = state['persons']['9710010']
             short_shift.update(start=state['lastTick'] - 300, end=state['lastTick'] + 90)
             S.save_day(db, row, state)
-    before = dict(runtime.personal_versions)
 
     with TestClient(app) as manager, TestClient(app) as member:
         login(manager, '9710040')
         login(member, '9710000')
         assert ok(member.get('/api/rotation-board/me'))['person']['mealEligible']
+        # The initial personal read can publish a committed clock/forecast update.
+        before = dict(runtime.personal_versions)
         change = {'settings': {'mealThreshold': 1500}}
         assert manager.put('/api/rotation-board/config', json={**change, 'late_shifts': None}).status_code == 400
         assert runtime.personal_versions == before

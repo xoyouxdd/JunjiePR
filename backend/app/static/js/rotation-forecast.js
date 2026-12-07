@@ -495,7 +495,9 @@ function forecastPostSchedule(line,open,selectedIndex=null){
     const i=selectedIndex??Number(form.elements.i.value),post=L.posts[i];
     const addTime=cancelTime(post);
     closeOptions.hidden=Boolean(addTime);
-    submit.textContent=addTime?'取消待加岗':'确定';
+    const submitLabel=addTime?'取消待加岗':'确定';
+    // Keep the pressed button's text node when blurring the time field in WebKit.
+    if(submit.textContent!==submitLabel)submit.textContent=submitLabel;
     if(addTime){
       submit.disabled=false;
       summary.textContent=`将取消 ${addTime} 的加岗计划，岗位保留。`;

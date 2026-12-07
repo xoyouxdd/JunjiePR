@@ -1,6 +1,6 @@
 [
   {"version": "2026.12.07.1", "date": "2026-12-07", "status": "candidate", "items": [
-    {"summary": "轮岗待办刷新与看板操作", "detail": "按个人订阅轮岗待办变化，减少无关刷新。优化休息区排序、岗位操作入口和大屏平板布局。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+    {"summary": "轮岗待办刷新与看板操作", "detail": "按个人订阅轮岗待办变化，减少无关刷新。优化休息区排序、岗位操作入口和大屏平板布局。修复部分浏览器填写定时撤岗时间后首次点击确定未提交的问题。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
   ]},
   {"version": "2026.12.06.3", "date": "2026-12-06", "status": "candidate", "items": [
     {"summary": "轮岗上岗前核对路线", "detail": "看板、大屏和个人待办先显示预计路线。确认前若路线变化，系统会显示新路线并请操作者重新确认。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
