@@ -30,13 +30,18 @@ function screenSections(day, pools) {
   for (const key of ['meal','rest']) {
     const section = sections.get(key);
     ready.push(...section.people.filter(p => p.canDepart));
-    section.people = screenOrder(section.people.filter(p => !p.canDepart &&
-      (!checkinIds.has(p.pid) || key === 'rest' && plannedRestLabel(p))), p => p.readyAt ?? p.start);
+    section.people = section.people.filter(p => !p.canDepart &&
+      (!checkinIds.has(p.pid) || key === 'rest' && plannedRestLabel(p)));
+    if (key === 'meal' || !section.people.some(p => p.boardingOrder != null)) {
+      screenOrder(section.people, p => p.readyAt ?? p.start);
+    }
   }
   const other = sections.get('other');
   other.people = other.people.filter(p => !checkinIds.has(p.pid));
   sections.set('checkin', {title:'班前签到',people:screenOrder(checkin,p => p.start)});
-  sections.set('ready', {title:'待上岗',people:screenOrder(ready,p => p.task?.deadlineAt)});
+  const readyPeople = ready.some(p => p.boardingOrder != null)
+    ? sortBoardingQueue(ready) : screenOrder(ready, p => p.task?.deadlineAt);
+  sections.set('ready', {title:'待上岗',people:readyPeople});
   sections.set('pending', {title:'待确认休息',people:screenOrder(sections.get('pending').people,p => p.walkbackSince)});
   sections.set('exception', {title:'已超时',people:screenOrder(sections.get('exception').people,p => p.exception?.at)});
   return sections;
@@ -153,6 +158,22 @@ function renderScreenCountdowns(n) {
   }
 }
 
+function alignScreenPostRows(lines) {
+  if (getComputedStyle(lines).getPropertyValue('--screen-fallback-rows').trim() !== '1') return;
+  const heading = '--screen-fallback-heading-height';
+  const post = '--screen-fallback-post-height';
+  lines.style.removeProperty(heading);
+  lines.style.removeProperty(post);
+  let headingHeight = 0, postHeight = 0;
+  for (const row of lines.querySelectorAll('.rt-line-head, .rt-post')) {
+    const height = row.getBoundingClientRect().height;
+    if (row.classList.contains('rt-post')) postHeight = Math.max(postHeight, height);
+    else headingHeight = Math.max(headingHeight, height);
+  }
+  lines.style.setProperty(heading, `${Math.ceil(headingHeight)}px`);
+  lines.style.setProperty(post, `${Math.ceil(postHeight)}px`);
+}
+
 RT.render = () => {
   if (!RT.data||RT.editingPost) return;
   RT.mode101StatusAllowed = true;
@@ -180,6 +201,7 @@ RT.render = () => {
     for (const badge of lines.querySelectorAll('.rt-screen-slot-marks .rt-badge')) {
       badge.style.setProperty('--screen-mark-length',String(Math.max(1,Array.from(badge.textContent.trim()).length)));
     }
+    alignScreenPostRows(lines);
   }
   replaceScreenRegion($app.querySelector('.rt-screen-priority'),screenPriority.map(key => screenPool(key,sections.get(key),n,key==='exception'?undefined:limit)).join(''));
   replaceScreenRegion($app.querySelector('.rt-screen-secondary'),screenSecondary.map(key => screenPool(key,sections.get(key),n)).join(''));
@@ -194,6 +216,15 @@ for (const media of [screenWide, screenFiveAcross]) {
   if (media.addEventListener) media.addEventListener('change',renderScreenResize);
   else media.addListener(renderScreenResize);
 }
+
+let resizeFrame;
+window.addEventListener('resize', () => {
+  cancelAnimationFrame(resizeFrame);
+  resizeFrame = requestAnimationFrame(() => {
+    const lines = $app.querySelector('.rt-screen-live .rt-lines');
+    if (lines) alignScreenPostRows(lines);
+  });
+});
 
 RT.load = async () => {
   await loadLive(`${rotationScreenApi}/state`);

@@ -101,7 +101,8 @@ function detailText(item) {
   if(item.type==='manual_swap'&&d.fromLine)parts.push('从 '+[d.fromLine,d.fromPost].filter(Boolean).join(' · '));
   if(item.type==='line_change')parts.push(d.active?'启用':'停用');
   if((item.type==='post_schedule'||item.type==='post_create')&&typeof d.open==='boolean'){
-    parts.push((d.open?'安排加岗':'安排撤岗')+(Number.isFinite(d.effective_at)?' · '+recordTime(d.effective_at):''));
+    if(Number.isFinite(d.cancelled_open_at))parts.push('取消待加岗 · 原定 '+recordTime(d.cancelled_open_at));
+    else parts.push((d.open?'安排加岗':'安排撤岗')+(Number.isFinite(d.effective_at)?' · '+recordTime(d.effective_at):''));
   }
   if(item.type==='mode101_target')parts.push(d.target===null?'标记为待下线':d.target_name?'标记应到岗位：'+d.target_name:'修改应到岗位标记');
   if(item.type==='forecast_timeout')parts.push('到截止时间仍未确认上岗');

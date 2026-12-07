@@ -110,6 +110,8 @@ def advance(db, cfg, row, state, target):
         changed = any((eng.preparing_shift_end(p, t) and not eng.preparing_shift_end(p, previous))
                       or (F.can_check_in(eng, p, t) != F.can_check_in(eng, p, previous))
                       or (F.preparing_shift_start(p, t) and not F.preparing_shift_start(p, previous))
+                      or (F.can_reenter(p, t) != F.can_reenter(p, previous))
+                      or (p.get('assign') and previous < max(F.readiness(p), p['assign'].get('notBefore', 0)) <= t)
                       or (batch_presentation(eng, p, t)['notice'] != batch_presentation(eng, p, previous)['notice'])
                       for p in eng.P.values())
     if not changed and state['status'] == 'live' and any(p.get('batchResult') for p in eng.P.values()):
@@ -190,11 +192,11 @@ def batch_presentation(eng, p, now):
     return {'current': bool(current), 'notice': bool(current and now < until), 'at': at, 'expiresAt': until}
 
 
-def notices(eng, now):
+def notices(eng, now, *, person=None):
     if eng.d.get('status') != 'live':
         return {}
     out = {}
-    for p in eng.P.values():
+    for p in (person,) if person is not None else eng.P.values():
         state = p['state']
         a = p.get('assign')
         if F.can_check_in(eng, p, now) and not F.attendance_recorded(p):
@@ -256,7 +258,7 @@ def scheduled_value(body, key):
     return at, text
 
 
-def person_view(eng, p, now):
+def person_view(eng, p, now, *, include_meal_options=True):
     from app.rotation import service as S
     L, i = eng.find_post(p['pid']) if p['state'] == 'onpost' else (None, None)
     task = F.task_view(eng, p, now) if eng.d['status'] == 'live' else None
@@ -311,9 +313,23 @@ def person_view(eng, p, now):
             'morningRest': F.morning_rest(p) and now < F.MORNING_REST_END,
             'preparing': preparing,
             'continuousMinutes': max(0, now - p['continuousStart']) if p.get('continuousStart') is not None and L else 0,
-            'mealEligible': eng.meal_eligible(p), 'mealOptions': eng.meal_options(p, now),
+            'mealEligible': eng.meal_eligible(p), 'mealOptions': eng.meal_options(p, now) if include_meal_options else None,
             'confirmationTokens': {a: F.token(eng, p, a) for a in actions},
             'assign': S.assignment_view(eng, p, task) if p.get('assign') else None}
+
+
+def rank_boarding_queue(people):
+    def order(person):
+        planned_at = person['boardingAt']
+        available_at = F.readiness(person) if planned_at is None else planned_at
+        return (not person['canDepart'], planned_at is None, round(available_at * 60, 6), F.candidate_order(person))
+
+    for person in people:
+        planned = person['task'] or person['previewAssign']
+        allowed_at = planned.get('allowedAt', person['start']) if planned else None
+        person['boardingAt'] = max(F.readiness(person), allowed_at) if allowed_at is not None else None
+    for index, person in enumerate(sorted(people, key=order)):
+        person['boardingOrder'] = index
 
 
 def add_person(db, eng, body, now, actor, identity=None):
@@ -440,7 +456,6 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
                            expected_opening=body.get('expected_opening', F.UNSPECIFIED_ROUTE),
                            expected_route=body.get('expected_route', F.UNSPECIFIED_ROUTE))
         if result.get('line_changed'):
-            S.save_day(db, row, eng.d)
             return result
     elif act in ('arrive', 'reenter'):
         choice = body.get('meal_choice') or 'rest'
@@ -578,13 +593,16 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         eng.h.log(act, actor, None, L['id'], post['name'], {'position': i + 1})
     elif act in ('post', 'post_create'):
         from app.rotation.engine import rotation_end
+        cancel_opening = S.action_boolean(body, 'cancel_opening') if 'cancel_opening' in body else False
         if act == 'post_create':
+            if cancel_opening:
+                raise ActionError('新建岗位不能取消待加岗')
             L, i = eng.line(body.get('line')), body.get('i')
             post = S.E.add_line_post(eng.d, L, i, body.get('name'))
             opened = True
         else:
             L, i, post = eng.post(body.get('line'), body.get('i'))
-            if body.get('post_key') is not None and body['post_key'] != post.get('key'):
+            if (cancel_opening or body.get('post_key') is not None) and body.get('post_key') != post.get('key'):
                 raise S.ConfirmationConflict('岗位顺序已变化，请重新选择')
             opened = S.action_boolean(body, 'open')
         close_mode = body.get('close_mode')
@@ -595,7 +613,24 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
                 raise ActionError('请选择顺推或直接去休息区')
             if not post.get('open'):
                 raise S.ConfirmationConflict('岗位已撤，请刷新看板')
-        if opened:
+        cancelled_at = None
+        if cancel_opening:
+            if opened or body.get('closeAt') or close_mode is not None:
+                raise ActionError('取消待加岗不能同时安排开撤岗时间或顺推')
+            if post.get('open') or post.get('openExpired') or not F.scheduled_opening(post):
+                raise S.ConfirmationConflict('待加岗安排已变化，请刷新看板')
+            if post.get('draftHold') or post.get('occ'):
+                raise S.ConfirmationConflict('岗位已有人员或定岗安排，请刷新看板')
+            cancelled_at = S.E._m(post['openAt'])
+            if S.E.reserved_post_pid(eng.d, L['id'], i):
+                slot = f"{L['id']}#{i}"
+                for kind in ('crew', 'seven'):
+                    eng.d['plan'][kind].pop(slot, None)
+            F.close_post(eng, L, i, now, actor, update_sort=False)
+            post.update(openAt=None, opened=True, closeAt=None)
+            for key in ('closeMode', 'resumeOpen', 'resumeScheduled'):
+                post.pop(key, None)
+        elif opened:
             at, time_text = scheduled_value(body, 'openAt') if body.get('openAt') else (now, None)
             if at < now - F.EPS or at >= rotation_end(eng.d):
                 raise ActionError('加岗时间须在当前时间至轮岗结束之前')
@@ -632,9 +667,12 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
                     if body.get('expected_closure') != plan['signature']:
                         raise S.ConfirmationConflict('撤岗顺推路线已变化，请刷新看板后重新确认')
                 F.withdraw_post(eng, L, i, now, actor, close_mode, plan)
+        detail = {'open': opened, 'position': i + 1,
+                  'effective_at': at if opened or body.get('closeAt') else now}
+        if cancelled_at is not None:
+            detail['cancelled_open_at'] = cancelled_at
         eng.h.log('post_create' if act == 'post_create' else 'post_schedule',
-                   actor, None, L['id'], post['name'], {'open': opened, 'position': i + 1,
-                   'effective_at': at if opened or body.get('closeAt') else now})
+                   actor, None, L['id'], post['name'], detail)
     elif act == 'line':
         L = eng.line(body.get('line'))
         from app.rotation import daily as D

@@ -87,12 +87,12 @@ def _contexts(db,no,day=None):
     return out
 
 
-def pending_formal_steps(db, employee_no, home_attraction_id):
+def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=None):
     """Count committed tasks using the same formal workday and clock as the personal board."""
     from app.rotation import forecast as F, service as S
     from app.rotation.namespace import FORMAL_TABLES
     with formal_scope(db):
-        aids = {choice['id'] for choice in _contexts(db, employee_no)}
+        aids = {choice['id'] for choice in _contexts(db, employee_no)} if attraction_ids is None else set(attraction_ids)
         if home_attraction_id:
             aids.add(home_attraction_id)
         count = 0

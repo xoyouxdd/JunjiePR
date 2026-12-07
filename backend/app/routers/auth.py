@@ -38,7 +38,7 @@ def user_payload(db: Session, user: V2User) -> dict:
         return {'id':user.id,'name':user.name,'employee_no':user.employee.employee_no,
                 'attraction_name':user.employee.attraction.name,'rotation_entry':True,
                 'rotation_temporary':True,'must_change_password':False,'permissions':[]}
-    from app.announcements import grant_config, summary as announcement_summary
+    from app.announcements import grant_config, committed_summary as announcement_summary
     announcement_access = grant_config(db, user.id)
     announcement_counts = announcement_summary(db, user)
     leader = current_leader_for_employee(db, user.id)

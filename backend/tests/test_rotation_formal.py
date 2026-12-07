@@ -233,6 +233,33 @@ def test_running_legacy_day_keeps_board_and_receipts_read_only(rule_version):
             S.save_day(db, S.day_row(db, aid, work_date), current)
 
 
+def test_live_settings_only_publish_affected_personal_tasks():
+    aid = seed_today()
+    with SessionLocal() as db:
+        db.info['rotation_formal'] = True
+        runtime = runtime_for(db)
+        with S.transaction(db):
+            row = S.day_row(db, aid, date.today().isoformat())
+            state = S.day_state(row)
+            short_shift = state['persons']['9710010']
+            short_shift.update(start=state['lastTick'] - 300, end=state['lastTick'] + 90)
+            S.save_day(db, row, state)
+    before = dict(runtime.personal_versions)
+
+    with TestClient(app) as manager, TestClient(app) as member:
+        login(manager, '9710040')
+        login(member, '9710000')
+        assert ok(member.get('/api/rotation-board/me'))['person']['mealEligible']
+        change = {'settings': {'mealThreshold': 1500}}
+        assert manager.put('/api/rotation-board/config', json={**change, 'late_shifts': None}).status_code == 400
+        assert runtime.personal_versions == before
+
+        ok(manager.put('/api/rotation-board/config', json=change))
+        assert not ok(member.get('/api/rotation-board/me'))['person']['mealEligible']
+        assert runtime.personal_versions['9710000'] > before.get('9710000', 0)
+        assert runtime.personal_versions.get('9710010', 0) == before.get('9710010', 0)
+
+
 def test_personal_confirmation_updates_shared_formal_board_without_touching_sandbox():
     aid=seed_today()
     with TestClient(app) as cm,TestClient(app) as tr,TestClient(app) as other:
@@ -540,7 +567,10 @@ def test_formal_daily_prestart_sync_and_opening_freeze_keep_manager_permission(m
         assert len(personal['syncEpoch'])==32
         assert personal['person']['continuousStart']==435
         assert personal['person']['state']=='onpost'
-        assert personal['person']==next(p for p in started['persons'] if p['pid']=='9710000')
+        board_person=next(p for p in started['persons'] if p['pid']=='9710000')
+        queue_fields={'boardingAt','boardingOrder'}
+        assert queue_fields <= board_person.keys()
+        assert personal['person']=={key:value for key,value in board_person.items() if key not in queue_fields}
         assert personal['line']==next(line for line in started['lines'] if line['id']==personal['person']['line'])
         live_post=next(post for post in personal['line']['posts'] if post['occ']=='9710000')
         ok(manager.post('/api/rotation-board/act',json={'action':'rename_post','post_key':live_post['key'],'name':'现场测试新岗位'}))

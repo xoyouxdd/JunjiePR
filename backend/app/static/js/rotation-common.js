@@ -601,7 +601,7 @@ function connectLive() {
   try { RT.pendingConfirmation = JSON.parse(sessionStorage.getItem(formalRotation?'formalRotation.pendingConfirmation':'rotation.pendingConfirmation') || 'null'); } catch (_) { /* No persisted request. */ }
   const startPolling = () => { if (!poll) poll = setInterval(scheduleLoad, 5000); };
   if (!window.EventSource) { RT.sync = 'polling'; startPolling(); renderSyncStatus(); checkPendingConfirmation(); return; }
-  const stream = screenRotation ? `${rotationScreenApi}/stream` : '/api/rotation-board/stream';
+  const stream = screenRotation ? `${rotationScreenApi}/stream` : `/api/rotation-board/stream${personalRotation?'?personal=1':''}`;
   const source = new EventSource(portalPath(stream));
   source.onopen = () => {
     // Discard reads started before reconnect, even if their old version is higher.
@@ -740,7 +740,7 @@ function rotationSevenBadge(person, planned = false){
     ? '<span class="rt-badge p7">7点</span>' : '';
 }
 function pendingAddTime(post){
-  return !post.openExpired&&!post.open&&!post.opened&&post.openAt?post.openAt:null;
+  return post.scheduledOpening!==false&&!post.openExpired&&!post.open&&!post.opened&&post.openAt?post.openAt:null;
 }
 function rotationLineCollapsed(line){
   return line.id==='E'&&!line.active;

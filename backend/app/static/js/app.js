@@ -119,7 +119,7 @@ async function initializeApp(){
     installPageBindHint();
     renderUserBadge();
     renderTabs();
-    void refreshActionBadge();
+    if(state.tab!=='actionCenter')void refreshActionBadge();
     await render();
     void showReleaseAnnouncement().catch(error=>toast(error.message||'更新公告加载失败',true));
   }catch(error){

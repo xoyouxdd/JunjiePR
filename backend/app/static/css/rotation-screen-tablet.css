@@ -183,6 +183,18 @@
     font-size: clamp(10px, .72vw, 14px);
     line-height: 1;
   }
+  @supports not (grid-template-rows: subgrid) {
+    .rotation-screen .rt-screen-live .rt-lines { --screen-fallback-rows: 1; }
+    .rotation-screen .rt-screen-live .rt-line {
+      display: grid;
+      align-content: start;
+      row-gap: 2px;
+      border: 0;
+      background: transparent;
+    }
+    .rotation-screen .rt-screen-live .rt-line-head { min-height: var(--screen-fallback-heading-height, 0px); }
+    .rotation-screen .rt-screen-live .rt-post { min-height: var(--screen-fallback-post-height, 0px); }
+  }
 }
 
 @media (orientation: portrait) and (min-width: 560px) and (max-width: 1499px),

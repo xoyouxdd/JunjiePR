@@ -60,6 +60,8 @@ class Runtime:
         self.sync_epoch = uuid4().hex
         self.cache: dict[tuple[int, str], tuple[int, dict]] = {}
         self.projections: dict[tuple, tuple[tuple, dict]] = {}
+        self.personal_views: dict[tuple[int, str], dict] = {}
+        self.personal_versions: dict[str, int] = {}
 
     def bump(self):
         self.version += 1
@@ -84,7 +86,7 @@ def transaction(db: Session):
         if _TRANSACTION_KEY in db.info:
             yield
             return
-        pending = {"days": {}, "changed": False}
+        pending = {"days": {}, "personal_views": {}, "people": set(), "changed": False}
         db.info[_TRANSACTION_KEY] = pending
         try:
             yield
@@ -96,11 +98,21 @@ def transaction(db: Session):
             for key, saved in pending["days"].items():
                 if saved is None:
                     RUNTIME.cache.pop(key, None)
+                    pending["people"].update(RUNTIME.personal_views.pop(key, {}))
                 else:
                     version, serialized = saved
                     RUNTIME.cache[key] = (version, json.loads(serialized))
             if pending["changed"]:
                 RUNTIME.bump()
+                for key, (before, after) in pending["personal_views"].items():
+                    pending["people"].update(pid for pid in before.keys() | after.keys() if before.get(pid) != after.get(pid))
+                    RUNTIME.personal_views[key] = after
+                for attraction in {key[0] for key in pending["personal_views"]}:
+                    days = sorted((key for key in RUNTIME.personal_views if key[0] == attraction), reverse=True)
+                    for expired in days[2:]:
+                        RUNTIME.personal_views.pop(expired)
+                for pid in pending["people"]:
+                    RUNTIME.personal_versions[pid] = RUNTIME.version
         finally:
             db.info.pop(_TRANSACTION_KEY, None)
 
@@ -589,20 +601,68 @@ def retired_draft(state: dict) -> bool:
     return state['status'] == 'draft' and state.get('ruleVersion') != 2
 
 
+def personal_update_views(state, settings, now, hooks):
+    """Compare what a personal page can show, excluding its locally ticking timer."""
+    if state['status'] == 'draft':
+        return {}
+    if state.get('ruleVersion') != 2:
+        return {pid: (state['status'], person) for pid, person in state['persons'].items()}
+
+    from app.rotation import forecast as F
+    from app.rotation.forecast_service import person_view
+
+    eng = E.Engine(dict(state), settings, hooks)
+    eng._read_projection = {}
+    lines = {line['id']: line for line in lines_view(eng, now=now)}
+    views = {}
+    for pid, person in eng.P.items():
+        meal_control = person['state'] in F.WAITING_TO_REST or F.can_reenter(person, now)
+        view = person_view(eng, person, now, include_meal_options=meal_control)
+        view.pop('continuousMinutes', None)
+        task = view['task']
+        if task and state.get('forecastPausedAt') is not None and task['deadlineAt'] >= now:
+            task['deadlineAt'] = round(task['deadlineAt'] - now, 5)
+        line = person.get('line') or (person.get('assign') or {}).get('line')
+        views[pid] = (state['status'], state.get('confirmationEpoch'), view, lines.get(line))
+    return views
+
+
+def stage_personal_updates(db, row, state, settings, now, *, previous_settings=None):
+    published = db.info[_TRANSACTION_KEY]['personal_views']
+    day_key = (row.attraction_id, row.work_date)
+    hooks = DbHooks(db, row.attraction_id, row.work_date)
+    if day_key in published:
+        before = published[day_key][0]
+    elif previous_settings is not None:
+        before = personal_update_views(state, previous_settings, now, hooks)
+    else:
+        before = runtime_for(db).personal_views.get(day_key)
+        if before is None:
+            # A restart loses the cached view, but published tasks still have a baseline.
+            prior = day_state(row) if row.state_json and row.status in ('live', 'ended') else None
+            before = personal_update_views(prior, settings, float(prior.get('lastTick', 240)), hooks) if prior else {}
+    published[day_key] = before, personal_update_views(state, settings, now, hooks)
+
+
 def save_day(db: Session, row: RotationDay, state: dict, *, notify: bool = True) -> None:
     if state.get('ruleVersion') == 2 and state['status'] in ('draft', 'live'):
         from app.rotation.opening_op import prepare
         prepare(db, state)
     state.setdefault("confirmationEpoch", uuid4().hex)
+    pending = db.info[_TRANSACTION_KEY]
+    day_key = (row.attraction_id, row.work_date)
+    if notify and state['status'] in ('live', 'ended'):
+        settings = settings_of(load_config(db, row.attraction_id))
+        now = float(state.get('lastTick', 240))
+        stage_personal_updates(db, row, state, settings, now)
     row.state_json = _dumps(state)
     row.status = state["status"]
     row.version += 1
     row.updated_at = datetime.now()
     if notify and state['status'] in ('live','ended'):
         from app.rotation.daily import capture_snapshot
-        capture_snapshot(db,row.attraction_id,state,settings_of(load_config(db,row.attraction_id)),float(state.get('lastTick',240)))
-    pending = db.info[_TRANSACTION_KEY]
-    pending["days"][(row.attraction_id, row.work_date)] = (row.version, row.state_json)
+        capture_snapshot(db, row.attraction_id, state, settings, now)
+    pending["days"][day_key] = (row.version, row.state_json)
     pending["changed"] = pending["changed"] or notify
 
 
@@ -796,7 +856,7 @@ def lines_view(eng: E.Engine, *, line_id: str | None = None, now: float | None =
 
 def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *, committed_only: bool = False, state=None) -> dict:
     from app.rotation.forecast import closure_previews
-    from app.rotation.forecast_service import person_view
+    from app.rotation.forecast_service import person_view, rank_boarding_queue
     from app.rotation.manual import fingerprint
     if state is None:
         state = day_state(row, use_cache=not committed_only)
@@ -814,6 +874,8 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
     eng, _ = engine_for(db, cfg, row, state)
     eng._read_projection = projection
     from app.rotation import daily as D
+    persons = [person_view(eng, p, now) for p in state['persons'].values()]
+    rank_boarding_queue(persons)
     result = {
         "date": state["date"], "status": state["status"],
         "ruleVersion": state.get('ruleVersion', 1),
@@ -823,7 +885,7 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
         "timeoutCases": [],
         "timeoutWaitingMatch": [],
         "lines": lines_view(eng, now=now),
-        "persons": [person_view(eng, p, now) for p in state["persons"].values()],
+        "persons": persons,
         "completedShiftBatches": state.get("completedShiftBatches", {}),
         "off": off_people_view(db, row.attraction_id, state),
         "rosterSickPoolMoves": state['status'] == 'live',
@@ -979,12 +1041,12 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
     out['taskWorkflow'] = bool(state.get('taskWorkflow'))
     current_rules = state.get('ruleVersion') == 2
     if current_rules:
-        from app.rotation.forecast_service import person_view
+        from app.rotation.forecast_service import notices as published_notices, person_view
         if not committed_only and "confirmationEpoch" not in state:
             save_day(db, row, state, notify=False)
         eng, _ = engine_for(db, cfg, row, state)
         eng._read_projection = {} if committed_only else _read_projection_cache(db, cfg, row, minute)
-        desired = desired_notices(eng, minute)
+        desired = published_notices(eng, minute, person=p)
         current_notices = []
         for notice, view in zip(notices, out['notices']):
             if notice.status == 'open':
@@ -1131,7 +1193,8 @@ def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
         if row.status != "live":
             raise ActionError("今天的轮岗还没有发布")
         expected = body.get('expected_snapshot')
-        if act in {'post_transfer', 'post_create', 'post_delete', 'mode101', 'mode101_target', 'mode101_swap'} and not expected:
+        if not expected and (act in {'post_transfer', 'post_create', 'post_delete', 'mode101', 'mode101_target', 'mode101_swap'}
+                             or act == 'post' and body.get('cancel_opening') is True):
             raise ConfirmationConflict('请刷新看板后重新确认岗位安排')
         if expected:
             from app.rotation.manual import fingerprint

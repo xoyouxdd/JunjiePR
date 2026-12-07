@@ -35,7 +35,7 @@ const flush=()=>new Promise(setImmediate);
   let badge=0,task=0;
   const a=ctx.subscribeRotationUpdates(()=>badge++),b=ctx.subscribeRotationUpdates(()=>task++);
   await flush();assert.equal(streams.length,1,'Tasks and badge share one connection');
-  assert.equal(streams[0].url,'/api/rotation-board/stream');
+  assert.equal(streams[0].url,'/api/rotation-board/stream?personal=1');
   streams[0].onmessage({data:'10'});assert.equal(badge,1);assert.equal(task,1);
   for(const fn of timers.values())fn();assert.equal(task,1,'No fallback poll while connected');
   streams[0].onerror();for(const fn of timers.values())fn();assert.equal(task,2);

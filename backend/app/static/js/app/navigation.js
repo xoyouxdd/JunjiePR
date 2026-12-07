@@ -253,9 +253,9 @@ function syncAppBadge(total){
 }
 
 let actionBadgeRequest=0;
+let rotationBadgeRequest=0,rotationBadge=null,actionBadgeBase=null;
 
-function setActionBadge(total,todoCount){
-  ++actionBadgeRequest;
+function paintActionBadge(total,todoCount){
   state.actionBadgeTotal=Math.max(0,Number(total)||0);
   document.querySelectorAll('[data-action-center-badge]').forEach(badge=>{
     badge.textContent=state.actionBadgeTotal>99?'99+':String(state.actionBadgeTotal);
@@ -270,10 +270,29 @@ function setActionBadge(total,todoCount){
   syncAppBadge(state.actionBadgeTotal);
 }
 
+function rotationBadgeRead(){return {account:state.me?.id,sequence:++rotationBadgeRequest};}
+
+function applyRotationBadge(count,read){
+  if(!state.me||!Number.isInteger(count)||count<0||read.account!==state.me.id)return;
+  if(rotationBadge?.account!==read.account||read.sequence>=rotationBadge.sequence)rotationBadge={...read,count};
+  if(actionBadgeBase?.account===read.account){
+    paintActionBadge(actionBadgeBase.total+rotationBadge.count,actionBadgeBase.todo+rotationBadge.count);
+  }
+}
+
+function setActionBadge(total,data,read){
+  ++actionBadgeRequest;
+  if(!data){paintActionBadge(total);return;}
+  const rotation=Number(data.items?.find(item=>item.type==='rotation_step')?.count||0);
+  actionBadgeBase={account:state.me?.id,total:total-rotation,todo:Number(data.total||0)-rotation};
+  applyRotationBadge(rotation,read);
+}
+
 async function fetchActionBadge(){
   if(state.me?.rotation_temporary)return;
   if(!state.me||!menuItems().some(([id])=>id==='actionCenter'))return;
   const request=++actionBadgeRequest;
+  const read=rotationBadgeRead();
   const employeeId=state.me.id;
   const isUpgradeReviewer=state.me.role_code==='GSM'&&has('DEDUCTION_ALL');
   try{
@@ -284,13 +303,18 @@ async function fetchActionBadge(){
     ]);
     if(request!==actionBadgeRequest||state.me?.id!==employeeId)return;
     const todoCount=Number(data.total||0);
-    setActionBadge(todoCount+(upgradeData.items||[]).length+(upgradeData.notices||[]).length+(recoveryData.items||[]).length,todoCount);
+    setActionBadge(todoCount+(upgradeData.items||[]).length+(upgradeData.notices||[]).length+(recoveryData.items||[]).length,data,read);
     if(data.announcement_counts)setAnnouncementBadge(data.announcement_counts);
     return data;
   }catch(_){/* A badge refresh must never interrupt the existing page workflow. */}
 }
 
 const refreshActionBadge=coalescedRefresh(fetchActionBadge);
+const refreshRotationBadge=coalescedRefresh(async()=>{
+  const read=rotationBadgeRead();
+  const result=await api('/api/rotation-board/todo-count',{viewScoped:false});
+  applyRotationBadge(result.rotation_todo_count,read);
+});
 let rotationBadgeIdentity=null,stopRotationBadge=null;
 
 function syncRotationBadge(){
@@ -298,7 +322,7 @@ function syncRotationBadge(){
   if(identity===rotationBadgeIdentity)return;
   stopRotationBadge?.();stopRotationBadge=null;rotationBadgeIdentity=identity;
   if(identity!==null)stopRotationBadge=subscribeRotationUpdates(()=>{
-    if(state.me?.id===identity)void refreshActionBadge();
+    if(state.me?.id===identity&&!document.querySelector('[data-rotation-live]'))void refreshRotationBadge();
   });
 }
 
@@ -435,4 +459,4 @@ function renderTabs() {
 
 function gotoTab(tab){state.tab=tab;renderTabs();render();}
 
-export { gotoTab, menuItems, mickeyHeadPath, mobilePrimaryIds, navIcon, refreshActionBadge, renderTabs, renderUserBadge, setActionBadge, updateIdentityMemberCount };
+export { applyRotationBadge, gotoTab, menuItems, mickeyHeadPath, mobilePrimaryIds, navIcon, refreshActionBadge, renderTabs, renderUserBadge, rotationBadgeRead, setActionBadge, updateIdentityMemberCount };

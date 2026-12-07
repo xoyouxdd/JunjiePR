@@ -30,7 +30,7 @@ with SessionLocal() as db:
     cm = db.query(Role).filter_by(code='CM').one()
     original = db.query(Employee).filter_by(employee_no='9710000').one()
     password_hash = db.query(UserAccount).filter_by(employee_id=original.id).one().password_hash
-    for i in range(1, 15):
+    for i in range(1, 30 if os.environ.get('FZ_ROTATION_REFRESH_LOAD') else 15):
         pid = f'9721{i:04}'
         employee = Employee(employee_no=pid, name=f'批量员工{i}', attraction_id=aid,
                             is_active=True, hired_on='2026-01-01')
@@ -108,6 +108,37 @@ def trigger():
         state = S.day_state(row)
         assert state['persons']['9710000']['state'] == 'onpost'
     return {'commit_ms': (perf_counter() - started) * 1000}
+
+
+@app.post('/__fixture/prepare-refresh-load')
+def prepare_refresh_load():
+    if not os.environ.get('FZ_ROTATION_REFRESH_LOAD'):
+        return {'ready': False}
+    prepare()
+    with SessionLocal() as db:
+        db.info['rotation_formal'] = True
+        with S.transaction(db):
+            row = S.day_row(db, aid, date.today().isoformat())
+            state = S.day_state(row)
+            eng, _ = S.engine_for(db, S.load_config(db, aid), row, state)
+            from app.rotation import forecast as F
+            for i in range(30):
+                pid = '9710000' if i == 0 else f'9721{i:04}'
+                p = eng.P[pid]
+                p.pop('batchCheckedInFor', None)
+                if i < 6:
+                    p.update(start=435, role='rotation', manualPaused=False, exception=None)
+                    F.pool(eng, pid, 'rest', Clock.minute, 'test', remaining=0 if i < 2 else 2.55)
+                else:
+                    p.update(start=945)
+            for line in state['lines'][:2]:
+                post = line['posts'][-1]
+                F.pool(eng, post['occ'], 'pending', Clock.minute, 'test')
+            F.plan(eng, Clock.minute)
+            assert all(eng.P[pid].get('assign') for pid in ('9710000', '97210001'))
+            S.sync_notices(db, aid, state, eng, Clock.minute)
+            S.save_day(db, row, state)
+    return {'ready': True}
 
 
 @app.post('/__fixture/push-to-rest')

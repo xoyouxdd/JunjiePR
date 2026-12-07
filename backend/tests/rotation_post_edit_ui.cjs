@@ -30,6 +30,7 @@ async function main(){try{
     await page.locator('[data-f-post="A#0"]').dblclick();await page.getByRole('textbox',{name:'岗位名称',exact:true}).fill('取消的名字');await page.getByRole('textbox',{name:'岗位名称',exact:true}).press('Escape');
     assert.equal(renameWrites,1);assert.equal((await board()).lines[0].posts[0].name,name);
     await page.locator('[data-f-post="A#0"]').dblclick();await page.getByRole('textbox',{name:'岗位名称',exact:true}).press('Enter');assert.equal(renameWrites,1);
+    await page.locator('[data-f-post="A#0"]').press('F2');await page.getByRole('textbox',{name:'岗位名称',exact:true}).press('Escape');
     const dropOnSlot=async(sourceSelector,slot)=>{
       await page.waitForFunction(()=>!RT.loading&&!RT.modalOpen&&!RT.editingPost&&!RT.dragging&&!RT.submitting);
       const snapshot=(await board()).forecastSnapshot;
@@ -81,6 +82,10 @@ async function main(){try{
         await mobile.goto(base+'/rotation-board');
         const left=mobile.locator('[data-f-slot="A#0"]');
         const dialog=mobile.getByRole('dialog'),input=await touchContext.newCDPSession(mobile);
+        await left.locator('[data-f-post]').tap();
+        await dialog.getByRole('heading',{name:'撤岗',exact:true}).waitFor();
+        assert.equal(await dialog.locator('select[name=i]').count(),0);
+        await dialog.getByRole('button',{name:'取消',exact:true}).tap();
         async function fingerDrag(handle,{hold=0,cancel=false}={}){
           const source=left.locator(handle);
           await source.waitFor();

@@ -30,6 +30,13 @@ from app.routers.rotation_screen import can_manage_screen_accounts
 _request_gates = WeakKeyDictionary()
 
 
+def rotation_request_gates():
+    loop = asyncio.get_running_loop()
+    if loop not in _request_gates:
+        _request_gates[loop] = asyncio.Semaphore(4), asyncio.Semaphore(3)
+    return _request_gates[loop]
+
+
 class RotationRoute(APIRoute):
     async def handle(self, scope, receive, send):
         # Wait before resolving auth/database dependencies, and hold the slot
@@ -38,8 +45,11 @@ class RotationRoute(APIRoute):
         # short, released sessions rather than one per long-lived stream.
         if scope['path'].endswith('/stream'):
             return await super().handle(scope, receive, send)
-        loop = asyncio.get_running_loop()
-        gate = _request_gates.setdefault(loop, asyncio.Semaphore(4))
+        gate, readers = rotation_request_gates()
+        if scope['method'] in ('GET', 'HEAD'):
+            # Refresh traffic may occupy three slots. Confirmations need a free slot.
+            async with readers, gate:
+                return await super().handle(scope, receive, send)
         async with gate:
             return await super().handle(scope, receive, send)
 
@@ -71,12 +81,14 @@ def board_attraction_id(db, user):
 def can_enter(user, db=None):
     if user.rotation_temporary: return True
     if set(user.role_codes) & MANAGERS: return True
+    if (set(user.role_codes) & ROLES and user.employee.attraction_id
+            and user.employee.attraction and user.employee.attraction.active
+            and user.employee.attraction.employee_circle):
+        return True
     if db is not None:
         from app.rotation.participation import contexts
         if contexts(db,user.employee.employee_no):return True
-    return bool(set(user.role_codes) & ROLES and user.employee.attraction_id
-                and user.employee.attraction and user.employee.attraction.active
-                and user.employee.attraction.employee_circle)
+    return False
 
 
 def formal_db(db: Session = Depends(get_db)):
@@ -215,7 +227,7 @@ def update_rotation_contacts(payload: contacts.ContactOrder, db: Session = Depen
 
 @router.get('/me')
 def me(attraction_id: int | None = None, db: Session = Depends(formal_db), user: V2User = Depends(staff)):
-    from app.rotation.participation import personal_scope
+    from app.rotation.participation import pending_formal_steps, personal_scope
     member_no = user.employee.employee_no
     member_identity = identity(user)
     member_capabilities = capabilities(user, db)
@@ -226,12 +238,21 @@ def me(attraction_id: int | None = None, db: Session = Depends(formal_db), user:
     try:
         aid, choices = personal_scope(db, user, attraction_id)
         data = call(S.committed_member_payload, db, aid, member_no)
+        data['rotation_todo_count'] = pending_formal_steps(db, member_no, user.employee.attraction_id,
+                                                          attraction_ids=[choice['id'] for choice in choices])
     finally:
         db.rollback()
     member_identity['attraction_name'] = next(c['name'] for c in choices if c['id'] == aid)
     data.update(capabilities=member_capabilities, identity=member_identity,
                 attraction_id=aid, rotation_circles=choices)
     return data
+
+
+@router.get('/todo-count')
+def todo_count(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
+    from app.rotation.participation import pending_formal_steps
+
+    return {'rotation_todo_count': pending_formal_steps(db, user.employee.employee_no, user.employee.attraction_id)}
 
 
 @router.post('/me/act')
@@ -484,6 +505,12 @@ def save_config(payload: dict, db: Session = Depends(formal_db), user: V2User = 
                 after_settings = S.settings_of(cfg)
                 detail['setting_keys'] = sorted(key for key in S.E.DEFAULT_SETTINGS
                                                 if before_settings.get(key) != after_settings.get(key))
+                if detail['setting_keys']:
+                    day, now = clock
+                    row = S.day_row(db, aid, day)
+                    if row and row.status == 'live':
+                        state = S.day_state(row)
+                        S.stage_personal_updates(db, row, state, after_settings, now, previous_settings=before_settings)
             if payload.get('lines') is not None:
                 lines = S.lines_of(cfg)
                 detail.update(line_count=len(lines), post_count=sum(len(line['posts']) for line in lines))
@@ -679,7 +706,7 @@ def person_insights(employee_no: str, start: str, end: str, db: Session = Depend
 
 
 @router.get('/stream')
-async def stream(request: Request):
+async def stream(request: Request, personal: bool = False):
     from starlette.concurrency import run_in_threadpool
 
     def check_access():
@@ -687,17 +714,36 @@ async def stream(request: Request):
         with SessionLocal() as db:
             fresh=current_user(request,db)
             if not can_enter(fresh,db): raise HTTPException(403,'没有轮岗权限')
-            return fresh.id,board_attraction_id(db,fresh)
+            return fresh.id, fresh.employee.employee_no if personal else board_attraction_id(db, fresh)
 
-    identity=await run_in_threadpool(check_access)
+    async def checked_identity():
+        gate, readers = rotation_request_gates()
+        async with readers, gate:
+            return await run_in_threadpool(check_access)
+
+    identity = await checked_identity()
     async def events():
-        last=None;idle=0
+        last = None
+        idle = 0
+        checked_at = asyncio.get_running_loop().time()
+        runtime = runtime_for(formal=True)
         while not await request.is_disconnected():
-            try:
-                if await run_in_threadpool(check_access)!=identity: break
-            except HTTPException: break
-            version=runtime_for(formal=True).version
-            if last!=version: last=version;idle=0;yield f'data: {version}\n\n'
-            elif idle>=15: idle=0;yield ': ping\n\n'
-            await asyncio.sleep(1);idle+=1
+            version = f'{runtime.sync_epoch}:{runtime.personal_versions.get(identity[1], 0)}' if personal else runtime.version
+            now = asyncio.get_running_loop().time()
+            if (last is not None and last != version) or now - checked_at >= 10:
+                try:
+                    if await checked_identity() != identity:
+                        break
+                except HTTPException:
+                    break
+                checked_at = now
+            if last != version:
+                last = version
+                idle = 0
+                yield f'data: {version}\n\n'
+            elif idle >= 15:
+                idle = 0
+                yield ': ping\n\n'
+            await asyncio.sleep(1)
+            idle += 1
     return StreamingResponse(events(),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})

@@ -25,7 +25,8 @@ const listeners=new Set();
 let source=null,fallback=null,heartbeat=null,channel=null,connected=false;
 let owner=null,release=null,electing=false,generation=0,lastSignal=0,lastVersion=null;
 let suspended=false;
-const channelName='fz-rotation-version:'+portalPath('/api/rotation-board/stream');
+const personalStream=portalPath('/api/rotation-board/stream?personal=1');
+const channelName='fz-personal-rotation-version:'+personalStream;
 const notify=reason=>{
   if(suspended||document.hidden)return;
   for(const listener of [...listeners]){
@@ -50,7 +51,7 @@ function elect(){
     if(suspended||!lock||epoch!==generation||!listeners.size)return;
     const token={};owner=token;
     try{
-      const stream=new EventSource(portalPath('/api/rotation-board/stream'));source=stream;
+      const stream=new EventSource(personalStream);source=stream;
       stream.onmessage=event=>{
         if(suspended||owner!==token)return;
         connected=true;lastVersion=event.data;lastSignal=Date.now();
@@ -95,10 +96,10 @@ function startTransport(){
   heartbeat=setInterval(()=>{
     if(suspended||epoch!==generation)return;
     if(owner)broadcast('heartbeat');
-    else if(!connected||Date.now()-lastSignal>3500)elect();
+    else if(!rotationUpdatesConnected())elect();
   },1000);
   fallback=setInterval(()=>{
-    if(!suspended&&epoch===generation&&(!connected||!owner&&Date.now()-lastSignal>3500))notify('poll');
+    if(!suspended&&epoch===generation&&!rotationUpdatesConnected())notify('poll');
   },5000);
 }
 
@@ -116,6 +117,8 @@ function pageShow(){
   if(listeners.size){startTransport();notify('visible');}
   else detachLifecycle();
 }
+
+export function rotationUpdatesConnected(){return !suspended&&connected&&(!!owner||Date.now()-lastSignal<=3500);}
 
 export function subscribeRotationUpdates(listener){
   const subscription=reason=>listener(reason);

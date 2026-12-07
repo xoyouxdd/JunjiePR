@@ -194,7 +194,7 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
         actionable_count = pending_formal_steps(db, user.employee.employee_no, user.employee.attraction_id)
         if actionable_count:items.append(action_center_item('rotation_step','本人轮岗待确认',actionable_count,'rotationTest','warning','确认班前已到、待上岗或待休息（吃饭），同步对应景点圈轮岗看板。'))
 
-    from app.announcements import summary as announcement_summary
+    from app.announcements import committed_summary as announcement_summary
     from app.learning import approval_rows
     learning_pending = len(approval_rows(db, user))
     if learning_pending:

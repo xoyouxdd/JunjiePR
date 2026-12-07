@@ -62,6 +62,38 @@ async function testScreenWithOlderSharedScripts(browser,origin){
     assert(await page.locator('.rt-screen-live [data-f-slot]').count()>0);
   }finally{await page.close();}
 }
+async function testScreenWithoutSubgrid(browser,origin){
+  const page=await browser.newPage({viewport:{width:2000,height:1200},hasTouch:true,isMobile:true});
+  try{
+    await page.route('**/rotation-screen-tablet.css*',async route=>{
+      const response=await route.fetch();
+      const body=(await response.text())
+        .replaceAll('@supports (grid-template-rows: subgrid)','@supports (display: invalid-test-value)')
+        .replaceAll('@supports not (grid-template-rows: subgrid)','@supports (display: grid)');
+      await route.fulfill({response,body});
+    });
+    await page.goto(`${origin}/`);
+    const lines=page.locator('.rt-lines');
+    await lines.locator('.rt-post').first().waitFor();
+    const aligned=async()=>{
+      const layout=await lines.evaluate(group=>{
+        const rows=[...group.querySelectorAll('.rt-post')];
+        const heights=rows.map(row=>row.offsetHeight);
+        const firstPosts=[...group.querySelectorAll('.rt-line')].slice(0,4)
+          .map(line=>line.querySelector('.rt-post').getBoundingClientRect().top);
+        return {heights,firstPosts,bottom:Math.max(...rows.map(row=>row.getBoundingClientRect().bottom))};
+      });
+      assert.equal(layout.heights.length,48);
+      assert.equal(new Set(layout.heights).size,1,`Unequal fallback post heights: ${layout.heights}`);
+      assert(Math.max(...layout.firstPosts)-Math.min(...layout.firstPosts)<1,'Post rows must start at the same height');
+      return layout.bottom;
+    };
+    assert(await aligned()<=1200,'All 48 posts should fit in the iPad viewport');
+    await page.setViewportSize({width:1700,height:1050});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await aligned();
+  }finally{await page.close();}
+}
 async function testScreenRecoversFromInitialFailure(browser,origin){
   const page=await browser.newPage();
   let release, first=true;
@@ -124,7 +156,7 @@ async function main(){
   const origin=await screen.start(preview?18112:0);
   if(preview){console.log(`Tablet layout preview: ${origin}/`);return;}
   let browser;
-  try{browser=await chromium.launch({channel:'msedge',headless:true});await testAssignedMorningCheckIn(browser);await testScreenWithOlderSharedScripts(browser,origin);await testScreenRecoversFromInitialFailure(browser,origin);fs.mkdirSync(out,{recursive:true});for(const [width,height] of [[1920,1080],[1280,800],[1366,1024],[1180,820],[1024,768],[1000,600],[800,1280],[600,1000],[390,844]]){
+  try{browser=await chromium.launch({channel:'msedge',headless:true});await testAssignedMorningCheckIn(browser);await testScreenWithOlderSharedScripts(browser,origin);await testScreenWithoutSubgrid(browser,origin);await testScreenRecoversFromInitialFailure(browser,origin);fs.mkdirSync(out,{recursive:true});for(const [width,height] of [[1920,1080],[1280,800],[1366,1024],[1180,820],[1024,768],[1000,600],[800,1280],[600,1000],[390,844]]){
     const page=await browser.newPage({viewport:{width,height}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(`${origin}/`);
     await page.locator('.rt-screen-live .rt-line').first().waitFor();
     assert.equal(await page.locator('.rt-line').count(),9);

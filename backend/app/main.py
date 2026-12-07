@@ -33,6 +33,7 @@ from app.security import SECURITY_HEADERS, request_is_https, request_origin_root
 from app.runtime_environment import environment_kind, environment_label, validate_runtime_paths
 from app.recognition_timing import RecognitionTimingMiddleware
 from app.request_timing import RequestTimingMiddleware
+from app.workbench_reads import WorkbenchReadGate
 from app.static_compression import StaticTextGZipMiddleware
 from app.http_utils import client_ip
 
@@ -43,6 +44,7 @@ from app.http_utils import client_ip
 
 app = FastAPI(title="FZ团队工作台", version=APP_VERSION)
 app.add_middleware(RecognitionTimingMiddleware)
+app.add_middleware(WorkbenchReadGate)
 app.add_middleware(RequestTimingMiddleware)
 app.add_middleware(StaticTextGZipMiddleware)
 

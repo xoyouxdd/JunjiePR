@@ -89,13 +89,15 @@ async function main(){try{
       element.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer}));
       return {modal:document.querySelector('#rtModal h3')?.textContent,toast:document.getElementById('toast')?.textContent};
     },{source,selector:targetSelector});
+    const confirmPoolMove=page.getByRole('button',{name:'确认移动',exact:true});
+    await dropPerson('[data-f-slot="A#0"] [data-f-drag="'+dragPid+'"]','[data-f-pool=rest]');
     const [rested]=await Promise.all([
       page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/api/rotation-board/act')&&response.request().postDataJSON()?.action==='pool'),
-      dropPerson('[data-f-slot="A#0"] [data-f-drag="'+dragPid+'"]','[data-f-pool=rest]'),
+      confirmPoolMove.click(),
     ]);
     await ok(rested);
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='rest',dragPid);
-    await page.waitForFunction(()=>!RT.submitting);
+    await confirmPoolMove.waitFor({state:'hidden'});
     const placement=await dropPerson('[data-f-pool=rest] [data-f-drag="'+dragPid+'"]','[data-f-slot="A#0"]');
     assert.equal(placement.modal,'现场安排',JSON.stringify(placement));
     await page.locator('[name=place_mode]').selectOption('swap');
@@ -193,13 +195,23 @@ async function main(){try{
     const sickTotal=boardTotals.locator('[data-rotation-total=sick]');
     assert.equal(await sickTotal.innerText(),'2');
     await dropPerson('[data-f-pool=away] [data-f-drag="9100008"]','[data-f-pool=rest]');
+    assert.equal(await sickTotal.innerText(),'2');
+    await confirmPoolMove.click();
     await page.locator('[data-f-pool=rest] [data-f-person="9100008"]').waitFor();
+    await confirmPoolMove.waitFor({state:'hidden'});
     assert.equal(await sickTotal.innerText(),'1');
     await page.locator('[data-f-pool=away] [data-f-person="9100009"]').click();
     await page.getByLabel('目标池').selectOption('meal');
     await page.locator('[name=start]').fill('07:30');
     await page.locator('[name=end]').fill('16:30');
-    await page.getByRole('button',{name:'确定',exact:true}).click();
+    const next=page.getByRole('button',{name:'下一步',exact:true});
+    await next.click();
+    await page.getByRole('dialog').getByRole('button',{name:'取消',exact:true}).click();
+    assert.equal(await page.locator('[name=start]').inputValue(),'07:30');
+    assert.equal(await page.locator('[name=end]').inputValue(),'16:30');
+    assert.equal(await page.getByLabel('目标池').inputValue(),'meal');
+    await next.click();
+    await confirmPoolMove.click();
     await page.locator('[data-f-pool=meal] [data-f-person="9100009"]').waitFor();
     assert.equal(await sickTotal.innerText(),'0');
     await post({action:'add_person',temporary:true,name:'批次时间验证',start:'13:30',end:'22:00'});
@@ -216,8 +228,43 @@ async function main(){try{
     const entryStamp=page.locator('[data-f-person="'+assigned.pid+'"] .rt-post-entry-time');
     await entryStamp.filter({hasText:'轮岗 13:27:05'}).waitFor();
     await page.locator('[data-f-head="'+assigned.line+'"] .rt-sort-time').filter({hasText:'13:27:05'}).waitFor();
+
+    const [first,second]=(await board()).persons.filter(p=>p.state==='onpost'&&p.start===435);
+    assert(first&&second,'Fixture needs two rest-queue participants');
+    for(const [p,remaining] of [[first,12],[second,5]]){
+      await post({action:'pool',pid:p.pid,pool:'rest'});
+      await post({action:'break_time',pid:p.pid,remaining});
+    }
+    const queueDisplay=await browser.newContext();
+    try{
+      await ok(await queueDisplay.request.post(base+'/api/login',{data:{employee_no:'6666666',password:'1243'}}));
+      const screen=await queueDisplay.newPage();
+      screen.on('pageerror',e=>errors.push(e.message));
+      await screen.goto(base+'/rotation/screen');
+      await Promise.all([page,screen].map(view=>view.waitForFunction(()=>RT.sync==='live')));
+      const waitOrder=(view,selector,expected)=>view.waitForFunction(({selector,expected,names})=>{
+        const actual=[...document.querySelectorAll(selector)].map(node=>node.textContent.trim()).filter(name=>names.includes(name));
+        return actual.join('|')===expected.join('|');
+      },{selector,expected,names:[first.name,second.name]},{timeout:4500});
+      const boardQueue='[data-f-pool=rest] .rt-forecast-name strong';
+      const screenRest='#screen-pool-rest .rt-forecast-name strong';
+      const screenQueue=`#screen-pool-ready .rt-forecast-name strong,${screenRest}`;
+      const waitBoth=expected=>Promise.all([waitOrder(page,boardQueue,expected),waitOrder(screen,screenQueue,expected)]);
+      await waitBoth([second.name,first.name]);
+
+      await page.locator('[data-f-person="'+first.pid+'"]').click();
+      await page.getByRole('button',{name:'修改餐休剩余时间',exact:true}).click();
+      await page.locator('[name=remaining]').fill('2');
+      await page.getByRole('button',{name:'确定',exact:true}).click();
+      await waitBoth([first.name,second.name]);
+
+      await batchClock({action:'jump',minutes:2.5});
+      await screen.locator('#screen-pool-ready [data-f-board="'+first.pid+'"]').waitFor({timeout:4500});
+      await waitOrder(screen,screenRest,[second.name]);
+      await waitBoth([first.name,second.name]);
+    }finally{await queueDisplay.close();}
     assert.deepEqual(errors,[]);
-    console.log(engine+': forecast, individual execution, head edit, responsive widths, sick leave corrections, batch entry clock PASS');
+    console.log(engine+': forecast, individual execution, head edit, responsive widths, sick leave corrections, batch entry clock, live rest queue on both screens PASS');
     await context.close();await browser.close();browser=null;
   }
 }finally{if(browser)await browser.close();if(server){server.kill();await new Promise(r=>server.once('exit',r));}}}

@@ -509,13 +509,18 @@ def payload(db, user, announcement, version, detail=False):
     return result
 
 
-def summary(db, user):
-    sync_current(db)
+def committed_summary(db, user):
     pending = db.query(AnnouncementDelivery).filter_by(employee_id=user.id, status="pending").count()
     messages = db.query(AnnouncementNotification).filter_by(employee_id=user.id, read_at=None).count()
     from app.v2_models import AnnouncementResponsibilityHandover
     batches = db.query(AnnouncementResponsibilityHandover).filter_by(to_id=user.id, status="pending").all()
     linked = {id for b in batches for id in unpack(b.handover_ids_json)}
     handovers = len(batches) + db.query(AnnouncementHandover).filter_by(to_id=user.id, status="pending").filter(AnnouncementHandover.id.notin_(linked)).count()
-    db.commit()
     return {"pending": pending, "messages": messages, "handovers": handovers, "total": pending+messages+handovers}
+
+
+def summary(db, user):
+    sync_current(db)
+    counts = committed_summary(db, user)
+    db.commit()
+    return counts

@@ -6,7 +6,7 @@ import { mountExportTasks } from './export-tasks.js';
 import { confirmModal } from './dialogs.js';
 import { esc } from './format.js';
 import { mountGuestRewards, openGuestLetters } from './guest-letters.js';
-import { menuItems, navIcon, refreshActionBadge, renderTabs, setActionBadge } from './navigation.js';
+import { menuItems, navIcon, refreshActionBadge, renderTabs, rotationBadgeRead, setActionBadge } from './navigation.js';
 import { workItemDetailsHtml } from './records.js';
 import { bindUpgradeReviewActions, upgradeReviewWorkspace, bindUpgradeRecoveryActions, renderInlineReview, upgradeRecoveryCards } from './reviews.js';
 import { app, has, state } from './state.js';
@@ -229,6 +229,7 @@ function mountRecognitionDetail(host,initial,request,closeDetail,hasRotationTask
 
 async function renderActionCenter(openPane){
   const request=beginViewRequest();
+  const badgeRead=rotationBadgeRead();
   const isUpgradeReviewer=state.me.role_code==='GSM'&&has('DEDUCTION_ALL');
   const [data,upgradeData,recoveryData]=await Promise.all([api('/api/action-center'),isUpgradeReviewer?api('/api/deduction-upgrades/pending'):Promise.resolve({items:[]}),api('/api/deduction-upgrades/recovery')]);
   if(!request.isCurrent())return;
@@ -236,7 +237,6 @@ async function renderActionCenter(openPane){
   const reviewCount=upgradeItems.filter(row=>row.reviewer_id===state.me.id).length+(upgradeData.notices||[]).length+recoveryItems.length;
   const total=Number(data.total||0)+reviewCount;
   const overdueReminder=reviewOverdueReminder(Number(data.overdue_review_reminder||0));
-  setActionBadge(total);
   if(data.announcement_counts)setAnnouncementBadge(data.announcement_counts);
   const severityOrder={critical:0,warning:1,info:2};
   const visibleItems=items.filter(item=>!['rotation_step','guest_letter_reward'].includes(item.type)).sort((a,b)=>Number(!!b.strong_reminder)-Number(!!a.strong_reminder)||(severityOrder[a.severity]??3)-(severityOrder[b.severity]??3));
@@ -260,13 +260,22 @@ async function renderActionCenter(openPane){
     void mountGuestRewards(guestRewards,request);
   }
   mountExportTasks(app.querySelector('[data-workbench-exports]'));
-  mountRotationTasks(app.querySelector('[data-formal-rotation-todo]'),request,()=>void render(),app.querySelector('.workbench-columns'));
+  setActionBadge(total,data,badgeRead);
+  const refreshRotation=mountRotationTasks(app.querySelector('[data-formal-rotation-todo]'),request,app.querySelector('.workbench-columns'));
   const setPane=name=>{app.querySelectorAll('[data-action-pane]').forEach(pane=>{pane.hidden=pane.dataset.actionPane!==name;});app.querySelectorAll('[data-action-pane-tab]').forEach(button=>{const active=button.dataset.actionPaneTab===name;button.classList.toggle('primary',active);button.classList.toggle('secondary',!active);});};
   app.querySelectorAll('[data-action-pane-tab]').forEach(button=>button.onclick=()=>setPane(button.dataset.actionPaneTab));
   if(showUpgradePane&&(openPane==='review'||(!Number(data.total||0)&&(reviewCount||upgradeItems.length))))setPane('review');
   const warehouseTask=app.querySelector('[data-action-type="warehouse_followup"]')?.closest('.action-center-item');
   if(warehouseTask)app.querySelector('[data-warehouse-priority]').append(warehouseTask);
-  document.getElementById('refreshActionCenter').onclick=()=>render();
+  const refresh=document.getElementById('refreshActionCenter');
+  if(refreshRotation){
+    refresh.textContent='刷新轮岗';
+    refresh.title='刷新本人轮岗任务和待办数';
+    refresh.onclick=async()=>{
+      refresh.disabled=true;
+      try{await refreshRotation();}finally{refresh.disabled=false;}
+    };
+  }else refresh.onclick=()=>render();
   const closeDetail=button=>{const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.innerHTML='';host.hidden=true;button.textContent=button.dataset.actionDetails?'查看明细':'立即查看';button.setAttribute('aria-expanded','false');};
   app.querySelectorAll('[data-action-tab]').forEach(button=>button.onclick=async()=>{if(button.dataset.actionType==='recognition_review'&&!button.dataset.actionDetails){state.reviewFocus=true;state.tab=button.dataset.actionTab;renderTabs();render();return;}const detailTypes=new Set(['backup_health','ungrouped_employee','recognition_review','supervisor_review','overdue_review','deduction_follow_up']);if(!detailTypes.has(button.dataset.actionType)||(button.dataset.actionType==='supervisor_review'&&!button.dataset.actionDetails)){if(button.dataset.actionType==='deduction_material')state.pendingMaterialScope='all';if(button.dataset.actionType==='learning_access')state.learningApprovals=true;if(['warehouse_followup','warehouse_photo_followup'].includes(button.dataset.actionType))state.warehouseOpenTasks=true;if(button.dataset.actionTab==='announcements'){let workspace=announcementWorkspaces.get(state.me.id);if(!workspace){workspace={view:'pending',category:'',q:'',page:1,draft:null};announcementWorkspaces.set(state.me.id,workspace);}workspace.view=button.dataset.actionType==='announcement_receipt'?'pending':'messages';workspace.page=1;workspace.q='';workspace.category='';}state.tab=button.dataset.actionTab;renderTabs();render();return;}if(button.getAttribute('aria-expanded')==='true'){closeDetail(button);return;}button.disabled=true;try{const params=button.dataset.actionType==='overdue_review'?'?escalated_only=true':'';const detail=await api('/api/action-center/'+encodeURIComponent(button.dataset.actionType)+'/details'+params);if(!request.isCurrent())return;app.querySelectorAll('[data-action-tab][aria-expanded="true"]').forEach(closeDetail);const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.hidden=false;
 if(detail.type==='recognition_review'||detail.type==='supervisor_review'){

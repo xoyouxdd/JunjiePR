@@ -1,5 +1,7 @@
 'use strict';
 let forecastDrag=null;
+let forecastPostClickTimer;
+const FORECAST_POOL_LABELS={pending:'待确定休息',rest:'休息区',meal:'吃饭区',away:'圈外人员',other:'其他人员'};
 // Version 2 forecast board.
 function forecastActive(){return RT.data?.day?.ruleVersion===2;}
 function forecastOperator(){return !forecastScreen()&&typeof isManager==='function'&&isManager();}
@@ -54,7 +56,7 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
     const displayName=p&&marker?`${p.name}（${goal}）`:p?.name;
     const who=displayName||(addTime?`${addTime} 加岗`:post.openingStatus?'等待接替':'空岗');
     const status=post.openExpired?'加岗已失效':adding?(post.openingStatus?'准备加岗':'待加'):post.prearranged||p?.state==='notyet'?'预排':post.open?(p?'在岗':'空岗'):'未开岗';
-    const label=editPosts?`<button type="button" class="rt-pn" draggable="true" data-f-post="${esc(L.id)}#${i}" data-f-post-key="${esc(post.key)}" aria-label="${esc(post.name)}，双击改名，拖拽交换岗位" title="双击改名，拖拽交换岗位">${esc(post.name)}</button>`:`<span class="rt-pn">${esc(post.name)}</span>`;
+    const label=editPosts?`<button type="button" class="rt-pn" draggable="true" data-f-post="${esc(L.id)}#${i}" data-f-post-key="${esc(post.key)}" aria-label="${esc(post.name)}，开撤岗操作" aria-haspopup="dialog" title="点击操作，双击或 F2 改名，拖拽交换岗位">${esc(post.name)}</button>`:`<span class="rt-pn">${esc(post.name)}</span>`;
     const canCorrect=(manage||screen)&&!day.readOnly&&post.missedCheckIn&&p?.canCorrectCheckIn;
     const screenCheckIn=screen&&!viewOnly&&!day.readOnly&&!canCorrect&&post.pendingCheckIn&&p?.canBatchCheckIn;
     const attendanceBadge=(post.missedCheckIn||p?.missedCheckIn)&&!canCorrect
@@ -97,18 +99,24 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
   return `<div class="rt-line${L.active?'':' off'}${hideRows?' is-collapsed':''}${toggleE?' rt-screen-e-line':''}${screen?'':' rt-compact-line'}"${eRows}>${head}${rows}</div>`;
 }
 function forecastPreparing(p){return p.upcomingShift||p.state==='notyet'&&(p.canBatchCheckIn||p.batchCheckedIn);}
+function sortBoardingQueue(people){
+  return people.sort((a,b)=>(a.boardingOrder??Number.MAX_SAFE_INTEGER)-(b.boardingOrder??Number.MAX_SAFE_INTEGER));
+}
 function forecastPoolData(day){
   const posted=new Set(day.lines.flatMap(l=>l.posts.map(x=>x.occ).filter(Boolean)));
   const people=[...day.persons.filter(p=>p.state!=='onpost'&&(!posted.has(p.pid)||p.upcomingShift&&!openingShift(p))),...rosterSickPeople(day),...weeklyOffPeople(day)];
   const outside=people.filter(outsideKind),inside=people.filter(p=>!outsideKind(p));
   const pending=p=>opWaiting(p)||['pending','walkback','op'].includes(p.state);
   const rest=p=>!pending(p)&&(forecastPreparing(p)||plannedRestLabel(p)||p.state==='rest'||p.state==='ready'&&p.breakKind!=='meal');
-  const definitions=[['pending','待确定休息',pending],
-    ['meal','吃饭区',p=>p.state==='meal'||p.state==='ready'&&p.breakKind==='meal'],
-    ['rest','休息区',rest],
-    ['away','圈外人员',outsideKind],['other','其他人员',p=>!pending(p)&&!rest(p)&&['notyet','other','done','excluded'].includes(p.state)],
+  const definitions=[['pending',FORECAST_POOL_LABELS.pending,pending],
+    ['meal',FORECAST_POOL_LABELS.meal,p=>p.state==='meal'||p.state==='ready'&&p.breakKind==='meal'],
+    ['rest',FORECAST_POOL_LABELS.rest,rest],
+    ['away',FORECAST_POOL_LABELS.away,outsideKind],['other',FORECAST_POOL_LABELS.other,p=>!pending(p)&&!rest(p)&&['notyet','other','done','excluded'].includes(p.state)],
     ['exception','异常池',p=>p.state==='exception']];
-  return definitions.map(([key,title,filter])=>[key,title,key==='away'?outside:inside.filter(filter)]);
+  return definitions.map(([key,title,filter])=>{
+    const list=key==='away'?outside:inside.filter(filter);
+    return [key,title,key==='rest'?sortBoardingQueue(list):list];
+  });
 }
 
 function renderRotationTotals(container, day, now, pools) {
@@ -139,11 +147,11 @@ function renderRotationTotals(container, day, now, pools) {
   }
 }
 
-function forecastRestDetail(p, n, screenPool) {
+function forecastRestDetail(p, n, pool, screen) {
   const prefix = p.breakKind === 'meal_rest' ? '饭后休息 · ' : '';
   const duration = prefix + Math.max(0, Math.ceil((p.readyAt ?? n) - n)) + '分钟';
-  const clock = forecastClock(p.readyAt);
-  if (screenPool === 'meal' || screenPool === 'rest') {
+  const clock = forecastClock(pool==='rest'?(p.boardingAt??p.readyAt):p.readyAt);
+  if (screen && (pool === 'meal' || pool === 'rest')) {
     const minute = clock.replace(/:\d{2}$/, '');
     return `${duration}<br><span class="rt-screen-ready-at">${minute}&nbsp;可上岗</span>`;
   }
@@ -164,7 +172,7 @@ function forecastPoolCard(p,key,n,{manage=false,screen=false,viewOnly=false,assi
   const canCheckIn=confirm&&p.canBatchCheckIn&&!(screen&&key==='rest');
   const exceptionAction=!viewOnly&&key==='exception'&&p.canReportException&&p.confirmationTokens?.resolve_exception
     ?`<button type="button" class="primary" data-f-exception="${esc(p.pid)}">${forecastExceptionLabel(p)}</button>`:'';
-  const detail=screen&&ready?'':key==='away'?esc([outsideRosterDetail(p),globalThis.RotationTaskPresentation.awayTime(p,n,hm)].filter(Boolean).join(' · ')).replaceAll('\n','<br>'):opWaiting(p)?(p.state==='notyet'?`OP · ${hm(p.start)}到班`:'OP'):placement?esc(placement):upcoming?`准备上班 · 距到班 ${Math.max(0,Math.ceil(p.start-n))} 分钟`:p.awaitingShiftEntry?(ready?'准备上班 · 已到班':'准备上班 · 已到班，等待安排'):p.exception?`原预计 ${esc(p.exception.assignment?.line||'')} · ${forecastClock(p.exception.allowedAt)}可上岗 · ${forecastClock(p.exception.at)}进异常池`:rest?forecastRestDetail(p,n,screen?key:null):p.state==='notyet'?`${forecastClock(p.start)}到班`:p.state==='done'?'已下班':'';
+  const detail=screen&&ready?'':key==='away'?esc([outsideRosterDetail(p),globalThis.RotationTaskPresentation.awayTime(p,n,hm)].filter(Boolean).join(' · ')).replaceAll('\n','<br>'):opWaiting(p)?(p.state==='notyet'?`OP · ${hm(p.start)}到班`:'OP'):placement?esc(placement):upcoming?`准备上班 · 距到班 ${Math.max(0,Math.ceil(p.start-n))} 分钟`:p.awaitingShiftEntry?(ready?'准备上班 · 已到班':'准备上班 · 已到班，等待安排'):p.exception?`原预计 ${esc(p.exception.assignment?.line||'')} · ${forecastClock(p.exception.allowedAt)}可上岗 · ${forecastClock(p.exception.at)}进异常池`:rest?forecastRestDetail(p,n,key,screen):p.state==='notyet'?`${forecastClock(p.start)}到班`:p.state==='done'?'已下班':'';
   const sevenBadge=rotationSevenBadge(p,p.state==='notyet'&&p.start===420);
   const compactCheckIn=screen&&key==='checkin'&&canCheckIn&&!!sevenBadge;
   const inlineSeven=compactCheckIn||(screen&&key==='rest'&&!!sevenBadge);
@@ -235,11 +243,11 @@ function forecastPoolPerson(pid){
 function forecastNeedsShift(p){return p.rosterSick&&!(Number.isFinite(p.start)&&Number.isFinite(p.end));}
 function forecastChoosePool(p, selected='pending'){
   const context=p.rosterSick?null:forecastPersonContext(p);
-  const pools=[['pending','待确定休息'],['rest','休息区'],['meal','吃饭区'],['away','圈外人员'],['other','其他人员']];
-  const options=pools.map(([key,label])=>`<option value="${key}"${key===selected?' selected':''}>${label}</option>`).join('');
+  const options=Object.entries(FORECAST_POOL_LABELS).map(([key,label])=>`<option value="${key}"${key===selected?' selected':''}>${label}</option>`).join('');
   const shift=forecastNeedsShift(p)?`<p class="field-hint">班表只标了病假。请补填当天班次，供餐休和上岗安排使用。</p>${forecastShiftFields()}`:'';
   const name=p.rosterSick?`<p>${esc(p.name)} · ${esc(sickLeaveLabel(p))}</p>`:'';
-  formBox('移动人员池',`${name}<label>目标池<select name="pool">${options}</select></label>${shift}`,(v,form)=>forecastPoolMove(p,v.pool,form,v,context));
+  formBox('移动人员池',`${name}<label>目标池<select name="pool">${options}</select></label>${shift}`,
+    (v,form)=>forecastPoolMove(p,v.pool,form,v,context),{okText:'下一步'});
 }
 function forecastExceptionLabel(p){
   return p.canResolveException?'填写原因并结束异常':'填写异常原因';
@@ -284,6 +292,7 @@ function forecastPerson(p){
 async function forecastRun(body){try{await forecastSend(body);return true;}catch(error){toast(error.message,true);return false;}}
 function forecastRenamePost(target){
   if(!forecastPostOperator()||RT.editingPost)return;
+  clearTimeout(forecastPostClickTimer);
   const key=target.dataset.fPostKey,post=RT.data.day.lines.flatMap(L=>L.posts).find(p=>p.key===key);
   if(!post)return;
   const original=post.name,input=document.createElement('input');let finished=false;
@@ -336,18 +345,26 @@ function forecastPersonContext(p){
     line:onpost?p.line:null,postIndex:onpost?p.postIndex??null:null,requestedExit:p.requestedExit??null,
     role:p.role??null,start:p.start??null,end:p.end??null,initialPool:p.initialPool??null,manualPaused:!!p.manualPaused};
 }
-async function forecastPoolMove(p,pool,form,values,context=null){
+function forecastPoolMove(p,pool,form,values,context=null){
   if(!p)return;
+  const body={action:'pool',pid:p.pid,pool};
+  let repeat=false;
   if(p.rosterSick){
-    if(forecastNeedsShift(p)&&!values){forecastChoosePool(p,pool);return false;}
+    const needsShift=forecastNeedsShift(p);
+    if(needsShift&&!values){forecastChoosePool(p,pool);return false;}
     const correction={date:p.rosterDate};
-    if(forecastNeedsShift(p))Object.assign(correction,{start:values.start,end:values.end,start_day_offset:Number(values.start_day_offset)});
-    return forecastRun({action:'pool',pid:p.pid,pool,roster_sick:correction});
+    if(needsShift)Object.assign(correction,{start:values.start,end:values.end,start_day_offset:Number(values.start_day_offset)});
+    body.roster_sick=correction;
+  }else{
+    repeat=pool==='meal'&&p.ate&&!['rest','ready'].includes(p.state);
+    body.repeat_meal=repeat;
+    body.person_context=context??forecastPersonContext(p);
   }
-  context??=forecastPersonContext(p);
-  const repeat=pool==='meal'&&p.ate&&!['rest','ready'].includes(p.state);
-  const send=()=>forecastRun({action:'pool',pid:p.pid,pool,repeat_meal:repeat,person_context:context});
-  return repeat?confirmRepeatMeal(send,form):send();
+  const destination=`<p>${esc(p.name)} → ${esc(FORECAST_POOL_LABELS[pool])}</p>`;
+  confirmBox(repeat?'再次进入吃饭区':'确认移入人员池',
+    destination+(repeat?'<p>此人已进过吃饭区，是否继续？</p>':''),repeat?'继续':'确认移动',
+    ()=>forecastRun(body),{warn:repeat,returnToForm:form,lockWhileSubmitting:true});
+  return false;
 }
 function forecastPlace(pid,line,i){
   const p=personOf(pid),L=RT.data.day.lines.find(x=>x.id===line),post=L?.posts[i];if(!p||!post)return;
@@ -415,33 +432,41 @@ function newPostFields(line){
   return `<label>新岗位名称<input name="name" maxlength="40"></label><label>插入位置<select name="position">${positions}<option value="${line.posts.length}" selected>第 ${line.posts.length+1} 岗 · 末尾</option></select></label>`;
 }
 
-function forecastPostSchedule(line,open){
+function forecastPostSchedule(line,open,selectedIndex=null){
   const day=RT.data.day;
   const L=day?.lines.find(item=>item.id===line);
   if(!L)return;
   const withWithdrawal=!open&&Boolean(day.closurePreviews);
-  const options=L.posts.map((p,i)=>({p,i})).filter(({p})=>!p.mode101&&(open?!p.open:p.open&&!p.hold));
-  const canCreate=open&&RT.data.structuralPosts;
-  if(!options.length&&!canCreate){toast(open?'没有可加的岗位':'没有可撤的开放岗位',true);return;}
+  const cancelTime=post=>!open&&!post.plannedHold&&pendingAddTime(post);
+  const options=L.posts.map((p,i)=>({p,i})).filter(({p,i})=>(selectedIndex===null||i===selectedIndex)&&
+    !p.mode101&&!p.hold&&(open?!p.open:p.open||cancelTime(p)));
+  const canCreate=selectedIndex===null&&open&&RT.data.structuralPosts;
+  if(!options.length&&!canCreate){toast(open?'没有可加的岗位':'没有可撤的岗位',true);return;}
+  const selected=selectedIndex===null?null:options[0].p;
   const dates=['本工作日','次日','后日'];
   const offset=Math.floor(nowMin()/1440);
-  const scheduleFields=`<label>岗位<select name="i">${options.map(({p,i})=>`<option value="${i}">${esc(p.name)}</option>`).join('')}${canCreate?'<option value="new">新建岗位</option>':''}</select></label>
-    ${canCreate?`<div class="form-stack" data-f-new-post hidden>${newPostFields(L)}</div>`:''}
-    <label>计划日期<select name="day_offset">${dates.map((label,i)=>`<option value="${i}" ${i===offset?'selected':''}>${label}</option>`).join('')}</select></label>
+  const postField=selected?`<p>${esc(L.id)} 线 · ${esc(selected.name)}</p>`:
+    `<label>岗位<select name="i">${options.map(({p,i})=>`<option value="${i}">${esc(p.name)}${cancelTime(p)?' · 待加岗':''}</option>`).join('')}${canCreate?'<option value="new">新建岗位</option>':''}</select></label>`;
+  const cancelling=selected&&cancelTime(selected);
+  const newFields=canCreate?`<div class="form-stack" data-f-new-post hidden>${newPostFields(L)}</div>`:'';
+  const scheduleFields=`<label>计划日期<select name="day_offset">${dates.map((label,i)=>`<option value="${i}" ${i===offset?'selected':''}>${label}</option>`).join('')}</select></label>
     <label>计划时间（留空立即生效）<input type="time" name="time" step="1"></label>`;
   const modeFields=withWithdrawal?`
     <label>撤岗方式<select name="withdrawal"><option value="push">顺推</option><option value="rest">原岗人员直接去休息区</option></select></label>
-    <label data-f-close-destination>顺推安排<select name="push_destination"></select></label>
-    <p class="field-hint" data-f-close-summary aria-live="polite"></p>`:
-    open?'<p class="field-hint">定时加岗到点时线路仍停用，这次计划失效。</p>':'';
-  formBox(open?'顺推加岗':'撤岗',scheduleFields+modeFields,v=>{
+    <label data-f-close-destination>顺推安排<select name="push_destination"></select></label>`:'';
+  const fields=open?newFields+scheduleFields+'<p class="field-hint">定时加岗到点时线路仍停用，这次计划失效。</p>':
+    `<div class="form-stack" data-f-close-options>${cancelling?'':scheduleFields+modeFields}</div><p class="field-hint" data-f-close-summary aria-live="polite"></p>`;
+  const title=open?'顺推加岗':cancelling?'取消待加岗':'撤岗';
+  formBox(title,postField+fields,v=>{
     if(v.i==='new'){
       const body={action:'post_create',line:L.id,i:Number(v.position),name:v.name,expected_snapshot:day.forecastSnapshot};
       if(v.time)Object.assign(body,{openAt:v.time,day_offset:Number(v.day_offset)});
       return forecastRun(body);
     }
-    const i=Number(v.i),post=L.posts[i];
-    const body={action:'post',line:L.id,i,day_offset:Number(v.day_offset),post_key:post.key,open,expected_snapshot:day.forecastSnapshot};
+    const i=selectedIndex??Number(v.i),post=L.posts[i];
+    const body={action:'post',line:L.id,i,post_key:post.key,open,expected_snapshot:day.forecastSnapshot};
+    if(cancelTime(post))return forecastRun({...body,cancel_opening:true});
+    body.day_offset=Number(v.day_offset);
     if(v.time)body[open?'openAt':'closeAt']=v.time;
     if(withWithdrawal){
       body.close_mode=v.withdrawal==='rest'?'rest':v.push_destination;
@@ -449,8 +474,8 @@ function forecastPostSchedule(line,open){
     }
     return forecastRun(body);
   });
+  const form=document.querySelector('#rtModal [data-form]');
   if(canCreate){
-    const form=document.querySelector('#rtModal [data-form]');
     const fields=form.querySelector('[data-f-new-post]');
     const showNew=()=>{
       const selected=form.elements.i.value==='new';
@@ -460,14 +485,23 @@ function forecastPostSchedule(line,open){
     form.elements.i.addEventListener('change',showNew);
     showNew();
   }
-  if(!withWithdrawal)return;
-  const form=document.querySelector('#rtModal [data-form]');
+  if(open)return;
   const destination=form.elements.push_destination,summary=form.querySelector('[data-f-close-summary]');
+  const closeOptions=form.querySelector('[data-f-close-options]'),submit=form.querySelector('[type=submit]');
   const outcomes={done:'下班',sick:'进入病假区'};
   let preferred='push_off';
   function showClosure(event){
-    if(event?.target===destination)preferred=destination.value;
-    const i=Number(form.elements.i.value),post=L.posts[i];
+    if(destination&&event?.target===destination)preferred=destination.value;
+    const i=selectedIndex??Number(form.elements.i.value),post=L.posts[i];
+    const addTime=cancelTime(post);
+    closeOptions.hidden=Boolean(addTime);
+    submit.textContent=addTime?'取消待加岗':'确定';
+    if(addTime){
+      submit.disabled=false;
+      summary.textContent=`将取消 ${addTime} 的加岗计划，岗位保留。`;
+      return;
+    }
+    if(!withWithdrawal){summary.textContent='';return;}
     const timed=Boolean(form.elements.time.value);
     const push=form.elements.withdrawal.value==='push';
     const variants=day.closurePreviews?.[post.key],off=variants?.push_off;
@@ -483,7 +517,7 @@ function forecastPostSchedule(line,open){
     destination.replaceChildren(...choices.map(([value,label])=>new Option(label,value)));
     destination.value=choices.some(([value])=>value===preferred)?preferred:'push';
     form.querySelector('[data-f-close-destination]').hidden=!push||choices.length===1;
-    form.querySelector('[type=submit]').disabled=!variants;
+    submit.disabled=!variants;
     if(!variants){summary.textContent='请刷新看板后重新选择岗位。';return;}
     if(!push){summary.textContent='直接送休息区，表头轮岗时间保持原值。';return;}
     if(timed){
@@ -499,6 +533,21 @@ function forecastPostSchedule(line,open){
   form.addEventListener('input',showClosure);
   form.addEventListener('change',showClosure);
   showClosure();
+}
+function forecastPostClick(event,target){
+  if(!forecastPostOperator()||event.detail>1||RT.modalOpen||RT.editingPost)return;
+  const [line,index]=target.dataset.fPost.split('#'),i=Number(index);
+  const key=target.dataset.fPostKey,date=RT.data.day.date;
+  const show=()=>{
+    if(!forecastActive()||!forecastPostOperator()||tab!=='board'||RT.modalOpen||RT.editingPost||RT.dragging)return;
+    const day=RT.data.day;
+    const post=day.lines.find(item=>item.id===line)?.posts[i];
+    if(day.date!==date||post?.key!==key){toast('岗位安排已变化，请重新选择',true);return;}
+    forecastPostSchedule(line,!post.open&&!pendingAddTime(post),i);
+  };
+  if(event.detail===0||event.pointerType==='touch'||event.sourceCapabilities?.firesTouchEvents)show();
+  // A mouse double-click still starts inline renaming.
+  else forecastPostClickTimer=setTimeout(show,350);
 }
 function forecastHead(line){
   if(!forecastOperator()||forecastScreen())return;
@@ -565,8 +614,9 @@ function forecastAdd(){
   });
 }
 document.addEventListener('click',event=>{
+  clearTimeout(forecastPostClickTimer);
   if(!forecastActive())return;
-  const target=event.target.closest('[data-f-board],[data-f-check-in],[data-f-correct-check-in],[data-f-arrive],[data-f-exception],[data-f-person],[data-f-head],[data-f-add]');
+  const target=event.target.closest('[data-f-board],[data-f-check-in],[data-f-correct-check-in],[data-f-arrive],[data-f-exception],[data-f-person],[data-f-post],[data-f-head],[data-f-add]');
   if(!target)return;event.preventDefault();event.stopImmediatePropagation();
   if(target.hasAttribute('data-f-board'))forecastConfirm(personOf(target.dataset.fBoard));
   else if(target.hasAttribute('data-f-check-in')){
@@ -588,16 +638,18 @@ document.addEventListener('click',event=>{
   else if(target.hasAttribute('data-f-arrive'))forecastArrive(personOf(target.dataset.fArrive));
   else if(target.hasAttribute('data-f-exception'))forecastException(personOf(target.dataset.fException));
   else if(target.hasAttribute('data-f-person'))forecastPerson(forecastPoolPerson(target.dataset.fPerson));
+  else if(target.hasAttribute('data-f-post'))forecastPostClick(event,target);
   else if(target.hasAttribute('data-f-head'))forecastHead(target.dataset.fHead);
   else if(target.hasAttribute('data-f-add'))forecastAdd();
 },true);
 document.addEventListener('contextmenu',event=>{const head=event.target.closest('[data-f-head]');if(forecastActive()&&forecastOperator()&&head){event.preventDefault();forecastHead(head.dataset.fHead);}},true);
-document.addEventListener('dblclick',event=>{const post=event.target.closest('[data-f-post]');if(!forecastActive()||!post||!forecastPostOperator())return;event.preventDefault();event.stopImmediatePropagation();forecastRenamePost(post);},true);
+document.addEventListener('dblclick',event=>{const post=event.target.closest('[data-f-post]');if(!forecastActive()||!post||!forecastPostOperator()||RT.modalOpen)return;event.preventDefault();event.stopImmediatePropagation();forecastRenamePost(post);},true);
 document.addEventListener('keydown',event=>{
+  if(event.key==='Escape')clearTimeout(forecastPostClickTimer);
   if(!forecastActive()||!forecastOperator())return;
   if((event.key==='Enter'||event.key===' ')&&event.target.matches('[data-f-head][role="button"]')){
     event.preventDefault();forecastHead(event.target.dataset.fHead);
-  }else if(event.key==='Enter'&&event.target.matches('[data-f-post]')){
+  }else if(event.key==='F2'&&event.target.matches('[data-f-post]')&&!RT.modalOpen){
     event.preventDefault();event.stopImmediatePropagation();forecastRenamePost(event.target);
   }
 },true);
@@ -618,6 +670,7 @@ function forecastDragSource(element){
 document.addEventListener('dragstart',event=>{
   const element=event.target.closest('[data-f-post],[data-f-drag]');
   if(!element||!forecastActive()||!forecastOperator())return;
+  clearTimeout(forecastPostClickTimer);
   const source=rotationDragSourceAtStart(event,element);
   if(!source||source.kind==='daily'){event.preventDefault();return;}
   forecastDrag=source;

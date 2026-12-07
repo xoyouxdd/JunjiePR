@@ -72,6 +72,20 @@ async function check(name,run){
     assert.deepEqual(causes,['poll']);
     tab.events.get('visibilitychange')();assert.deepEqual(causes,['poll','visible']);stop();
   });
+  await check('A follower polls when the owner stops sending heartbeats',async()=>{
+    const env=environment(),owner=env.surface(),follower=env.surface(),causes=[];
+    const a=owner.ctx.subscribeRotationUpdates(()=>{}),b=follower.ctx.subscribeRotationUpdates(reason=>causes.push(reason));
+    await flush();env.streams[0].onmessage({data:'1'});await flush();
+    assert(follower.ctx.rotationUpdatesConnected());
+    env.advance(5000);
+    assert.equal(follower.ctx.rotationUpdatesConnected(),false);
+    assert(owner.ctx.rotationUpdatesConnected());
+    for(const tick of follower.timers.values())tick();
+    assert.deepEqual(causes,['version','poll']);
+    for(const tick of owner.timers.values())tick();await flush();
+    assert(follower.ctx.rotationUpdatesConnected());
+    a();b();await flush();
+  });
   await check('A pending lock grant cannot reopen a suspended generation',async()=>{
     const env=environment(),tab=env.surface(),pending=[],locks=tab.ctx.navigator.locks;
     tab.ctx.navigator={locks:{request:(...args)=>new Promise(resolve=>pending.push(()=>resolve(locks.request(...args))))}};

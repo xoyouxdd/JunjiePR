@@ -24,7 +24,7 @@ def opening_status(state, line, index):
 
 
 def lines_view(state):
-    from app.rotation.forecast import sort_time
+    from app.rotation.forecast import scheduled_opening, sort_time
     from app.rotation.engine import removable_empty_post, reserved_post_pid
 
     people = state['persons']
@@ -46,6 +46,7 @@ def lines_view(state):
                 'continuousStart': person.get('continuousStart'), 'entrySortAt': person.get('entrySortAt'),
                 'openingStatus': opening_status(state, line, index),
                 'openAt': post.get('openAt'), 'openExpired': bool(post.get('openExpired')), 'closeAt': post.get('closeAt'),
+                'scheduledOpening': scheduled_opening(post),
                 'closeMode': post.get('closeMode'), 'opened': post.get('opened'), 'seven': post.get('seven'),
                 'canDeletePost': state.get('status') == 'live' and removable_empty_post(state, line, index),
             })

@@ -19,7 +19,7 @@ async function checkRepeatMeal(page){
       if(path!=='/api/rotation-board/act'||options?.method!=='POST')throw new Error('Unexpected rotation request');
       const body=JSON.parse(options.body);
       window.mealPosts.push(body);
-      if(body.action==='pool') await new Promise(resolve=>{window.finishMealPost=resolve;});
+      if(body.action==='pool'&&body.repeat_meal) await new Promise(resolve=>{window.finishMealPost=resolve;});
       return Response.json({ok:true});
     };
     forecastArrive(window.mealPerson);
@@ -47,13 +47,14 @@ async function checkRepeatMeal(page){
   await page.evaluate(()=>forecastPerson(window.mealPerson));
   await dialog.getByRole('button',{name:'移动到人员池'}).click();
   const pool=dialog.getByLabel('目标池');
+  const next=dialog.getByRole('button',{name:'下一步',exact:true});
   await pool.selectOption('meal');
-  await submit.click();
+  await next.click();
   await confirmation.waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await pool.inputValue(),'meal');
   assert.equal(await page.evaluate(()=>window.mealPosts.length),1);
-  await submit.click();
+  await next.click();
   await confirmation.waitFor();
   await dialog.getByRole('button',{name:'继续',exact:true}).click();
   await page.keyboard.press('Escape');
@@ -64,6 +65,20 @@ async function checkRepeatMeal(page){
   await dialog.waitFor({state:'hidden'});
   assert.deepEqual(await page.evaluate(()=>window.mealPosts.slice(1).map(body=>[body.action,body.pool,body.repeat_meal])),[['pool','meal',true]]);
   console.log('Repeat meal: cancel restores the form and selection, continue sends one request');
+
+  await page.evaluate(()=>forecastPerson(window.mealPerson));
+  await dialog.getByRole('button',{name:'移动到人员池'}).click();
+  await pool.selectOption('other');
+  await next.click();
+  await dialog.getByText('测试员工 → 其他人员',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.mealPosts.length),2);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();
+  assert.equal(await pool.inputValue(),'other');
+  await next.click();
+  await dialog.getByRole('button',{name:'确认移动',exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>window.mealPosts.slice(2).map(body=>[body.action,body.pool])),[['pool','other']]);
+  console.log('Pool menu: cancel preserves the target, confirm sends one request');
 }
 
 async function main(){

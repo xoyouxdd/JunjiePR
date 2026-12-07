@@ -110,7 +110,7 @@ def initialize(eng):
 
 
 def candidate_order(p):
-    return round(readiness(p) * 60, 6), p['forecastOrder'], p['pid']
+    return round(readiness(p) * 60, 6), p.get('forecastOrder', ''), p['pid']
 
 
 def candidates(eng, now):
@@ -1147,6 +1147,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                 save_boarding_deadline(p, deadline(eng, p, now))
         eng.d.pop('forecastPausedAt', None)
     if available:
+        timed_out = False
         for p in eng.P.values():
             assignment = p.get('assign')
             if awaiting_shift_entry(p) and p.get('timeoutAt') is None:
@@ -1166,13 +1167,15 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                 p['exception'] = {'at': now, 'deadlineAt': expires, 'timeoutWindowMinutes': BOARDING_TIMEOUT_MINUTES,
                                   'assignment': deepcopy(p['assign']), 'allowedAt': readiness(p)}
                 p.update(state='exception', assign=None)
+                timed_out = True
                 p.pop('openingReliefTarget', None)
                 eng.d.setdefault('exceptionReports', []).append({
                     'pid': p['pid'], 'name': p['name'], 'at': now,
                     'line': p['exception']['assignment']['line'], 'status': 'pending',
                 })
                 eng.h.log('forecast_timeout', 'system', p['pid'], assignment['line'], entry_name, p['exception'])
-        plan(eng, now)
+        if timed_out:
+            plan(eng, now)
     return initialized or before != json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
 
 
