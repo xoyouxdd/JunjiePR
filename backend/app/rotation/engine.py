@@ -4,7 +4,9 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
+from random import shuffle
 from uuid import uuid4
 
 from app.rotation.roster import classify, fmt, hm
@@ -314,11 +316,42 @@ def roster_people(date, roster, open_at, only=None):
     return persons, off
 
 
-def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, push7_history):
+def opening_crew_plan(lines, seven, candidates):
+    """Spread shift lengths across lines, in ascending order within each line."""
+    slots = {}
+    for line in lines:
+        if line['standby']:
+            continue
+        lid = line['id']
+        open_posts = [(i, post) for i, post in enumerate(line['posts'])
+                      if not post.get('openAt') and not post.get('draftClosed') and f'{lid}#{i}' not in seven]
+        for rank, (i, post) in enumerate(open_posts):
+            slots[f'{lid}#{i}'] = (lid, rank, post['name'])
+
+    # Fill each line's upper seats first, including when the opening crew is short.
+    seat_order = list(slots)
+    shuffle(seat_order)
+    seat_order.sort(key=lambda key: slots[key][1])
+    staffed = seat_order[:len(candidates)]
+    counts = Counter(slots[key][0] for key in staffed)
+
+    # Compare positions relative to the staffed size of their line. A shorter line
+    # needs the same spread of shift lengths as a longer one.
+    staffed.sort(key=lambda key: (slots[key][1] + .5) / counts[slots[key][0]])
+    # Seat shorter shifts first when oversubscribed, shuffling people of equal length.
+    people = list(candidates)
+    shuffle(people)
+    people.sort(key=lambda p: p['end'] - p['start'])
+    assigned = {key: person['pid'] for key, person in zip(staffed, people)}
+    crew = {key: assigned[key] for key in slots if key in assigned}
+    missing = [f'{lid} {name}' for key, (lid, _, name) in slots.items() if key not in assigned]
+    return crew, missing
+
+
+def build_draft(date, roster, config, settings, duty_counts, *, push7_history):
     """根据周班表生成当天初始轮岗草稿。
 
     duty_counts: {pid: {'push7': n, 'lost': n}} 本周已做次数
-    week_minutes: {pid: {line: minutes}} 本周各线累计
     push7_history: 使用实际完成记录。
     """
     S = settings
@@ -365,20 +398,7 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
     crew_pool = [p for p in rot if opening_crew_candidate(p, open_at)
                  and p['pid'] not in push7 and p['pid'] not in seated7
                  and not (early_priorities is SEVEN_1126_PRIORITY and p['start'] == 420)]
-    ranked_by_line = {line['id']: sorted(crew_pool, key=lambda p: crew_rank(p, line['id'], week_minutes))
-                      for line in lines if not line['standby']}
-    crew = {}
-    slots = [(L['id'], i) for L in lines if not L['standby'] for i, post in enumerate(L['posts'])
-             if not post.get('openAt') and not post.get('draftClosed') and '%s#%d' % (L['id'], i) not in seven]
-    used = set()
-    missing = []
-    for lid, i in slots:
-        best = next((p for p in ranked_by_line[lid] if p['pid'] not in used), None)
-        if best is None:
-            missing.append('%s %s' % (lid, lines_post_name(lines, lid, i)))
-            continue
-        used.add(best['pid'])
-        crew['%s#%d' % (lid, i)] = best['pid']
+    crew, missing = opening_crew_plan(lines, seven, crew_pool)
     if missing:
         alerts.append('开园班次人数不足，%d 个开园岗位没有人：%s' % (len(missing), '、'.join(missing)))
     hours = (roster.get('hours') or {}).get(date) or {}
@@ -389,13 +409,6 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
         'plan': {'seven': seven, 'push7': push7, 'lost': lost, 'crew': crew},
         'draftAlerts': alerts,
     }
-
-
-def lines_post_name(lines, lid, i):
-    for L in lines:
-        if L['id'] == lid:
-            return L['posts'][i]['name']
-    return '?'
 
 
 # ---------------------------------------------------------------- 运行引擎

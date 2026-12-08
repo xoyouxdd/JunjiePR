@@ -833,13 +833,16 @@ RT.render = (fromTicker,forceDaily=false) => {
   if(pageScroll)for(let el=$app.parentElement;el;el=el.parentElement)pageScroll.parents.push([el,el.scrollLeft,el.scrollTop]);
   if (!fromTicker) renderClockBar();
   const html = tab === 'board' ? boardView() : tab === 'draft' ? draftView() : tab === 'roster' ? rosterView() : settingsView();
-  const expanded = tab==='draft'?[...$app.querySelectorAll('details')].map(el=>el.open):[];
+  const draftDetails = 'details:not([data-workflow-shift])';
+  const expanded = tab==='draft'?[...$app.querySelectorAll(draftDetails)].map(el=>el.open):[];
   const scroll = [...$app.querySelectorAll('.rt-chips, .rt-scroll')].map(el => el.scrollTop);
+  const restoreShiftFocus = globalThis.preserveWorkflowShiftFocus?.($app);
   $app.innerHTML = html;
   if(tab!=='draft')$app.removeAttribute('aria-busy');
   [...$app.querySelectorAll('.rt-chips, .rt-scroll')].forEach((el, i) => { el.scrollTop = scroll[i] || 0; });
   if(!isManager()&&!personalRotation)$app.querySelectorAll('[data-pid],[data-post],[data-line],[draggable]').forEach(el=>{el.removeAttribute('tabindex');el.draggable=false;if(el.tagName==='BUTTON')el.disabled=true;});
-  if (tab === 'draft'){[...$app.querySelectorAll('details')].forEach((el,i)=>{el.open=expanded[i]||false;});bindDraft();dailyPendingUI();}
+  if (tab === 'draft'){[...$app.querySelectorAll(draftDetails)].forEach((el,i)=>{el.open=expanded[i]||false;});bindDraft();dailyPendingUI();}
+  restoreShiftFocus?.();
   if(pageScroll){for(const [el,x,y] of pageScroll.parents){el.scrollLeft=x;el.scrollTop=y;}window.scrollTo({left:pageScroll.x,top:pageScroll.y,behavior:'instant'});}
   if (tab === 'roster') bindRoster();
   if (tab === 'settings') bindSettings();

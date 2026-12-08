@@ -858,6 +858,7 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
     from app.rotation.forecast import closure_previews
     from app.rotation.forecast_service import person_view, rank_boarding_queue
     from app.rotation.manual import fingerprint
+    from app.rotation.post_transfer import transfer_options
     if state is None:
         state = day_state(row, use_cache=not committed_only)
     if state.get('ruleVersion') != 2:
@@ -893,6 +894,7 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
         "staffingWarnings": staffing_warnings(eng, now),
         "postTransferAvailable": state["status"] == "live",
         "postTransferFairnessAvailable": state["status"] == "live",
+        "postTransferOptions": transfer_options(eng, now) if state["status"] == "live" else {},
         "alerts": eng.alerts(now) if state["status"] == "live" else [],
         "notices": state.get("notices", [])[-10:],
         "plan": state["plan"],
@@ -967,6 +969,8 @@ def board_payload(db: Session, attraction_id: int, *, committed_only: bool = Fal
 
 @transactional
 def screen_payload(db: Session, attraction_id: int, *, committed_only: bool = False) -> dict:
+    from app.rotation import forecast as F
+
     RUNTIME = runtime_for(db)
     cfg = load_config(db, attraction_id, read_only=committed_only)
     day, minute = clock_now(cfg)
@@ -976,7 +980,13 @@ def screen_payload(db: Session, attraction_id: int, *, committed_only: bool = Fa
     out = {"clock": clock_payload(cfg), "version": RUNTIME.version, "syncEpoch": RUNTIME.sync_epoch, "day": None,
            "settings": {"departEarly": settings_of(cfg)["departEarly"]}}
     if row and row.status in ("live", "ended"):
-        view = live_view(db, cfg, row, minute, committed_only=committed_only)
+        state = day_state(row, use_cache=not committed_only)
+        view = live_view(db, cfg, row, minute, committed_only=committed_only, state=state)
+        if state.get('ruleVersion') == 2 and state['status'] == 'live':
+            for person in view['persons']:
+                current = state['persons'][person['pid']]
+                if F.rest_to_meal_source(current, minute):
+                    person['confirmationTokens']['rest_to_meal'] = F.confirmation_token(state, current, 'rest_to_meal')
         view.pop("alerts", None)
         view.pop("plan", None)
         view.pop("draftAlerts", None)
@@ -1116,9 +1126,10 @@ def confirmation_status(db: Session, attraction_id: int, work_date: str, token: 
         raise ActionError("只能查看自己的确认结果")
     return {"confirmed": bool(result) and result.get('status') not in ('reversed','superseded'), "result": result}
 
-SCREEN_ACTIONS = {"arrive", "depart", "batch_check_in", "correct_check_in", "resolve_exception"}
-PERSONAL_ACTIONS = SCREEN_ACTIONS | {"reenter"}
-LIVE_ACTIONS = PERSONAL_ACTIONS | {
+PERSONAL_ACTIONS = {"arrive", "depart", "batch_check_in", "correct_check_in", "resolve_exception", "reenter"}
+SCREEN_ACTIONS = (PERSONAL_ACTIONS - {"reenter"}) | {"rest_to_meal"}
+CONFIRMATION_ACTIONS = PERSONAL_ACTIONS | SCREEN_ACTIONS
+LIVE_ACTIONS = CONFIRMATION_ACTIONS | {
     "post", "line", "away", "back", "leave", "set_close", "add_person", "plan_place", "move",
     "post_order", "post_transfer", "post_create", "post_delete", "post_hold", "rename_post", "mode101", "mode101_target", "mode101_swap", "pool", "break_time",
     "shift", "sort_time", "place", "sick",
@@ -1162,6 +1173,8 @@ def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
         raise ActionError("不支持的操作")
     if getattr(actor, 'kind', None) == 'screen' and act not in SCREEN_ACTIONS:
         raise ActionError('休息室大屏只可确认去休息或去轮岗')
+    if act == 'rest_to_meal' and getattr(actor, 'kind', None) != 'screen':
+        raise ActionError('请使用休息室大屏操作')
     if act=='move' and body.get('force') is True and not body.get('expected_snapshot'):
         raise ActionError('强制安排必须先预览影响并确认')
     if act not in {"post", "post_order", "post_transfer", "post_create", "post_delete", "line", "set_close", "rename_post",
@@ -1178,7 +1191,7 @@ def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
         state = day_state(row)
         token = body.get("confirmation_token")
         if token is not None:
-            if act not in PERSONAL_ACTIONS or not isinstance(token, str) or len(token) != 64:
+            if act not in CONFIRMATION_ACTIONS or not isinstance(token, str) or len(token) != 64:
                 raise ActionError("请刷新后重新确认")
             completed = state.get("confirmations", {}).get(token)
             if completed:
@@ -1302,13 +1315,13 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit
                 state["initialDraft"] = json.loads(_dumps(prior["initialDraft"]))
                 state["initialSettings"] = dict(prior.get("initialSettings") or settings_of(cfg))
             else:
-                # Historical close-out must be visible to the weekly ranking
-                # before generating today's first plan (autoflush is disabled).
+                # Close out prior days before reading push7 and lost-property
+                # history for today's plan (autoflush is disabled).
                 if day == clock_day:
                     end_stale_days(db, cfg, attraction_id, day)
                 db.flush()
                 state = E.build_draft(day, roster, {"lines": lines_of(cfg)}, settings_of(cfg),
-                                      duty_counts(db, attraction_id, day), week_minutes(db, attraction_id, day),
+                                      duty_counts(db, attraction_id, day),
                                       push7_history=completed_push7(db, attraction_id, day))
                 from app.rotation.forecast import initialize as initialize_forecast
                 initialize_forecast(E.Engine(state, settings_of(cfg), None))

@@ -181,11 +181,11 @@ def day_payload(db,attraction_id,work_date,at=None):
     return result
 
 
-def slot(state,key):
+def slot(state,key, *, allow_standby=False):
     try:
         lid,num=key.split('#');i=int(num)
         line=next(l for l in state['lines'] if l['id']==lid)
-        if i<0 or i>=len(line['posts']) or line.get('standby'):raise ValueError()
+        if i<0 or i>=len(line['posts']) or (line.get('standby') and not allow_standby):raise ValueError()
     except (ValueError,TypeError,AttributeError,StopIteration):raise S.ActionError('岗位不存在或不可安排')
     kind='seven' if line['posts'][i].get('seven') or key in state['plan']['seven'] else 'crew'
     return line,i,kind
@@ -201,7 +201,12 @@ def seven_relief_slots(state):
 
 
 def seven_slot_order(state):
-    return sorted(state['plan']['seven'],key=lambda key:slot(state,key)[0]['posts'][slot(state,key)[1]].get('seven') or 9)
+    def priority(key):
+        # A live line can retain its template standby flag after being enabled.
+        line, index, _ = slot(state, key, allow_standby=True)
+        return line['posts'][index].get('seven') or 9
+
+    return sorted(state['plan']['seven'], key=priority)
 
 
 def push7_target_slots(state):
@@ -316,10 +321,12 @@ def set_prestart_line(state,lid,active, *, settings=None, read_history=None, now
     if (not line.get('standby',False))==active and line.get('active',active)==active:return False
     previous=seven_relief_slots(state)
     previous_open=S.E.open_seven_slots(state['lines']) if state.get('ruleVersion') == 2 else ()
-    if state.get('ruleVersion') == 2 and active and now is not None:
-        from app.rotation.forecast import expire_closed_line_opening
-        for post in line['posts']:
-            expire_closed_line_opening(line, post, now)
+    enabling_forecast = active and state.get('ruleVersion') == 2
+    if enabling_forecast:
+        from app.rotation.forecast import expire_closed_line_opening, resume_line_post
+        if now is not None:
+            for post in line['posts']:
+                expire_closed_line_opening(line, post, now)
     line.update(standby=not active,active=active)
     if not active:
         had_seven=any(key.startswith(lid+'#') for key in state['plan']['seven'])
@@ -332,6 +339,10 @@ def set_prestart_line(state,lid,active, *, settings=None, read_history=None, now
         post.update(open=active and not post.get('openAt') and not post.get('draftClosed'),
                     opened=bool(post.get('openExpired') or not post.get('openAt')),
                     occ=None,since=None,manual=bool(post.get('draftClosed')))
+        if enabling_forecast and state['status'] == 'live':
+            resume_line_post(post)
+            if post['open']:
+                post['opened'] = True
     fill_new_seven_slots(state, previous_open, settings or S.E.DEFAULT_SETTINGS, read_history)
     sync_prestart(state);validate_plan(state)
     return True

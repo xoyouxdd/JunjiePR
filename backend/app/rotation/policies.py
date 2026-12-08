@@ -13,7 +13,9 @@ EPS = 1e-8
 SHIFT_PREVIEW_MINUTES = 20
 MEAL_TO_REST_MINUTES = 20
 BATCH_CHECK_IN_MINUTES = 15
-BATCH_LEAD_MINUTES = 3
+BATCH_LEAD_MINUTES = 1
+LEGACY_BATCH_LEAD_MINUTES = 3
+SEVEN_CHECK_IN_LEAD_MINUTES = 3
 BOARDING_TIMEOUT_MINUTES = 1
 LEGACY_BOARDING_TIMEOUT_MINUTES = 3
 SEVEN_SHIFT = 420
@@ -63,6 +65,16 @@ def set_sort_time(line, value, *, record_same=False):
 def batch_shift(start):
     return start > RELIEF_SHIFT
 
+def batch_dispatch_at(start):
+    return start - BATCH_LEAD_MINUTES
+
+
+def batch_check_in_deadline(start):
+    if start == SEVEN_SHIFT:
+        return start - SEVEN_CHECK_IN_LEAD_MINUTES
+    return batch_dispatch_at(start)
+
+
 def opening_absence(p):
     return next((a for a in p.get('absences', ()) if not a.get('done')
                  and a['start'] <= p['start'] < a['end']), None)
@@ -82,7 +94,7 @@ def attendance_candidate(p):
 
 def can_check_in_for_day(state, p, now):
     return (state['status'] == 'live' and attendance_candidate(p)
-            and p['start'] - BATCH_CHECK_IN_MINUTES <= now < p['start'] - BATCH_LEAD_MINUTES)
+            and p['start'] - BATCH_CHECK_IN_MINUTES <= now < batch_check_in_deadline(p['start']))
 
 def can_check_in(eng, p, now):
     return can_check_in_for_day(eng.d, p, now)
@@ -98,7 +110,7 @@ def missed_check_in(p, now, *, assigned_post=False):
     track_seven = start == SEVEN_SHIFT and not p.get('sevenReplaced')
     track_relief = start == RELIEF_SHIFT and (assigned_post or p['state'] == 'onpost')
     return ((track_seven or track_relief) and attendance_candidate(p) and not attendance_recorded(p)
-            and now >= start - BATCH_LEAD_MINUTES)
+            and now >= batch_check_in_deadline(start))
 
 def morning_rest(p):
     return (p['start'] == RELIEF_SHIFT and p['role'] == 'rotation' and p['state'] in ('rest', 'ready')

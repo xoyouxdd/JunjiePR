@@ -37,7 +37,14 @@ function detailText(item) {
   if (d.flag) parts.push(`${d.on ? '标记' : '取消'}${d.flag}`);
   if(item.type==='force_place'&&d.previous)parts.push(`${({meal:'吃饭',meal_rest:'饭后休息',rest:'休息'})[d.previous.kind]||'休息'}中断，剩余 ${Math.ceil(d.previous.remaining||0)} 分钟${d.replaced?'，原人员下线待确认休息':''}`);
   if(item.type==='post_order'&&d.target_line)parts.push(`跨线至 ${d.target_line}`);
-  if(item.type==='post_transfer')parts.push(`${d.fromLine} 第${d.fromPosition}岗 → ${d.toLine} 第${d.toPosition}岗 · 岗位连人迁移，时间保留`);
+  if(item.type==='post_transfer'){
+    parts.push(`${d.fromLine} 第${d.fromPosition}岗 → ${d.toLine} 第${d.toPosition}岗`);
+    if(d.targetActive===false)parts.push('目标线路未开线');
+    const status={wait_line:'待开线',scheduled:`${d.openAt} 待加岗`,expired:'加岗已过时',opening:'待人员补岗',closing:'已到撤岗时间',closed:'保留撤岗状态'}[d.postStatus];
+    const worker={carried:'人员随岗迁移，保留计时',reserved:'保留人员预排',unassigned:'解除原岗位预排',pending:'人员转待确定休息',done:'人员结束当日轮岗'}[d.workerOutcome];
+    if(status)parts.push(status);
+    if(worker||(!d.postStatus&&d.preservedClocks))parts.push(worker||'人员随岗迁移，保留计时');
+  }
   if(item.type==='post_order'&&d.mode)parts.push(d.mode==='posts'?'只交换岗位':d.mode==='with_people'?'岗位和人员一起交换':'调整岗位顺序');
   if(item.type==='draft_fill_spares')parts.push(Object.entries(d.added||{}).map(([line,count])=>`${line}线新增${count}个备用岗位`).join('，'));
   if(item.type==='draft_line')parts.push(d.active?'启用预排线路':'停用预排线路');

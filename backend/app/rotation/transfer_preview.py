@@ -13,9 +13,9 @@ SIMULATION_LIMIT = 24
 HORIZON = 60
 
 
-def digest(eng, body):
-    value = [fingerprint(eng.d), eng.S, body.get('line'), body.get('post_key'),
-             body.get('target_line'), body.get('target_i'), 'fairness-v1']
+def digest(eng, body, snapshot, effect):
+    value = [snapshot, eng.S, body.get('line'), body.get('post_key'),
+             body.get('target_line'), body.get('target_i'), effect, 'fairness-v2']
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -110,21 +110,25 @@ def preview(eng, body, now):
     source, target = eng.line(body.get('line')), eng.line(body.get('target_line'))
     line_ids = {source['id'], target['id']}
     before = reference_positions(eng, line_ids, now)
-    options = []
-    for index in range(len(target['posts']) + 1):
-        trial = private_engine(eng)
-        transfer(trial, {**body, 'target_i': index}, now, 'preview')
-        rows = impacts(before, reference_positions(trial, line_ids, now))
-        options.append((score(rows, index), index))
-    recommended = min(options)[1]
-    selected = body.get('target_i', recommended)
+    recommended = None
+    if target['active']:
+        options = []
+        for index in range(len(target['posts']) + 1):
+            trial = private_engine(eng)
+            transfer(trial, {**body, 'target_i': index}, now, 'preview')
+            rows = impacts(before, reference_positions(trial, line_ids, now))
+            options.append((score(rows, index), index))
+        recommended = min(options)[1]
+    selected = body.get('target_i', len(target['posts']) if recommended is None else recommended)
     trial = private_engine(eng)
-    transfer(trial, {**body, 'target_i': selected}, now, 'preview')
+    selected_body = {**body, 'target_i': selected}
+    effect = transfer(trial, selected_body, now, 'preview')
     rows = impacts(before, reference_positions(trial, line_ids, now))
     crew = [p['pid'] for p in F.candidates(eng, now) if F.readiness(p) <= now + HORIZON]
-    return {'selectedIndex': selected, 'recommendedIndex': recommended, 'impacts': rows,
+    snapshot = fingerprint(eng.d)
+    return {'selectedIndex': selected, 'recommendedIndex': recommended, 'impacts': rows, 'effect': effect,
             'before': project(eng, crew, now), 'after': project(trial, crew, now),
-            'digest': digest(eng, {**body, 'target_i': selected}), 'snapshot': fingerprint(eng.d)}
+            'digest': digest(eng, selected_body, snapshot, effect), 'snapshot': snapshot}
 
 
 def payload(db, attraction_id, body):

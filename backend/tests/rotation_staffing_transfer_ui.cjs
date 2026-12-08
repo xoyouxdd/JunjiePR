@@ -60,8 +60,22 @@ async function ok(r){assert(r.ok(),await r.text());return r.json();}
     for(const width of [320,390,768,1440]){await page.setViewportSize({width,height:1000});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,engine+' overflow '+width);}
     await modal.getByRole('button',{name:'取消',exact:true}).click();assert.deepEqual((await board()).lines,before.lines,'Cancel does not change positions');
     await page.setViewportSize({width:1440,height:1000});await open();
+    let releaseSubmit, startedSubmit, submittedBody, submitCount=0;
+    const submitGate=new Promise(resolve=>releaseSubmit=resolve),submitStarted=new Promise(resolve=>startedSubmit=resolve);
+    await page.route('**/api/rotation-board/act',async route=>{
+      const body=route.request().postDataJSON();
+      if(body.action!=='post_transfer'){await route.continue();return;}
+      submittedBody=body;submitCount++;startedSubmit();
+      await submitGate;
+      await route.continue();
+    });
     await modal.getByRole('button',{name:'确认移岗',exact:true}).click();
+    await submitStarted;
+    await modal.locator('[data-form]').evaluate(form=>{form.requestSubmit();form.requestSubmit();});
+    releaseSubmit();
     await page.waitForFunction(()=>RT.data.day.lines.every(l=>l.posts.length===4));
+    await page.unroute('**/api/rotation-board/act');
+    assert.equal(submitCount,1);
     const after=await board(),moved=after.persons.find(p=>p.pid===post.occ);
     assert.equal(after.lines.find(l=>l.id==='B').posts[1].key,post.key);assert.equal(moved.line,'B');
     for(const key of ['lineStart','continuousStart','entrySortAt'])assert.equal(moved[key],person[key],key+' preserved');
@@ -69,12 +83,64 @@ async function ok(r){assert(r.ok(),await r.text());return r.json();}
     assert.equal(after.persons.length,before.persons.length);
     assert(after.staffingWarnings.some(p=>p.at===1200&&p.gap===1),'Moving a post does not invent extra headcount');
     await page.screenshot({path:path.join(out,engine+'-after.png'),animations:'disabled'});
-    const duplicate=await request.post(base+'/api/rotation-board/act',{data:{action:'post_transfer',line:'A',post_key:post.key,target_line:'B',target_i:1,expected_snapshot:before.forecastSnapshot}});
+    const duplicate=await request.post(base+'/api/rotation-board/act',{data:submittedBody});
     assert.equal(duplicate.status(),409);
     const member=await browser.newContext();await ok(await member.request.post(base+'/api/login',{data:{employee_no:'9710000',password:'formal-fixture-2026'}}));
     const previewDenied=await member.request.post(base+'/api/rotation-board/post-transfer-preview',{data:{line:'B',post_key:post.key,target_line:'A',expected_snapshot:after.forecastSnapshot}});assert.equal(previewDenied.status(),403);
     const denied=await member.request.post(base+'/api/rotation-board/act',{data:{action:'post_transfer',line:'B',post_key:post.key,target_line:'A',target_i:0,expected_snapshot:after.forecastSnapshot}});assert.equal(denied.status(),403);await member.close();
+
+    const act=async data=>ok(await request.post(base+'/api/rotation-board/act',{data}));
+    await act({action:'line',line:'B',active:false,line_context:{date:after.date,active:true,planRevision:after.prestartPlanRevision??null}});
+    await page.evaluate(()=>RT.load());
+    const occupied=(await board()).lines.find(l=>l.id==='A').posts[0];
+    const moveForm=async(source,target,key)=>{
+      await page.locator(`[data-f-head=${source}]`).click();
+      await page.locator('[data-f-transfer]').click();
+      await page.locator('[name=post_key]').selectOption(key);
+      await page.locator('[name=target_line]').selectOption(target);
+      await page.waitForFunction(()=>!document.querySelector('[data-form] [type=submit]').disabled);
+    };
+    const confirm=async()=>{await modal.getByRole('button',{name:'确认移岗',exact:true}).click();await modal.waitFor({state:'hidden'});};
+    await moveForm('A','B',occupied.key);
+    assert.match(await modal.locator('[name=target_line] option:checked').innerText(),/B · 未开线/);
+    assert.match(await modal.locator('[data-transfer-advice]').innerText(),/目标线路保持未开线.*转待确定休息/s);
+    assert.doesNotMatch(await modal.locator('[data-transfer-advice]').innerText(),/建议第/);
+    assert.match(await modal.locator('.rt-transfer-moved').innerText(),/待开线/);
+    await confirm();
+    const inactive=await board();
+    assert.equal(inactive.lines[1].active,false);
+    assert(inactive.lines[1].posts.some(p=>p.key===occupied.key&&!p.open&&!p.occ));
+    assert.equal(inactive.persons.find(p=>p.pid===occupied.occ).state,'pending');
+
+    await moveForm('B','A',occupied.key);
+    assert.match(await modal.locator('[name=post_key] option:checked').innerText(),/待开线/);
+    assert.match(await modal.locator('.rt-transfer-moved').innerText(),/空岗/);
+    await confirm();
+    const active=await board(),index=active.lines[0].posts.findIndex(p=>p.key===occupied.key);
+    assert(active.lines[0].posts[index].open&&!active.lines[0].posts[index].occ);
+    await act({action:'post',line:'A',i:index,open:false,expected_snapshot:active.forecastSnapshot});
+    await page.evaluate(()=>RT.load());
+    await moveForm('A','B',occupied.key);
+    assert.match(await modal.locator('[name=post_key] option:checked').innerText(),/已撤岗/);
+    await modal.getByRole('button',{name:'取消',exact:true}).click();
+    await act({action:'post',line:'A',i:index,open:true,openAt:'19:15:00',expected_snapshot:(await board()).forecastSnapshot});
+    await page.evaluate(()=>RT.load());
+    await moveForm('A','B',occupied.key);
+    assert.match(await modal.locator('.rt-transfer-moved').innerText(),/19:15:00 待加岗/);
+    assert.match(await modal.locator('[data-transfer-advice]').innerText(),/到点时线路仍未开启，加岗安排会失效/);
+    const scheduled=await board();
+    const move={line:'A',target_line:'B',post_key:occupied.key,target_i:scheduled.lines[1].posts.length,expected_snapshot:scheduled.forecastSnapshot};
+    const preview=await ok(await request.post(base+'/api/rotation-board/post-transfer-preview',{data:move}));
+    const skippedPreview=await request.post(base+'/api/rotation-board/act',{data:{...move,action:'post_transfer'}});
+    assert.equal(skippedPreview.status(),409);
+    assert.equal((await board()).forecastSnapshot,scheduled.forecastSnapshot);
+    const data={...move,action:'post_transfer',expected_preview:preview.digest};
+    const racing=await Promise.all([request.post(base+'/api/rotation-board/act',{data}),request.post(base+'/api/rotation-board/act',{data})]);
+    assert.deepEqual(racing.map(r=>r.status()).sort(),[200,409]);
+    const final=await board();
+    assert.equal(final.lines[1].posts.filter(p=>p.key===occupied.key&&p.scheduledOpening).length,1);
+    assert(!final.lines[0].posts.some(p=>p.key===occupied.key));
     assert.deepEqual(errors,[]);await context.close();await browser.close();browser=null;
-    console.log(engine+': warning, preview, cancel, five/three to four/four, timing, duplicate protection, CM denial and four widths PASS');
+    console.log(engine+': active/inactive transfer, post states, preview, timing, duplicate protection, CM denial and four widths PASS');
   }
 }finally{await browser?.close();if(server&&server.exitCode===null){server.kill();await new Promise(r=>server.once('exit',r));}fs.writeFileSync(path.join(out,'server.log'),log);}})().catch(e=>{console.error(e);console.error(log.slice(-2000));process.exitCode=1;});

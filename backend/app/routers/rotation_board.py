@@ -298,6 +298,10 @@ def act(payload: dict, db: Session = Depends(formal_db), user: V2User = Depends(
         raise HTTPException(400, '请刷新看板后重新确认')
     if payload.get('action') in ('post','move','post_order') and not payload.get('expected_snapshot'):
         raise HTTPException(400,'请先预览当日调整影响')
+    if action == 'post_transfer':
+        preview = payload.get('expected_preview')
+        if not isinstance(preview, str) or len(preview) != 64:
+            raise HTTPException(409, '请重新打开移岗预览后确认')
     if payload.get('action') == 'line' and not isinstance(payload.get('line_context'), dict):
         raise HTTPException(409,'请刷新看板后重新确认开停线')
     aid = board_attraction_id(db, user)

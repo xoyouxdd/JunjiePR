@@ -57,6 +57,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     if(shots){await page.locator('#toast.show').waitFor({state:'hidden'});fs.mkdirSync(shots,{recursive:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(shots,engine+'-formal-todo.png'),fullPage:true});}
     // Leave the old live page before changing its session through the fixture API.
     await page.goto('about:blank');
+    await page.setViewportSize({width:1440,height:900});
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710010',password:'formal-fixture-2026'}})).ok());
     await page.goto(base+'/rotation-board');await page.locator('.rt-line').first().waitFor();
     assert.equal(await page.locator('[data-tab=records]').count(),0);assert.equal(await page.locator('[data-tab=settings]').count(),0);
@@ -86,6 +87,19 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     await page.getByRole('button',{name:'确认',exact:true}).click();
     await towerRow.locator(`[data-f-drag="${tower.occ}"]`).waitFor();
     await normalRow.locator(`[data-f-drag="${nextPost.occ}"]`).waitFor();
+    await page.setViewportSize({width:390,height:844});
+    for(const occupant of [nextPost.occ,tower.occ]){
+      const dialog=page.getByRole('dialog');
+      await fixed.click();
+      await dialog.getByRole('button',{name:'交换人员',exact:true}).click();
+      await dialog.locator('[name=scope]').selectOption('line:A1');
+      await dialog.locator('[name=choice]').selectOption(nextPost.key);
+      await dialog.getByRole('button',{name:'下一步',exact:true}).click();
+      await dialog.getByRole('button',{name:'确认',exact:true}).click();
+      await dialog.waitFor({state:'hidden'});
+      await page.waitForFunction(pid=>RT.data.day.lines[0].posts[0].occ===pid,occupant);
+    }
+    await page.setViewportSize({width:1440,height:900});
     await fixed.click();
     await page.getByRole('button',{name:'调整应到岗位',exact:true}).click();
     await page.getByLabel('应到岗位').selectOption(nextPost.key);

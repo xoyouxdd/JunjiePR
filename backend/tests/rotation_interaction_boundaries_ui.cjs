@@ -33,7 +33,7 @@ async function ok(response){response=await response;assert(response.ok(),respons
     return [transfer.getData('application/x-rotation-person'),identity.pid,identity.context.state];
   },pid);
   assert.deepEqual(captured,[pid,pid,'rest']);results.scrolledDragKeepsPressedPerson=true;
-  const begin=async()=>{await page.evaluate(()=>RT.load());await page.evaluate(pid=>{
+  const begin=async()=>{await page.evaluate(()=>RT.load());await page.locator(`[data-f-drag="${pid}"]`).first().waitFor();await page.evaluate(pid=>{
     window.gesture=new DataTransfer();window.dragSource=document.querySelector(`[data-f-drag="${pid}"]`);
     dragSource.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:gesture}));
   },pid);};
@@ -186,6 +186,7 @@ async function ok(response){response=await response;assert(response.ok(),respons
   assert(await page.locator('[data-f-close-options]').isVisible());
   await postDialog.getByRole('button',{name:'取消',exact:true}).click();
   await postName.click();
+  await postDialog.getByRole('button',{name:'取消待加岗',exact:true}).click();
   await postDialog.getByRole('heading',{name:'取消待加岗',exact:true}).waitFor();
   assert.equal(await postDialog.locator('select[name=i]').count(),0);
   assert.match(await postDialog.locator('[data-f-close-summary]').innerText(),/07:36:00/);

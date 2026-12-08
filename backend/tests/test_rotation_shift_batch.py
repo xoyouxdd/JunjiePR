@@ -5,13 +5,14 @@ import json
 import pytest
 
 from app.rotation import forecast as F, forecast_service as API, service as S
+from app.rotation import policies
 from app.rotation.models import RotationEvent, RotationNotice, RotationSegment
 from test_rotation_forecast import add_later_shifts, fixture, occupants
 from test_rotation_forecast_api import act, board, current, person, rotation, DAY
 
 
 def batch_fixture(counts, ready):
-    eng = fixture(counts, now=807)
+    eng = fixture(counts, now=809)
     template = deepcopy(eng.P['new0'])
     for pid in ('new0', 'new1', 'new2', 'new3'):
         del eng.P[pid]
@@ -28,21 +29,42 @@ def batch_fixture(counts, ready):
 
 def test_batch_presentation_expires_without_deleting_the_current_route():
     eng = batch_fixture((5,), 2)
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     p = eng.P['late00']
     snapshot = deepcopy(p['batchResult'])
-    assert API.batch_presentation(eng, p, 807)['notice']
-    assert API.batch_presentation(eng, p, 812 - 1/60)['notice']
-    assert API.batch_presentation(eng, p, 812) == {
-        'current': True, 'notice': False, 'at': 807, 'expiresAt': 812,
+    assert API.batch_presentation(eng, p, 809)['notice']
+    assert API.batch_presentation(eng, p, 814 - 1/60)['notice']
+    assert API.batch_presentation(eng, p, 814) == {
+        'current': True, 'notice': False, 'at': 809, 'expiresAt': 814,
     }
-    assert (p['pid'], 'batch') not in API.notices(eng, 812)
+    assert (p['pid'], 'batch') not in API.notices(eng, 814)
     assert p['batchResult'] == snapshot
+
+
+def test_first_batch_freezes_opening_and_dispatches_at_0859():
+    eng = batch_fixture((1,), 1)
+    del eng.P['A0']
+    eng.line('A')['posts'][0].update(occ=None, since=None)
+    for p in eng.P.values():
+        p['start'] = 540
+    worker = eng.P['late00']
+    worker['batchCheckedInFor'] = 540
+
+    F.tick(eng, 539 - 1/60, advance_batches=True)
+    assert 'dailyOpening' not in eng.d and 'completedShiftBatches' not in eng.d
+    assert F.can_check_in(eng, eng.P['late01'], 539 - 1/60)
+
+    F.tick(eng, 539, advance_batches=True)
+    assert not F.can_check_in(eng, eng.P['late01'], 539)
+    assert eng.d['dailyOpening']['captured_at'] == 539
+    assert eng.d['completedShiftBatches'] == {str(540 * 60): 539}
+    assert eng.d['shiftBatchWindowStarts'] == {str(540 * 60): 539}
+    assert worker['state'] == 'onpost' and worker['lineStart'] == 540
 
 
 def test_batch_presentation_is_superseded_by_rest_and_the_next_task():
     eng = batch_fixture((5,), 2)
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     p = eng.P['late00']
     original_posts = deepcopy(p['batchResult']['afterPosts'])
     F.pool(eng, p['pid'], 'rest', 810, 'test', remaining=15)
@@ -57,7 +79,7 @@ def test_batch_presentation_is_superseded_by_rest_and_the_next_task():
 
 def test_batch_route_does_not_revive_after_swapping_back_at_the_same_paused_time():
     eng = batch_fixture((5,), 2)
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     p = eng.P['late00']
     line, original = eng.find_post(p['pid'])
     other = (original + 1) % len(line['posts'])
@@ -105,24 +127,24 @@ def test_expired_batch_notice_is_closed_by_an_otherwise_idle_tick(current, previ
 ])
 def test_batch_skips_protected_workers_and_rests_overflow(counts, expected):
     eng = batch_fixture(counts, len(expected) + 1)
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     results = [eng.P[f'late{i:02}']['batchResult'] for i in range(len(expected) + 1)]
     assert ''.join(r['line'] for r in results[:-1]) == expected
     for n, line in enumerate(eng.d['lines']):
         lid = line['id']
         ids = [f'late{i:02}' for i, choice in enumerate(expected) if choice == lid]
         assert occupants(eng, lid) == ids[::-1]
-        assert line['sortAt'] == 807
+        assert line['sortAt'] == 809
         for pid in ids:
             result = eng.P[pid]['batchResult']
             assert result['handoff']['outcome'] == 'pending'
             assert result['post'] == line['posts'][occupants(eng, lid).index(pid)]['name']
             assert [p['occ'] for p in result['afterPosts']] == occupants(eng, lid)
             assert all(p['occ'].startswith(lid) for p in result['beforePosts'])
-    assert results[-1]['restUntil'] == 822
+    assert results[-1]['restUntil'] == 824
     assert eng.P['late15']['state'] == 'notyet'
     stand = deepcopy(eng.d['lines'])
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     assert eng.d['lines'] == stand
     F.tick(eng, 810, advance_batches=True)
     assert eng.P['late15']['state'] == 'ready'
@@ -142,9 +164,9 @@ def test_batch_handoff_follows_original_worker_at_each_final_post(off, arrivals,
     for post, name in zip(eng.line('A')['posts'], names):
         post['name'] = name
     for i in off:
-        eng.P[f'A{i}']['end'] = 807
-    F.tick(eng, 807, advance_batches=True)
-    notices = API.notices(eng, 807)
+        eng.P[f'A{i}']['end'] = 809
+    F.tick(eng, 809, advance_batches=True)
+    notices = API.notices(eng, 809)
     for i, (person, task) in enumerate(zip(reversed(arrivals), headings)):
         pid = f'late{arrivals.index(person):02}'
         result = API.batch_result_view(eng.P[pid]['batchResult'])
@@ -167,8 +189,8 @@ def test_batch_handoffs_keep_personal_instructions_and_share_the_lines_shift_end
     names = ('塔台', '上客一', '上协一', '下协一', '大出口')
     for post, name in zip(eng.line('A')['posts'], names):
         post['name'] = name
-    eng.P['A2']['end'] = 807
-    F.tick(eng, 807, advance_batches=True)
+    eng.P['A2']['end'] = 809
+    F.tick(eng, 809, advance_batches=True)
 
     first = API.batch_result_view(eng.P['late01']['batchResult'])
     second = API.batch_result_view(eng.P['late00']['batchResult'])
@@ -197,8 +219,8 @@ def test_batch_marks_actual_openings_and_counts_participating_posts(added, close
         del eng.P[posts[i]['occ']]
         posts[i].update(occ=None, open=False, opened=False)
         if i in added:
-            posts[i].update(openAt='13:27', openRequest=True)
-    F.tick(eng, 807, advance_batches=True)
+            posts[i].update(openAt='13:29', openRequest=True)
+    F.tick(eng, 809, advance_batches=True)
     for i, own in enumerate(personal):
         result = API.batch_result_view(eng.P[f'late{i:02}']['batchResult'])
         assert result['heading'].endswith(' · 2推')
@@ -217,9 +239,9 @@ def test_early_batch_uses_shift_time_for_openings_closures_and_handoff():
     for post, opening in zip(posts[2:], ('13:30', '13:30', '13:30:01')):
         del eng.P[post['occ']]
         post.update(openAt=opening, opened=False, open=False, occ=None)
-    F.tick(eng, 807 - 1 / 60, advance_batches=True)
+    F.tick(eng, 809 - 1 / 60, advance_batches=True)
     assert not eng.P['late00'].get('batchResult')
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     result = API.batch_result_view(eng.P['late00']['batchResult'])
     assert occupants(eng) == ['late00', 'A1', 'A0', None, None]
     assert posts[2]['open'] and not posts[3]['open'] and not posts[4]['open']
@@ -228,7 +250,7 @@ def test_early_batch_uses_shift_time_for_openings_closures_and_handoff():
     assert '去加A2' in result['instruction']
     assert eng.P['A0']['lineStart'] == 810
     assert line['sortAt'] == 780
-    for at in (807, 809.99, 810):
+    for at in (809, 809.99, 810):
         F.tick(eng, at, advance_batches=True)
     assert posts[2]['occ'] == 'A0' and not posts[2]['openRequest']
     assert not posts[1]['open'] and posts[3]['open'] and not posts[4]['open']
@@ -239,7 +261,7 @@ def test_early_batch_leaves_direct_exit_on_post_until_shift_start():
     eng = batch_fixture((2,), 1)
     worker = eng.P['A0']
     worker['absences'] = [{'label': 'KAPA', 'start': 810, 'end': 840, 'direct': True}]
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     assert occupants(eng) == ['A0', 'late00']
     assert worker['state'] == 'onpost'
     F.tick(eng, 810, advance_batches=True)
@@ -250,9 +272,9 @@ def test_batch_never_enters_a_deferred_closing_head():
     eng = batch_fixture((3,), 1)
     add_later_shifts(eng.P, (945, 975))
     line = eng.line('A')
-    line['posts'][0]['closeAt'] = '13:27'
+    line['posts'][0]['closeAt'] = '13:29'
     eng.P['A2']['end'] = 812
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     result = eng.P['late00']['batchResult']
     assert result['postKey'] == line['posts'][1]['key']
     assert not line['posts'][0]['open'] and occupants(eng) == [None, 'late00', 'A1']
@@ -265,21 +287,24 @@ def test_deferred_head_after_skipped_101_post_cannot_receive_newcomer(early_batc
     add_later_shifts(eng.P, (945, 975))
     line = eng.line('A')
     line['posts'][0]['mode101'] = {'phase': 'return', 'target': line['posts'][3]['key']}
-    line['posts'][1]['closeAt'] = '13:27'
+    line['posts'][1]['closeAt'] = '13:29'
     eng.P['A3']['end'] = 818
     person = eng.P['late00']
     if not early_batch:
-        person.update(start=435, state='rest', readyAt=807)
-    F.tick(eng, 807, advance_batches=early_batch)
+        person.update(start=435, state='rest', readyAt=809)
+    F.tick(eng, 809, advance_batches=early_batch)
     if not early_batch:
-        task = F.task_view(eng, person, 807)
+        task = F.task_view(eng, person, 809)
         assert task['entryPost'] == 'A2'
-        assert F.execute(eng, person['pid'], 807, 'test', 'A', expected_route=task['routeSignature'])['executed']
+        assert F.execute(eng, person['pid'], 809, 'test', 'A', expected_route=task['routeSignature'])['executed']
     assert occupants(eng) == ['A0', None, 'late00', 'A2']
     assert person['confirmationSequence'] == 1
 
 
-def test_deferred_close_finishing_after_start_refreshes_the_batch_once():
+@pytest.mark.parametrize(('dispatch_at', 'scheduled_close', 'legacy_batch'), [
+    (809, '13:30', False), (809 + 5/60, '13:29:03', False), (809 + 5/60, '13:27:03', True),
+])
+def test_deferred_close_finishing_after_start_refreshes_the_batch_once(dispatch_at, scheduled_close, legacy_batch):
     eng = batch_fixture((5,), 1)
     add_later_shifts(eng.P, (945, 975))
     line = eng.line('A')
@@ -287,12 +312,16 @@ def test_deferred_close_finishing_after_start_refreshes_the_batch_once():
     closing.update(closeAt='13:30')
     del eng.P[opening['occ']]
     opening.update(openAt='13:30', open=False, opened=False, occ=None)
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, dispatch_at, advance_batches=True)
     assert opening['occ'] and closing['occ'] == 'A2'
     target = opening['occ']
     eng.P[target]['end'] = 824
     F.tick(eng, 810, advance_batches=True)
     assert closing['closeAfterRelief'] == target
+    if legacy_batch:
+        # A saved three-minute batch can dispatch late while a previously due closure stays pending.
+        eng.d.pop('shiftBatchWindowStarts', None)
+    closing['closeAt'] = scheduled_close
     F.pool(eng, target, 'rest', 811, 'test')
     F.finish_deferred_closures(eng, 811)
     for _ in range(2):
@@ -321,26 +350,31 @@ def test_deferred_post_cannot_receive_a_manual_placement_or_another_withdrawals_
 
 
 def test_early_seven_relief_skips_a_post_closing_at_shift_start():
-    eng = fixture((1,), now=432)
+    eng = fixture((1,), now=434)
     eng.P['A0'].update(start=420, continuousStart=420, lineStart=420)
     eng.line('A')['posts'][0]['closeAt'] = '07:15'
     eng.d['plan'].update(seven={'A#0': 'A0'}, push7=['new0'], push7Targets={'new0':'A0'})
     eng.P['new0'].update(state='notyet', readyAt=None, batchCheckedInFor=435)
-    F.tick(eng, 432, advance_batches=True)
+    F.tick(eng, 434, advance_batches=True)
     assert occupants(eng) == ['A0'] and not eng.P['new0'].get('batchOnPost')
     F.tick(eng, 435, advance_batches=True)
     assert not eng.line('A')['posts'][0]['open'] and occupants(eng) == [None]
 
 
-@pytest.mark.parametrize('mode', ['direct', 'rest', 'push', 'push_open'])
-def test_scheduled_withdrawal_updates_personal_batch_chain_without_redispatch(mode):
+@pytest.mark.parametrize(('mode', 'dispatch_at', 'close_at'), [
+    ('direct', 809, '13:30'), ('rest', 809, '13:30'), ('push', 809, '13:30'),
+    ('push_open', 809, '13:30'), ('push', 807, '13:28'),
+])
+def test_scheduled_withdrawal_updates_personal_batch_chain_without_redispatch(mode, dispatch_at, close_at, monkeypatch):
     eng = batch_fixture((5,), 2)
     line = eng.line('A')
     posts = line['posts']
-    posts[2].update(closeAt='13:30', closeMode=mode)
+    posts[2].update(closeAt=close_at, closeMode=mode)
     del eng.P[posts[4]['occ']]
     posts[4].update(openAt='13:30', opened=False, open=False, occ=None)
-    F.tick(eng, 807, advance_batches=True)
+    with monkeypatch.context() as previous:
+        previous.setattr(policies, 'BATCH_LEAD_MINUTES', 810 - dispatch_at)
+        F.tick(eng, dispatch_at, advance_batches=True)
     sequences = {pid: eng.P[pid]['confirmationSequence'] for pid in ('late00', 'late01')}
     assert posts[2]['occ'] == 'A2' and posts[4]['occ']
     assert all(eng.P[pid]['batchResult']['postKey'] != posts[2]['key'] for pid in ('late00','late01'))
@@ -350,6 +384,7 @@ def test_scheduled_withdrawal_updates_personal_batch_chain_without_redispatch(mo
     assert sequences == {pid: eng.P[pid]['confirmationSequence'] for pid in sequences}
     assert sum(e[0]=='post_close' for e in eng.h.events) == 1
     assert sum(e[0]=='depart' for e in eng.h.events) == 2
+    assert eng.d['completedShiftBatches'][str(810 * 60)] == dispatch_at
     for pid in ('late00', 'late01'):
         person = eng.P[pid]
         result = person['batchResult']
@@ -364,8 +399,8 @@ def test_scheduled_withdrawal_updates_personal_batch_chain_without_redispatch(mo
 def test_batch_shift_end_marker_stays_on_the_affected_line():
     eng = batch_fixture((5, 5), 4)
     add_later_shifts(eng.P, (945, 975))
-    eng.P['A2']['end'] = 807
-    F.tick(eng, 807, advance_batches=True)
+    eng.P['A2']['end'] = 809
+    F.tick(eng, 809, advance_batches=True)
 
     results = [API.batch_result_view(eng.P[f'late{i:02}']['batchResult']) for i in range(4)]
     line_a = [result for result in results if result['line'] == 'A']
@@ -385,21 +420,29 @@ def test_older_direct_shift_end_results_keep_the_shift_end_label():
     assert result['shiftEndPosts'] == ['a0']
 
 
-def test_batch_uses_resting_workers_first_and_keeps_their_ready_time_for_standing():
+@pytest.mark.parametrize(('ready_at', 'delay_seconds'), [(809.5, 0), (809, 0), (809, 5)])
+def test_batch_uses_resting_workers_first_and_keeps_their_ready_time_for_standing(ready_at, delay_seconds):
     eng = batch_fixture((2, 3), 1)
     add_later_shifts(eng.P, (900,))
     eng.P['resting'] = dict(eng.P['late00'], pid='resting', name='resting', state='rest',
-                           start=435, end=1200, readyAt=808)
+                           start=435, end=1200, readyAt=ready_at)
+    eng.P['already_ready'] = dict(eng.P['resting'], pid='already_ready', readyAt=809 - 1/60)
+    eng.P['away_at_dispatch'] = dict(eng.P['resting'], pid='away_at_dispatch',
+                                     absences=[{'label': 'KAPA', 'start': 809, 'end': 845, 'direct': True}])
     eng.P['A1']['end'] = 820
-    F.tick(eng, 807, advance_batches=True)
+    dispatch_at = 809 + delay_seconds/60
+    F.tick(eng, dispatch_at, advance_batches=True)
     assert eng.P['A1']['state'] == 'done'
     assert eng.P['resting']['batchResult']['handoff'] == {
         'post': 'A0', 'name': 'A0', 'outcome': 'post', 'destination': 'A1', 'steps': 1}
-    assert eng.line('A')['sortAt'] == 807
-    assert eng.P['resting']['entrySortAt'] == 807
-    assert eng.P['A0']['lineStart'] == 808
+    assert eng.line('A')['sortAt'] == dispatch_at
+    assert eng.P['resting']['entrySortAt'] == dispatch_at
+    assert eng.P['A0']['lineStart'] == ready_at
     assert eng.P['resting']['batchResult']['line'] == 'A'
     assert eng.P['late00']['batchResult']['line'] == 'B'
+    assert 'batchResult' not in eng.P['already_ready']
+    assert eng.P['away_at_dispatch']['state'] == 'away'
+    assert 'batchResult' not in eng.P['away_at_dispatch']
 
 
 def test_same_second_header_keeps_real_time_in_preview_and_execution():
@@ -421,13 +464,13 @@ def test_same_second_header_keeps_real_time_in_preview_and_execution():
 
 def test_seven_people_over_three_lines_use_following_positions_after_the_batch():
     eng = batch_fixture((4, 4, 4), 7)
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
 
     first_seven = [eng.P[f'late{i:02}'] for i in range(7)]
     assert ''.join(p['batchResult']['line'] for p in first_seven) == 'ABCABCA'
     assert all(p['lineStart'] == 810 and p['continuousStart'] == 810 for p in first_seven)
-    assert {line['sortAt'] for line in eng.d['lines']} == {807}
-    assert eng.line('A')['previousSortAt'] == 807
+    assert {line['sortAt'] for line in eng.d['lines']} == {809}
+    assert eng.line('A')['previousSortAt'] == 809
 
     F.tick(eng, 810, advance_batches=True)
     eighth = eng.P['late07']
@@ -469,11 +512,11 @@ def test_late_shift_works_last_twenty_minutes_and_ordinary_exit_is_inclusive():
 
 def test_due_close_on_departing_worker_needs_no_relief():
     eng = batch_fixture((2, 3), 1)
-    eng.P['A1']['end'] = 807
-    eng.line('A')['posts'][1]['closeAt'] = '13:27'
-    F.tick(eng, 807, advance_batches=True)
+    eng.P['A1']['end'] = 809
+    eng.line('A')['posts'][1]['closeAt'] = '13:29'
+    F.tick(eng, 809, advance_batches=True)
     assert eng.P['A1']['state'] == 'done'
-    assert eng.line('A')['sortAt'] == 807
+    assert eng.line('A')['sortAt'] == 809
     assert eng.P['late00']['batchResult']['line'] == 'B'
 
 
@@ -488,7 +531,7 @@ def test_check_in_window_and_batch_commit_with_isolated_database(current, monkey
             pid = f'{101+i}'
             state['persons'][pid] = dict(base, pid=pid, name=pid, state='notyet', start=810,
                                          end=1260, readyAt=None, forecastOrder=pid)
-        state['persons']['5']['readyAt'] = 808
+        state['persons']['5']['readyAt'] = 809
         S.save_day(db, row, state)
         S.set_sim_clock(cfg, DAY, 794, paused=True)
     def advance(minute):
@@ -499,15 +542,16 @@ def test_check_in_window_and_batch_commit_with_isolated_database(current, monkey
     assert person(r, '101')['upcomingShift']
     assert not person(r, '101')['canBatchCheckIn']
     advance(795)
+    assert person(r, '101')['canBatchCheckIn']
+    advance(809 - 1/60)
     worker = person(r, '101')
-    assert worker['canBatchCheckIn']
+    assert worker['canBatchCheckIn'] and worker['batchCheckInDeadline'] == 809
     payload = dict(action='batch_check_in', pid='101', confirmation_token=worker['confirmationTokens']['batch_check_in'])
     assert act(r, payload)['executed']
     assert act(r, payload)['duplicate']
     assert person(r, '101')['batchCheckedIn']
-    advance(807 - 1/60)
     assert person(r, '101')['state'] == 'notyet'
-    dispatch_at = 807 + 5/60
+    dispatch_at = 809 + 5/60
     with r.factory() as db:
         cfg = S.load_config(db, r.attraction_id)
         row = S.day_row(db, r.attraction_id, DAY)
@@ -518,6 +562,9 @@ def test_check_in_window_and_batch_commit_with_isolated_database(current, monkey
             with pytest.raises(RuntimeError, match='injected batch commit failure'), S.transaction(db):
                 S.advance(db, cfg, row, S.day_state(row), dispatch_at)
     assert person(r, '101')['state'] == 'notyet'
+    with r.factory() as db:
+        state = S.day_state(S.day_row(db, r.attraction_id, DAY))
+        assert not state.get('completedShiftBatches') and not state.get('shiftBatchWindowStarts')
     advance(dispatch_at)
     worker = person(r, '101')
     assert worker['state'] == 'onpost'
@@ -531,7 +578,7 @@ def test_check_in_window_and_batch_commit_with_isolated_database(current, monkey
         events = db.query(RotationEvent).filter_by(event_type='depart', actor_type='system').all()
         assert len(events) == 2 and all(e.minute == dispatch_at for e in events)
         assert db.query(RotationNotice).filter_by(kind='batch_result', status='open').count() == 2
-        assert {seg.end_min for seg in db.query(RotationSegment)} == {808, 810}
+        assert {seg.end_min for seg in db.query(RotationSegment)} == {809, 810}
     advance(810)
     assert person(r, '102')['awaitingShiftEntry']
 
@@ -542,10 +589,10 @@ def test_late_tick_dispatches_after_opening_and_carries_the_entry_header_through
     line = eng.line('A')
     post = line['posts'][-1]
     del eng.P[post['occ']]
-    post.update(occ=None, open=False, opened=False, openAt='13:27:03')
+    post.update(occ=None, open=False, opened=False, openAt='13:29:03')
     state = eng.d
-    state.update(date=DAY, lastTick=806)
-    dispatch_at = 807 + 5/60
+    state.update(date=DAY, lastTick=808)
+    dispatch_at = 809 + 5/60
     with rotation.factory() as db, S.transaction(db):
         aid = rotation.attraction_id
         cfg = S.load_config(db, aid)
@@ -557,6 +604,7 @@ def test_late_tick_dispatches_after_opening_and_carries_the_entry_header_through
         saved, _ = S.engine_for(db, cfg, row, S.day_state(row))
         arriving = saved.P['late00']
         assert saved.d['completedShiftBatches'][str(810 * 60)] == dispatch_at
+        assert saved.d['shiftBatchWindowStarts'][str(810 * 60)] == 809
         assert saved.line('A')['sortAt'] == arriving['entrySortAt'] == 780
         assert arriving['lineStart'] == 810
         assert arriving['batchResult']['openingPosts'] == [{'key': post['key'], 'name': post['name']}]
@@ -574,12 +622,12 @@ def test_late_tick_dispatches_after_opening_and_carries_the_entry_header_through
 def test_scheduled_close_inside_relief_path_waits_for_relief():
     eng = batch_fixture((3, 3), 1)
     add_later_shifts(eng.P, (900,))
-    eng.P['A2']['end'] = 807
-    eng.line('A')['posts'][1]['closeAt'] = '13:27'
-    F.tick(eng, 807, advance_batches=True)
+    eng.P['A2']['end'] = 809
+    eng.line('A')['posts'][1]['closeAt'] = '13:29'
+    F.tick(eng, 809, advance_batches=True)
     assert eng.P['A2']['state'] == 'done'
     assert occupants(eng, 'A') == ['late00', None, 'A1']
-    assert eng.line('A')['sortAt'] == 807
+    assert eng.line('A')['sortAt'] == 809
     assert eng.P['late00']['batchResult']['handoff'] == {
         'post': 'A0', 'name': 'A0', 'outcome': 'pending'}
 
@@ -592,14 +640,14 @@ def test_ordinary_shifts_use_the_check_in_window_at_any_headcount(count):
     p = eng.P['late00']
     assert not F.can_check_in(eng, p, 795 - 1/60)
     assert F.can_check_in(eng, p, 795)
-    assert not F.can_check_in(eng, p, 807)
-    F.tick(eng, 807, advance_batches=True)
+    assert not F.can_check_in(eng, p, 809)
+    F.tick(eng, 809, advance_batches=True)
     assert p['state'] == 'onpost'
     assert p['batchResult']['start'] == 810
 
 
-@pytest.mark.parametrize('start', [420, 435])
-def test_prearranged_early_post_only_marks_unsigned_workers(start):
+@pytest.mark.parametrize(('start', 'cutoff'), [(420, 417), (435, 434)])
+def test_prearranged_early_post_only_marks_unsigned_workers(start, cutoff):
     eng = fixture((1,), now=start - 15)
     worker = eng.P['A0']
     worker.update(state='notyet', start=start)
@@ -607,10 +655,11 @@ def test_prearranged_early_post_only_marks_unsigned_workers(start):
     post_before = S.lines_view(eng, now=start - 15 - 1/60)[0]['posts'][0]
     assert 'pendingCheckIn' not in post_before and 'missedCheckIn' not in post_before
     assert S.lines_view(eng, now=start - 15)[0]['posts'][0]['pendingCheckIn']
-    assert S.lines_view(eng, now=start - 3)[0]['posts'][0]['missedCheckIn']
+    assert S.lines_view(eng, now=cutoff - 1/60)[0]['posts'][0]['pendingCheckIn']
+    assert S.lines_view(eng, now=cutoff)[0]['posts'][0]['missedCheckIn']
 
     worker['batchCheckedInFor'] = start
-    for minute in (start - 15, start - 3):
+    for minute in (start - 15, cutoff):
         signed_post = S.lines_view(eng, now=minute)[0]['posts'][0]
         assert signed_post['occ'] == worker['pid']
         assert 'pendingCheckIn' not in signed_post and 'missedCheckIn' not in signed_post
@@ -623,7 +672,9 @@ def test_0500_and_0515_can_check_in_but_enter_pending_rest(start):
     worker.update(state='notyet', start=start, readyAt=None, batchCheckedInFor=start)
     eng.d['plan']['crew']['A#0'] = worker['pid']
     assert F.can_check_in(eng, worker, start - 15)
-    F.tick(eng, start - 3, advance_batches=True)
+    assert F.can_check_in(eng, worker, start - 1 - 1/60)
+    assert not F.can_check_in(eng, worker, start - 1)
+    F.tick(eng, start - 1, advance_batches=True)
     assert worker['state'] == 'notyet'
     F.tick(eng, start, advance_batches=True)
     assert worker['state'] == 'pending' and not worker.get('batchResult')
@@ -677,9 +728,9 @@ def test_partial_opening_batch_preserves_manual_target_and_leaves_shortage_for_r
     eng.P['new0']['batchCheckedInFor'] = 435
     eng.P['new2'].update(start=300, readyAt=435)
     eng.P['new3'].update(state='notyet', initialPool='away')
-    F.tick(eng, 432, advance_batches=True)
+    F.tick(eng, 434, advance_batches=True)
     assert occupants(eng) == ['A0', 'A1', 'new0']
-    F.tick(eng, 432, advance_batches=True)
+    F.tick(eng, 434, advance_batches=True)
     F.tick(eng, 435, advance_batches=True)
     assert eng.P['new1']['assign']['target'] == 'A0'
     assert eng.P['new2']['assign']['target'] == 'A1'
@@ -698,7 +749,7 @@ def test_seven_timed_relief_keeps_occupants_and_single_confirmation_owner(second
     plan = eng.d['plan']
     plan.update(seven={'A#0': 'A0', 'B#0': 'B0'}, push7=['new0', 'new1'],
                 push7Targets={'new0': 'A0', 'new1': 'B0'})
-    for target, start in [('A0', 432), ('B0', 435)]:
+    for target, start in [('A0', 434), ('B0', 435)]:
         eng.P[target].update(start=420, continuousStart=420, lineStart=420,
                              absences=[{'start': start, 'end': 480, 'label': 'TR'}])
     for pid in plan['push7']:
@@ -708,10 +759,10 @@ def test_seven_timed_relief_keeps_occupants_and_single_confirmation_owner(second
         eng.P['new1']['batchCheckedInFor'] = 435
     eng.P['new2'].update(start=300, readyAt=435)
     eng.P['new3']['state'] = 'other'
-    for at in [420, 431.99, 432, 434.99, 435]:
+    for at in [420, 433.99, 434, 434.99, 435]:
         F.tick(eng, at, advance_batches=True)
         assert occupants(eng, 'B') == ['B0']
-        assert occupants(eng) == (['A0'] if at < 432 else ['new0'])
+        assert occupants(eng) == (['A0'] if at < 434 else ['new0'])
         assert (eng.P['new2'].get('assign') or {}).get('target') not in ('A0', 'B0')
     assert eng.P['A0']['away'] == {'reason': 'TR', 'until': 480, 'fixed': True}
     assert eng.P['new1']['assign']['target'] == 'B0'
@@ -743,29 +794,34 @@ def test_competing_confirmation_leaves_timed_seven_worker_in_original_middle_pos
 
 
 def test_due_seven_outing_waits_on_post_until_a_rested_worker_confirms():
-    eng = fixture((1,), now=432)
+    eng = fixture((1,), now=434)
     target = eng.P['A0']
-    target.update(start=420, absences=[{'start': 432, 'end': 480, 'label': 'TR'}])
+    target.update(start=420, absences=[{'start': 434, 'end': 480, 'label': 'TR'}])
     for pid in ('new0', 'new1', 'new2', 'new3'):
         eng.P[pid]['state'] = 'other'
-    F.tick(eng, 432, advance_batches=True)
+    F.tick(eng, 434, advance_batches=True)
     assert occupants(eng) == ['A0'] and target['state'] == 'onpost'
-    eng.P['new0'].update(state='rest', start=300, readyAt=432)
-    F.plan(eng, 432)
+    eng.P['new0'].update(state='rest', start=300, readyAt=434)
+    F.plan(eng, 434)
     assert eng.P['new0']['assign']['target'] == 'A0'
-    assert F.execute(eng, 'new0', 432, 'test', 'A')['executed']
+    assert F.execute(eng, 'new0', 434, 'test', 'A')['executed']
     assert occupants(eng) == ['new0']
     assert target['away'] == {'until': 480, 'reason': 'TR', 'fixed': True}
 
 
-def test_0727_without_a_0730_shift_only_picks_signed_in_morning_rest():
-    eng = fixture(now=447)
+def test_0729_without_a_0730_shift_only_picks_signed_in_morning_rest():
+    eng = fixture(now=449)
     for pid in ('new0', 'new1'):
         eng.P[pid].update(start=435, breakStart=435, readyAt=450)
     eng.P['new0']['batchCheckedInFor'] = 435
     eng.P['new2'].update(start=300, breakStart=435, readyAt=450)
-    F.tick(eng, 447, advance_batches=True)
+    F.tick(eng, 449 - 1/60, advance_batches=True)
+    assert not eng.P['new0'].get('batchResult')
+    assert API.person_view(eng, eng.P['new0'], 449 - 1/60)['morningRestBatchAt'] == 449
+    assert '07:29' in API.notices(eng, 449 - 1/60)[('new0', 'step')][2]
+    F.tick(eng, 449, advance_batches=True)
     assert eng.P['new0']['batchResult']['reportAt'] == 450
+    assert eng.P['new0']['lineStart'] == 450
     assert all(eng.P[pid]['state'] == 'rest' and not eng.P[pid].get('batchResult')
                for pid in ('new1', 'new2'))
 
@@ -795,8 +851,8 @@ def test_direct_shift_entry_waits_for_a_route_before_starting_timeout():
 
 def test_direct_shift_entry_is_not_picked_up_by_a_later_batch():
     eng = batch_fixture((2, 3), 1)
-    eng.P['direct'] = dict(eng.P['late15'], pid='direct', start=807, state='notyet')
-    F.tick(eng, 807, advance_batches=True)
+    eng.P['direct'] = dict(eng.P['late15'], pid='direct', start=809, state='notyet')
+    F.tick(eng, 809, advance_batches=True)
     assert F.awaiting_shift_entry(eng.P['direct'])
     assert not eng.P['direct'].get('batchResult')
     assert eng.P['late00']['state'] == 'onpost'
@@ -854,7 +910,7 @@ def test_morning_check_in_direct_relief_and_scheduled_rest(rotation, actor_kind)
     assert all(by_id[pid]['upcomingShift'] and by_id[pid]['canBatchCheckIn'] for pid in relief)
     for pid in relief[:7]:
         check_in(by_id[pid])
-    by_id, early_batch = advance(432)
+    by_id, early_batch = advance(434)
     assert {line['posts'][0]['occ'] for line in early_batch} == set(relief[1:7])
     assert all(not by_id[pid]['canBatchCheckIn'] for pid in relief)
     by_id, at_relief = advance(435)
@@ -867,11 +923,11 @@ def test_morning_check_in_direct_relief_and_scheduled_rest(rotation, actor_kind)
     with rotation.factory() as db:
         state = S.day_state(S.day_row(db, aid, DAY))
         assert state['dailyOpening']['captured_at'] == 420
-        assert state['completedShiftBatches'][str(435 * 60)] == 432
+        assert state['completedShiftBatches'][str(435 * 60)] == 434
         assert db.query(RotationEvent).filter_by(work_date=DAY, event_type='depart').count() == 6
-    by_id, _ = advance(446)
+    by_id, _ = advance(448)
     assert by_id[relief[0]]['state'] == 'rest'
-    by_id, _ = advance(447)
+    by_id, _ = advance(449)
     assert by_id[relief[0]]['state'] == 'onpost'
     assert by_id[relief[0]]['batchResult']['reportAt'] == 450
     assert all(by_id[pid]['state'] == 'rest' and not by_id[pid].get('batchResult') for pid in relief[7:])
@@ -889,7 +945,7 @@ def test_morning_check_in_direct_relief_and_scheduled_rest(rotation, actor_kind)
 def test_batch_push7_accepts_attendee_before_their_scheduled_start():
     eng = batch_fixture((2, 3), 1)
     eng.P['B0']['start'] = 420
-    F.tick(eng, 807, advance_batches=True)
+    F.tick(eng, 809, advance_batches=True)
     assert eng.P['B0']['state'] == 'pending'
     assert eng.P['late00']['batchResult']['handoff']['outcome'] == 'pending'
     result = API.batch_result_view(eng.P['late00']['batchResult'])
@@ -902,12 +958,12 @@ def test_batch_push7_accepts_attendee_before_their_scheduled_start():
 def test_batch_write_preserves_closure_event_order(rotation):
     r = rotation
     eng = batch_fixture((2, 3), 4)
-    eng.P['A1']['end'] = 807
-    eng.line('A')['posts'][1]['closeAt'] = '13:27'
+    eng.P['A1']['end'] = 809
+    eng.line('A')['posts'][1]['closeAt'] = '13:29'
     state = eng.d
     state['date'] = DAY
     expected = deepcopy(state)
-    F.tick(type(eng)(expected, eng.S, eng.h), 807, advance_batches=True)
+    F.tick(type(eng)(expected, eng.S, eng.h), 809, advance_batches=True)
 
     from app.rotation.models import RotationDay
     with r.factory() as db, S.transaction(db):
@@ -916,7 +972,7 @@ def test_batch_write_preserves_closure_event_order(rotation):
                           state_json=json.dumps(state), version=1)
         db.add(row)
         db.flush()
-        assert S.advance(db, cfg, row, state, 807)
+        assert S.advance(db, cfg, row, state, 809)
         assert state['lines'] == expected['lines']
         assert state['persons'] == expected['persons']
 
@@ -924,4 +980,4 @@ def test_batch_write_preserves_closure_event_order(rotation):
         events = db.query(RotationEvent).order_by(RotationEvent.id).all()
         assert [e.event_type for e in events] == ['post_close', *['depart'] * 4]
         assert json.loads(events[1].detail_json)['effectiveAt'] == 810
-        assert db.query(RotationSegment).filter_by(employee_no='A1').one().end_min == 807
+        assert db.query(RotationSegment).filter_by(employee_no='A1').one().end_min == 809

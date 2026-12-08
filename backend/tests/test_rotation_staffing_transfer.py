@@ -6,8 +6,10 @@ from app.rotation import forecast as F, service as S
 from app.rotation.engine import ActionError
 from app.rotation.post_transfer import transfer
 from app.rotation.staffing import warnings
+from app.rotation.transfer_preview import payload as preview_payload
 from test_rotation_forecast import fixture
-from test_rotation_forecast_api import current, rotation, board, act, person
+from test_rotation_forecast_api import DAY, current, rotation, board, act, person
+from test_rotation_shift_batch import batch_fixture
 
 
 def test_five_and_three_become_four_and_four_without_changing_clocks_or_heads():
@@ -45,22 +47,196 @@ def test_insert_at_head_or_tail_and_accounting_does_not_double_count(position):
     assert 'lineSegmentStart' not in worker
 
 
-@pytest.mark.parametrize('case', ['same_line', 'inactive', 'bad_index', 'boolean_index', 'held', 'mode101', 'duplicate', 'last_post', 'opening'])
+@pytest.mark.parametrize('case', ['same_line', 'bad_index', 'boolean_index', 'held', 'mode101', 'duplicate',
+                                  'last_post', 'deferred_close', 'stale_occupant'])
 def test_invalid_transfer_is_rejected_without_partial_mutation(case):
     eng = fixture((1 if case == 'last_post' else 5, 3))
     post = eng.line('A')['posts'][0]
     body = {'line': 'A', 'post_key': post['key'], 'target_line': 'B', 'target_i': 1}
     if case == 'same_line': body['target_line'] = 'A'
-    if case == 'inactive': eng.line('B')['active'] = False
     if case == 'bad_index': body['target_i'] = 4
     if case == 'boolean_index': body['target_i'] = True
     if case == 'held': post['hold'] = {'pid': post['occ']}
-    if case == 'opening': post['openRequest'] = True
+    if case == 'deferred_close': post['closeAfterRelief'] = True
+    if case == 'stale_occupant': post['occ'] = 'missing'
     if case == 'mode101': eng.line('B')['posts'][0]['mode101'] = {'phase': 'return'}
     if case == 'duplicate': eng.line('B')['posts'][0]['name'] = post['name']
     before = deepcopy(eng.d)
     with pytest.raises(ActionError): transfer(eng, body, 600, 'test')
     assert eng.d == before
+
+
+def test_occupied_post_into_inactive_line_releases_worker_and_preserves_post_settings():
+    eng = fixture()
+    eng.line('B')['active'] = False
+    post = eng.line('A')['posts'][0]
+    post.update(openAt='09:30:00', openRequest=True, closeAt='11:30:00', closeMode='rest')
+    segments = []
+    eng.h.segment = lambda *args: segments.append(args)
+    worker = eng.P[post['occ']]
+    worker['batchResult'] = {'line': 'A'}
+    effect = transfer(eng, dict(line='A', target_line='B', post_key=post['key'], target_i=1), 600, 'test')
+    assert effect['workerOutcome'] == 'pending' and effect['postStatus'] == 'wait_line'
+    assert worker['state'] == 'pending' and worker['line'] is None and worker['batchResult']['superseded']
+    assert segments == [('A0', 'A', 435, 600)]
+    assert [line['sortAt'] for line in eng.d['lines']] == [435, 435]
+    assert not post['open'] and post['occ'] is None and post['since'] is None
+    assert not F.indexes(eng.line('B'), 601)
+
+    back = transfer(eng, dict(line='B', target_line='A', post_key=post['key'], target_i=0), 601, 'test')
+    assert back['postStatus'] == 'opening' and back['workerOutcome'] is None
+    assert eng.line('A')['posts'][0] is post and post['open'] and post['occ'] is None
+    assert (post['openAt'], post['closeAt'], post['closeMode']) == ('09:30:00', '11:30:00', 'rest')
+    assert worker['state'] == 'pending' and segments == [('A0', 'A', 435, 600)]
+
+
+def test_inactive_line_to_inactive_line_keeps_closed_and_unopened_posts_distinct():
+    eng = fixture((3, 2, 2))
+    source = eng.line('A')
+    source['active'] = eng.line('B')['active'] = False
+    closed, unopened, _ = source['posts']
+    closed.update(open=False, occ=None, draftClosed=True, manual=True)
+    unopened.update(open=False, occ=None, opened=True)
+    for post, status in ((closed, 'closed'), (unopened, 'wait_line')):
+        effect = transfer(eng, dict(line='A', target_line='B', post_key=post['key'], target_i=0), 600, 'test')
+        assert effect['postStatus'] == status and not post['open'] and not eng.line('B')['active']
+        result = transfer(eng, dict(line='B', target_line='C', post_key=post['key'], target_i=0), 600, 'test')
+        assert result['postStatus'] == ('open' if status == 'wait_line' else 'closed')
+        assert post['open'] == (status == 'wait_line') and post['occ'] is None
+
+
+@pytest.mark.parametrize('enable_before_due', [True, False])
+def test_early_batch_opening_keeps_its_deadline_across_two_inactive_lines(enable_before_due):
+    from app.rotation.forecast_service import batch_presentation
+
+    eng = batch_fixture((5, 2, 2), 1)
+    source = eng.line('A')
+    source['posts'][1]['closeAt'] = '13:30'
+    for post in source['posts'][2:]:
+        del eng.P[post['occ']]
+        post.update(openAt='13:30', opened=False, open=False, occ=None)
+    for line_id in ('B', 'C'):
+        line = eng.line(line_id)
+        line['active'] = False
+        for post in line['posts']:
+            eng.P[post['occ']].update(state='pending', line=None)
+            post.update(open=False, occ=None)
+    F.tick(eng, 809, advance_batches=True)
+    post = source['posts'][2]
+    assert post['open'] and post['occ'] == 'A0'
+    incoming = eng.P['late00']
+    assert batch_presentation(eng, incoming, 809)['notice']
+    unaffected = eng.P['A1']
+    unaffected['batchResult'] = {'line': 'A', 'handoffChain': [{'destinationKey': 'A1'}]}
+
+    first = transfer(eng, dict(line='A', target_line='B', post_key=post['key'], target_i=0), 809, 'test')
+    assert first['postStatus'] == 'scheduled' and first['workerOutcome'] == 'pending'
+    assert eng.P['A0']['state'] == 'pending' and eng.P['A0']['line'] is None
+    assert incoming['batchResult']['superseded'] and not batch_presentation(eng, incoming, 809)['notice']
+    assert not unaffected['batchResult'].get('superseded')
+    second = transfer(eng, dict(line='B', target_line='C', post_key=post['key'], target_i=0), 809.5, 'test')
+    assert second['postStatus'] == 'scheduled' and second['workerOutcome'] is None
+    assert not eng.line('B')['active'] and not eng.line('C')['active'] and not post['occ']
+    if enable_before_due:
+        eng.line('C')['active'] = True
+        F.resume_line_post(post)
+    F.tick(eng, 810)
+    if not enable_before_due:
+        eng.line('C')['active'] = True
+        F.resume_line_post(post)
+        F.tick(eng, 811)
+    assert post['open'] == enable_before_due and bool(post.get('openExpired')) != enable_before_due
+    assert post['openAt'] == '13:30' and post['occ'] is None
+
+
+@pytest.mark.parametrize('source_standby', [False, True])
+def test_transfer_to_inactive_line_releases_opening_reservation_without_shifting_others(source_standby):
+    eng = fixture()
+    eng.line('A')['standby'] = source_standby
+    eng.line('B').update(active=False, standby=True)
+    original = eng.line('A')['posts'][0]
+    for i in range(2):
+        eng.line('A')['posts'][i]['seven'] = i + 1
+        eng.P[f'A{i}'].update(start=420, state='notyet')
+    eng.d['plan'].update(seven={'A#0': 'A0', 'A#1': 'A1'}, crew={'A#2': 'A2'},
+                         push7=['new0', 'new1'])
+    effect = transfer(eng, dict(line='A', target_line='B', post_key=original['key'], target_i=0), 400, 'test')
+    plan = eng.d['plan']
+    assert effect['workerOutcome'] == 'unassigned'
+    assert eng.P['A0']['state'] == 'notyet' and eng.P['A0']['line'] is None
+    assert plan['seven'] == {'A#0': 'A1'} and plan['crew'] == {'A#1': 'A2'}
+    assert plan['push7'] == ['new1'] and plan['push7Targets'] == {'new1': 'A1'}
+    assert original['seven'] == 1 and original['occ'] is None
+
+
+@pytest.mark.parametrize('enable_at', [629 + 59 / 60, 630, 630 + 5 / 60])
+def test_transferred_waiting_post_obeys_target_line_state_at_its_original_time(current, enable_at):
+    post = board(current)['lines'][0]['posts'][1]
+    key = post['key']
+    act(current, {'action': 'rename_post', 'post_key': key, 'name': '定时加岗迁移测试'})
+    act(current, {'action': 'post', 'line': 'A', 'i': 1, 'open': False})
+    act(current, {'action': 'post', 'line': 'A', 'i': 1, 'open': True, 'openAt': '10:30:00'})
+    act(current, {'action': 'line', 'line': 'B', 'active': False})
+    act(current, {'action': 'post_transfer', 'line': 'A', 'target_line': 'B', 'post_key': key,
+                  'target_i': 1, 'expected_snapshot': board(current)['forecastSnapshot']})
+    data = board(current)
+    lines = data['lines']
+    assert not lines[1]['active']
+    assert lines[1]['posts'][1]['scheduledOpening'] and lines[1]['posts'][1]['openAt'] == '10:30:00'
+    assert data['postTransferOptions'][key]['status'] == 'scheduled'
+    assert all(p['key'] != key for p in lines[0]['posts'])
+    with current.factory() as db, S.transaction(db):
+        S.set_sim_clock(S.load_config(db, current.attraction_id), DAY, enable_at, paused=True)
+    act(current, {'action': 'line', 'line': 'B', 'active': True})
+    if enable_at < 630:
+        assert not board(current)['lines'][1]['posts'][1]['open']
+        with current.factory() as db, S.transaction(db):
+            S.set_sim_clock(S.load_config(db, current.attraction_id), DAY, 630, paused=True)
+        S.tick_attraction(current.attraction_id)
+    moved = board(current)['lines'][1]['posts'][1]
+    assert moved['key'] == key
+    assert moved['open'] == (enable_at < 630) and moved['openExpired'] == (enable_at >= 630)
+
+
+@pytest.mark.parametrize('move_at', [629 + 59 / 60, 630])
+def test_moving_waiting_post_off_inactive_line_does_not_revive_an_expired_addition(current, move_at):
+    act(current, {'action': 'line', 'line': 'A', 'active': False})
+    post = board(current)['lines'][0]['posts'][1]
+    act(current, {'action': 'rename_post', 'post_key': post['key'], 'name': '从未开线移出的待加岗'})
+    act(current, {'action': 'post', 'line': 'A', 'i': 1, 'open': True, 'openAt': '10:30:00'})
+    with current.factory() as db, S.transaction(db):
+        S.set_sim_clock(S.load_config(db, current.attraction_id), DAY, move_at, paused=True)
+    S.tick_attraction(current.attraction_id)
+    act(current, {'action': 'post_transfer', 'line': 'A', 'target_line': 'B', 'post_key': post['key'],
+                  'target_i': 1, 'expected_snapshot': board(current)['forecastSnapshot']})
+    assert board(current)['postTransferOptions'][post['key']]['status'] == ('scheduled' if move_at < 630 else 'expired')
+    with current.factory() as db, S.transaction(db):
+        S.set_sim_clock(S.load_config(db, current.attraction_id), DAY, 631, paused=True)
+    S.tick_attraction(current.attraction_id)
+    moved = board(current)['lines'][1]['posts'][1]
+    assert moved['open'] == (move_at < 630) and moved['openExpired'] == (move_at >= 630)
+
+
+def test_past_due_scheduled_withdrawal_follows_post_back_to_active_line(current):
+    post = board(current)['lines'][0]['posts'][1]
+    act(current, {'action': 'rename_post', 'post_key': post['key'], 'name': '定时撤岗迁移测试'})
+    act(current, {'action': 'post', 'line': 'A', 'i': 1, 'open': False, 'closeAt': '10:05:00', 'close_mode': 'rest'})
+    act(current, {'action': 'line', 'line': 'B', 'active': False})
+    act(current, {'action': 'post_transfer', 'line': 'A', 'target_line': 'B', 'post_key': post['key'],
+                  'target_i': 1, 'expected_snapshot': board(current)['forecastSnapshot']})
+    with current.factory() as db, S.transaction(db):
+        S.set_sim_clock(S.load_config(db, current.attraction_id), DAY, 610, paused=True)
+    S.tick_attraction(current.attraction_id)
+    body = {'line': 'B', 'target_line': 'A', 'post_key': post['key'], 'target_i': 1,
+            'expected_snapshot': board(current)['forecastSnapshot']}
+    with current.factory() as db:
+        preview = preview_payload(db, current.attraction_id, body)
+    assert preview['effect']['postStatus'] == 'closing'
+    act(current, {**body, 'action': 'post_transfer', 'expected_preview': preview['digest']})
+    data = board(current)
+    moved = data['lines'][0]['posts'][1]
+    assert not moved['open'] and moved['closeAt'] == '10:05:00'
+    assert data['postTransferOptions'][post['key']]['status'] == 'closed'
 
 
 def test_warning_uses_shift_end_and_confirmed_breaks_and_does_not_mutate_state():

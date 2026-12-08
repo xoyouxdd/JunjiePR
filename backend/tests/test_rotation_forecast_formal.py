@@ -8,6 +8,7 @@ import pytest
 from test_rotation_formal import (app, seed, formal_daytime_runtime, seed_today, login, ok,
                                  SessionLocal, Employee, RotationConfig, RotationEvent)
 from app.rotation import service as S
+from app.rotation.namespace import tables_for
 
 
 @pytest.fixture
@@ -145,7 +146,7 @@ def test_personal_todo_reads_previous_commit_while_writer_holds_rotation_lock(to
         assert after['state'] == 'pending' and after['canArrive'] and after['task'] is None
 
 
-def test_screen_cannot_drag_or_modify_shift_or_sort_time(today):
+def test_screen_cannot_drag_to_posts_or_modify_shift_or_sort_time(today):
     with TestClient(app) as screen:
         ok(screen.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
         day = ok(screen.get('/api/rotation-screen/state'))['day']
@@ -158,6 +159,114 @@ def test_screen_cannot_drag_or_modify_shift_or_sort_time(today):
         assert screen.post('/api/rotation-screen/act',json={'action':'pool','pid':'9710000','pool':'rest'}).status_code==403
         assert screen.post('/api/rotation-screen/act', json={'action': 'sort_time', 'line': 'A1', 'time': '00:00:00'}).status_code == 403
         assert screen.post('/api/rotation-screen/act', json={'action': 'shift', 'pid': '9710000', 'start': '08:00', 'end': '20:00'}).status_code == 403
+
+
+@pytest.mark.parametrize(('changes', 'error'), [
+    ({'start': 500}, '储备不足'),
+    ({'start': 700}, '不满足吃饭条件'),
+    ({'start': 500, 'end': 780}, '用餐工时要求'),
+    ({'start': 375, 'end': 780}, '不满足吃饭条件'),
+    ({'ate': True}, '今天已吃饭'),
+    ({'readyAt': 720}, '本次休息已结束'),
+    ({}, None),
+])
+def test_screen_rest_to_meal_validates_conditions_and_keeps_time_credit(today, changes, error):
+    pid = '9710000'
+    with SessionLocal() as db:
+        db.info['rotation_formal'] = True
+        with S.transaction(db):
+            cfg = S.load_config(db, today)
+            cfg.settings_json = '{"mealReserveMinPeople": 100}'
+            row = S.day_row(db, today, date.today().isoformat())
+            state = S.day_state(row)
+            for line in state['lines']:
+                for post in line['posts']:
+                    if post.get('occ') == pid:
+                        post.update(occ=None, since=None)
+            p = state['persons'][pid]
+            p.update(state='rest', breakKind='rest', breakStart=710, arriveAnchor=710, readyAt=725,
+                     start=400, end=1150, ate=False, line=None, lineStart=None, continuousStart=None,
+                     assign=None, timeoutAt=726)
+            p.update(changes)
+            S.save_day(db, row, state)
+
+    with TestClient(app) as cm, TestClient(app) as screen:
+        login(cm, pid)
+        ok(screen.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
+        day = ok(screen.get('/api/rotation-screen/state'))['day']
+        p = next(p for p in day['persons'] if p['pid'] == pid)
+        payload = {'action': 'rest_to_meal', 'pid': pid, 'confirmation_token': p['confirmationTokens']['rest_to_meal']}
+        assert 'rest_to_meal' not in ok(cm.get('/api/rotation-board/me'))['person']['confirmationTokens']
+        assert cm.post('/api/rotation-board/me/act', json=payload).status_code == 403
+        assert cm.post('/api/rotation-screen/act', json=payload).status_code in (401, 403)
+        assert screen.post('/api/rotation-screen/act', json={**payload, 'confirmation_token': '0' * 64}).status_code == 409
+        request = {**payload, 'pool': 'away', 'repeat_meal': True}
+        if error:
+            moved = screen.post('/api/rotation-screen/act', json=request)
+        else:
+            with TestClient(app) as other_screen, ThreadPoolExecutor(2) as pool:
+                ok(other_screen.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
+                results = [ok(job.result()) for job in (
+                    pool.submit(screen.post, '/api/rotation-screen/act', json=request),
+                    pool.submit(other_screen.post, '/api/rotation-screen/act', json=request),
+                )]
+            assert sum(result.get('duplicate', False) for result in results) == 1
+            assert results[0]['result'] == results[1]['result']
+        after = ok(cm.get('/api/rotation-board/me'))['person']
+        if error:
+            assert moved.status_code == 400 and error in moved.json()['detail']
+            assert (after['state'], after['readyAt'], after['ate']) == ('rest', p['readyAt'], p['ate'])
+        else:
+            receipt = results[0]['result']
+            assert receipt['source'] == 'screen'
+            assert (after['state'], after['breakStart'], after['readyAt'], after['ate']) == ('meal', 710, 755, True)
+            assert ok(screen.post('/api/rotation-screen/act', json=payload))['duplicate']
+            with SessionLocal() as db:
+                db.info['rotation_formal'] = True
+                event = tables_for(db).RotationEvent
+                moves = db.query(event).filter_by(attraction_id=today, work_date=date.today().isoformat(),
+                                                  employee_no=pid, event_type='pool_move', actor_type='screen').all()
+                assert len(moves) == 1
+
+
+def test_screen_concurrent_meal_moves_recheck_the_same_reserve(today):
+    first, second = '9710000', '8991234'
+    with SessionLocal() as db:
+        db.info['rotation_formal'] = True
+        with S.transaction(db):
+            cfg = S.load_config(db, today)
+            cfg.settings_json = '{"mealReserveMinPeople": 1, "mealReserveLeft": 20}'
+            row = S.day_row(db, today, date.today().isoformat())
+            state = S.day_state(row)
+            for p in state['persons'].values():
+                p['manualPaused'] = True
+            for line in state['lines']:
+                for post in line['posts']:
+                    if post.get('occ') == first:
+                        post.update(occ=None, since=None)
+            p = state['persons'][first]
+            p.update(state='rest', breakKind='rest', breakStart=710, arriveAnchor=710, readyAt=725,
+                     start=500, end=1150, ate=False, line=None, lineStart=None, continuousStart=None,
+                     assign=None, timeoutAt=726, manualPaused=False)
+            state['persons'][second] = dict(p, pid=second, name='第二位休息人员')
+            S.save_day(db, row, state)
+
+    with TestClient(app) as screen, TestClient(app) as other_screen, ThreadPoolExecutor(2) as pool:
+        for device in (screen, other_screen):
+            ok(device.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
+        everyone = {p['pid']: p for p in ok(screen.get('/api/rotation-screen/state'))['day']['persons']}
+        jobs = []
+        for device, pid in ((screen, first), (other_screen, second)):
+            payload = {'action': 'rest_to_meal', 'pid': pid,
+                       'confirmation_token': everyone[pid]['confirmationTokens']['rest_to_meal']}
+            jobs.append(pool.submit(device.post, '/api/rotation-screen/act', json=payload))
+        responses = sorted((job.result() for job in jobs), key=lambda r: r.status_code)
+        assert [r.status_code for r in responses] == [200, 400]
+        assert '储备不足' in responses[1].json()['detail']
+        people = {p['pid']: p for p in ok(screen.get('/api/rotation-screen/state'))['day']['persons']}
+        assert sorted((people[pid]['state'], people[pid]['readyAt']) for pid in (first, second)) == [
+            ('meal', 755), ('rest', 725),
+        ]
 
 
 def test_tr_queries_across_circles_max_three_and_adds_temporary_record_only(today):

@@ -217,17 +217,17 @@ async function main(){try{
     await post({action:'add_person',temporary:true,name:'批次时间验证',start:'13:30',end:'22:00'});
     const batchWorker=(await board()).persons.find(p=>p.name==='批次时间验证');
     const batchClock=async data=>ok(await request.post(base+'/__fixture/rotation-clock',{data}));
-    await batchClock({action:'set',date:'2026-10-06',time:'13:26'});
+    await batchClock({action:'set',date:'2026-10-06',time:'13:28'});
     const checked=(await board()).persons.find(p=>p.pid===batchWorker.pid);
     await post({action:'batch_check_in',pid:checked.pid,confirmation_token:checked.confirmationTokens.batch_check_in});
     await batchClock({action:'jump',minutes:1+5/60});
     const assigned=(await board()).persons.find(p=>p.pid===batchWorker.pid);
     assert.equal(assigned.state,'onpost');
-    assert.equal(assigned.entrySortAt,807+5/60);
+    assert.equal(assigned.entrySortAt,809+5/60);
     await page.evaluate(()=>RT.load());
     const entryStamp=page.locator('[data-f-person="'+assigned.pid+'"] .rt-post-entry-time');
-    await entryStamp.filter({hasText:'轮岗 13:27:05'}).waitFor();
-    await page.locator('[data-f-head="'+assigned.line+'"] .rt-sort-time').filter({hasText:'13:27:05'}).waitFor();
+    await entryStamp.filter({hasText:'轮岗 13:29:05'}).waitFor();
+    await page.locator('[data-f-head="'+assigned.line+'"] .rt-sort-time').filter({hasText:'13:29:05'}).waitFor();
 
     const [first,second]=(await board()).persons.filter(p=>p.state==='onpost'&&p.start===435);
     assert(first&&second,'Fixture needs two rest-queue participants');
@@ -248,8 +248,7 @@ async function main(){try{
       },{selector,expected,names:[first.name,second.name]},{timeout:4500});
       const boardQueue='[data-f-pool=rest] .rt-forecast-name strong';
       const screenRest='#screen-pool-rest .rt-forecast-name strong';
-      const screenQueue=`#screen-pool-ready .rt-forecast-name strong,${screenRest}`;
-      const waitBoth=expected=>Promise.all([waitOrder(page,boardQueue,expected),waitOrder(screen,screenQueue,expected)]);
+      const waitBoth=expected=>Promise.all([waitOrder(page,boardQueue,expected),waitOrder(screen,screenRest,expected)]);
       await waitBoth([second.name,first.name]);
 
       await page.locator('[data-f-person="'+first.pid+'"]').click();
@@ -259,12 +258,59 @@ async function main(){try{
       await waitBoth([first.name,second.name]);
 
       await batchClock({action:'jump',minutes:2.5});
-      await screen.locator('#screen-pool-ready [data-f-board="'+first.pid+'"]').waitFor({timeout:4500});
-      await waitOrder(screen,screenRest,[second.name]);
+      await screen.locator('#screen-pool-rest [data-f-board="'+first.pid+'"]').waitFor({timeout:4500});
       await waitBoth([first.name,second.name]);
+
+      if(engine==='edge'){
+        const addShiftPerson=name=>post({action:'add_person',temporary:true,name,start:'17:00',end:'22:00'});
+        await addShiftPerson('折叠拖拽测试');
+        await addShiftPerson('同班留在分组');
+        const shift=view=>view.locator('[data-f-pool=other] .rt-shift-group').filter({hasText:'17:00–22:00'});
+        const boardShift=shift(page),screenShift=shift(screen);
+        await Promise.all([boardShift,screenShift].map(group=>group.locator('summary').waitFor()));
+        await boardShift.locator('summary').click();
+        await screenShift.locator('summary').click();
+        assert.equal(await screenShift.locator('[draggable=true]').count(),0);
+
+        await page.setViewportSize({width:1440,height:2100});
+        const moving=(await board()).persons.find(p=>p.name==='折叠拖拽测试');
+        const name=boardShift.locator(`[data-f-drag="${moving.pid}"] .rt-forecast-name`);
+        const source=await name.evaluate(element=>{
+          element.scrollIntoView({block:'nearest',inline:'nearest'});
+          const {x,y,width,height}=element.getBoundingClientRect();
+          return {x,y,width,height};
+        });
+        await page.evaluate(()=>window.addEventListener('dragstart',event=>{
+          window.heldShiftDrag=event.target.closest('[data-f-drag]');
+        },{capture:true,once:true}));
+        await page.mouse.move(source.x+source.width/2,source.y+source.height/2);
+        await page.mouse.down();
+        try{
+          await page.mouse.move(source.x+source.width/2+18,source.y+source.height/2-8,{steps:5});
+          await page.waitForFunction(()=>RT.dragging);
+          // A committed roster change actually reaches both displays while the mouse holds the card.
+          await addShiftPerson('刷新时加入同班');
+          await screenShift.getByText('刷新时加入同班',{exact:true}).waitFor();
+          await page.waitForFunction(()=>RT.data.day.persons.some(p=>p.name==='刷新时加入同班'));
+          assert(await page.evaluate(()=>window.heldShiftDrag.isConnected),'refresh detached the dragged card');
+          assert.equal(await boardShift.evaluate(el=>el.open),true);
+          assert.equal(await boardShift.getByText('刷新时加入同班',{exact:true}).count(),0);
+          const target=await page.locator('[data-f-pool=pending] > h2').boundingBox();
+          const x=target.x+target.width/2,y=target.y+target.height/2;
+          await page.mouse.move(x,y,{steps:12});
+          await page.mouse.move(x+2,y);
+        }finally{await page.mouse.up();}
+        await page.getByRole('dialog').getByText('折叠拖拽测试 → 待确定休息',{exact:true}).waitFor();
+        await confirmPoolMove.click();
+        await page.waitForFunction(pid=>personOf(pid)?.state==='pending',moving.pid);
+        await boardShift.getByText('刷新时加入同班',{exact:true}).waitFor();
+        await screenShift.getByText('折叠拖拽测试',{exact:true}).waitFor({state:'detached'});
+        assert.equal(await boardShift.evaluate(el=>el.open),true);
+        assert.equal(await screenShift.evaluate(el=>el.open),true);
+      }
     }finally{await queueDisplay.close();}
     assert.deepEqual(errors,[]);
-    console.log(engine+': forecast, individual execution, head edit, responsive widths, sick leave corrections, batch entry clock, live rest queue on both screens PASS');
+    console.log(engine+': forecast, individual execution, head edit, responsive widths, sick leave corrections, batch entry clock, live rest queue on both screens'+(engine==='edge'?', shift drag during live refresh':'')+' PASS');
     await context.close();await browser.close();browser=null;
   }
 }finally{if(browser)await browser.close();if(server){server.kill();await new Promise(r=>server.once('exit',r));}}}

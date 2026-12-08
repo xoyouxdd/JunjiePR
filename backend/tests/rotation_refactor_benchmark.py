@@ -32,6 +32,9 @@ def main():
     from app.rotation.post_transfer import transfer
     from app.rotation import engine as E
 
+    shift_start = 810
+    dispatch_at = F.batch_dispatch_at(shift_start) if hasattr(F, 'batch_dispatch_at') else 807
+
     class Records:
         def __init__(self):
             self.events, self.segments = [], []
@@ -86,9 +89,9 @@ def main():
         if special:
             eng.line('A')['posts'][0]['name'] = '塔台'
             eng.line('B')['posts'][0]['name'] = '塔协'
-            mode101.toggle(eng, True, 806, 'test')
+            mode101.toggle(eng, True, dispatch_at - 1, 'test')
             eng.line('A')['posts'][0]['mode101']['target'] = None
-            mode101.toggle(eng, False, 807, 'test')
+            mode101.toggle(eng, False, dispatch_at, 'test')
             eng.P['C1']['requestedExit'] = 'sick'
             eng.P['D1']['end'] = 820
             eng.line('E')['posts'][-1].update(occ=None, openRequest=True)
@@ -97,8 +100,8 @@ def main():
 
     def batch(eng):
         booked = [p for p in eng.P.values() if p['pid'].startswith('new')]
-        F.run_batch(eng, 807, 810, booked)
-        F.plan(eng, 807)
+        F.run_batch(eng, dispatch_at, shift_start, booked)
+        F.plan(eng, dispatch_at)
 
     def ordinary(eng):
         p = eng.P['new0']
@@ -150,15 +153,19 @@ def main():
             if seed % 3:
                 first = eng.d['lines'][0]['posts'][0]
                 first['name'] = '塔台'
-                mode101.toggle(eng, True, 806, 'test')
+                mode101.toggle(eng, True, dispatch_at - 1, 'test')
                 first['mode101']['target'] = rng.choice([None] + [p['key'] for p in eng.d['lines'][0]['posts']])
                 if seed % 3 == 2:
-                    mode101.toggle(eng, False, 807, 'test')
+                    mode101.toggle(eng, False, dispatch_at, 'test')
             if seed % 4 == 0:
                 post = eng.d['lines'][-1]['posts'][-1]
-                post['closeAt'] = '13:27'
-            F.tick(eng, 807, advance_batches=True)
-            for at in (808, 809, 810):
+                post['closeAt'] = '%02d:%02d' % divmod(dispatch_at, 60)
+            F.tick(eng, dispatch_at, advance_batches=True)
+            assert str(shift_start * 60) in eng.d.get('completedShiftBatches', {})
+            for step in (1, 2, 3):
+                elapsed_seconds = (shift_start - dispatch_at) * 20 * step
+                minute, second = divmod(dispatch_at * 60 + elapsed_seconds, 60)
+                at = minute + second / 60 if second else minute
                 pending = next((p for p in eng.P.values() if p['state'] == 'pending' and p['end'] > at), None)
                 if pending:
                     F.pool(eng, pending['pid'], 'rest', at, 'test', remaining=0)

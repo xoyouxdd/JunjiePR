@@ -182,7 +182,7 @@ def test_existing_1126_preplan_fills_fourth_seven_post_and_early_rest_starts_on_
     shifts = {f'early{i}': '07:00-16:00' for i in range(5)}
     shifts.update({f'relief{i}': '07:15-16:00' for i in range(40)})
     roster = {'people': {pid: {'name': pid} for pid in shifts}, 'days': {day: shifts}}
-    state = E.build_draft(day, roster, {'lines': E.DEFAULT_LINES}, E.DEFAULT_SETTINGS, {}, {}, push7_history={})
+    state = E.build_draft(day, roster, {'lines': E.DEFAULT_LINES}, E.DEFAULT_SETTINGS, {}, push7_history={})
     engine = E.Engine(state, deepcopy(E.DEFAULT_SETTINGS), Hooks({}))
     engine.publish(240, 'test')
     post = engine.line('D1')['posts'][3]

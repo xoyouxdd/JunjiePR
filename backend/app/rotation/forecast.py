@@ -22,6 +22,8 @@ from app.rotation.policies import (
     sort_time,
     set_sort_time,
     batch_shift,
+    batch_dispatch_at,
+    batch_check_in_deadline,
     batch_member,
     opening_absence,
     fixed_away,
@@ -51,7 +53,7 @@ from app.rotation.policies import (
     SHIFT_PREVIEW_MINUTES,
     MEAL_TO_REST_MINUTES,
     BATCH_CHECK_IN_MINUTES,
-    BATCH_LEAD_MINUTES,
+    LEGACY_BATCH_LEAD_MINUTES,
     BOARDING_TIMEOUT_MINUTES,
     LEGACY_BOARDING_TIMEOUT_MINUTES,
     SEVEN_SHIFT,
@@ -497,6 +499,11 @@ def resolve_exception_report(eng, p, evidence, now):
         report.update(status='manager_resolved', resolvedAt=now)
 
 
+def rest_to_meal_source(p, now):
+    return (p['state'] in ('rest', 'ready') and p.get('breakKind') != 'meal'
+            and p['start'] <= now < p['end'] and not p.get('manualPaused') and not p.get('exception'))
+
+
 def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False, *, scheduled_absence=None):
     if destination not in POOLS:
         raise ActionError('人员池不正确')
@@ -674,7 +681,8 @@ def expire_closed_line_opening(line, post, now):
     """A scheduled addition only gets one chance, at its due time."""
     from app.rotation.engine import _m
 
-    if line.get('active') or not post.get('openAt') or post.get('open') or post.get('openExpired'):
+    if (line.get('active') or not post.get('openAt') or post.get('open')
+            or post.get('openExpired') or post.get('resumeOpen')):
         return
     # Older states could already mark the missed schedule checked while leaving its request set.
     pending = (scheduled_opening(post) or post.get('resumeScheduled')
@@ -683,6 +691,26 @@ def expire_closed_line_opening(line, post, now):
         post.update(open=False, opened=True, openRequest=False, openExpired=True, draftClosed=True, manual=True)
         post.pop('resumeScheduled', None)
         post.pop('resumeOpen', None)
+
+
+def resume_line_post(post):
+    reopen = post.pop('resumeOpen', False)
+    scheduled = post.pop('resumeScheduled', False)
+    if reopen or scheduled:
+        if post.get('closedAuto'):
+            post['closeAt'] = None
+        post.update(draftClosed=False, manual=False, closedAuto=False, open=bool(reopen))
+        if scheduled:
+            post['openRequest'] = True
+    if not post.get('draftClosed') and not post.get('openAt'):
+        post.update(open=True, manual=False, opened=True)
+
+
+def post_closure_due(post, now):
+    from app.rotation.engine import _m
+
+    return (post.get('closeAt') and post.get('open') and not post.get('closedAuto')
+            and not post.get('closeAfterRelief') and now >= _m(post['closeAt']))
 
 
 def schedule_closure(eng, line, i, now, *, preserve_sort=False):
@@ -754,7 +782,7 @@ def release_reserved_seat(eng, p, *plans):
 
 def due_batches(eng, now, *, batch_target=None):
     completed = eng.d.get('completedShiftBatches', {})
-    if RELIEF_SHIFT - BATCH_LEAD_MINUTES <= now < RELIEF_SHIFT and str(RELIEF_SHIFT * 60) not in completed:
+    if batch_dispatch_at(RELIEF_SHIFT) <= now < RELIEF_SHIFT and str(RELIEF_SHIFT * 60) not in completed:
         morning = [p for p in eng.P.values() if p['start'] == RELIEF_SHIFT and checked_in(p)
                    and (p['state'] == 'notyet' or morning_rest(p)) and p['role'] == 'rotation']
         if morning:
@@ -763,9 +791,9 @@ def due_batches(eng, now, *, batch_target=None):
     by_start = {}
     for p in eng.P.values():
         start = p['start']
-        if start - BATCH_LEAD_MINUTES <= now + EPS and now < start and batch_member(p):
+        if batch_dispatch_at(start) <= now + EPS and now < start and batch_member(p):
             by_start.setdefault(start, []).append(p)
-    if (MORNING_REST_END - BATCH_LEAD_MINUTES <= now + EPS and now < MORNING_REST_END
+    if (batch_dispatch_at(MORNING_REST_END) <= now + EPS and now < MORNING_REST_END
             and any(morning_rest(p) and checked_in(p) for p in eng.P.values())):
         by_start.setdefault(MORNING_REST_END, [])
     for start, booked in sorted(by_start.items()):
@@ -779,7 +807,9 @@ def due_batches(eng, now, *, batch_target=None):
 
 def run_due_batch(eng, now, execute_batch, *, batch_target=None):
     for start, booked in due_batches(eng, now, batch_target=batch_target):
-        eng.d.setdefault('completedShiftBatches', {})[str(round(start * 60))] = now
+        key = str(round(start * 60))
+        eng.d.setdefault('completedShiftBatches', {})[key] = now
+        eng.d.setdefault('shiftBatchWindowStarts', {})[key] = batch_dispatch_at(start)
         execute_batch(eng, now, start, booked)
 
 
@@ -849,13 +879,21 @@ def run_batch(eng, now, start, booked):
         relief_targets = opening_push7_candidates(eng, now=now, booked=booked)
         people = [eng.P[pid] for pid in relief_targets]
     else:
-        resting = [p for p in eng.P.values() if p['state'] in ('rest', 'ready', 'meal')
-                   and not awaiting_shift_entry(p)
-                   and (booked or morning_rest(p))
-                   and (not morning_rest(p) or start == MORNING_REST_END and checked_in(p))
-                   and now <= readiness(p) <= start and eligible(eng, p, readiness(p))
-                   and not any(not a.get('done') and now < a['end'] and a['start'] <= readiness(p)
-                               for a in p.get('absences', []))]
+        resting = []
+        dispatch_at = batch_dispatch_at(start)
+        for p in eng.P.values():
+            if p['state'] not in ('rest', 'ready', 'meal') or awaiting_shift_entry(p):
+                continue
+            morning = morning_rest(p)
+            if (morning and (start != MORNING_REST_END or not checked_in(p))) or (not morning and not booked):
+                continue
+            ready_at = readiness(p)
+            # Keep people who became ready during a delayed tick, subject to current eligibility.
+            available_at = max(now, ready_at)
+            if (dispatch_at <= ready_at <= start and eligible(eng, p, available_at)
+                    and not any(not a.get('done') and now < a['end'] and a['start'] <= available_at
+                                for a in p.get('absences', []))):
+                resting.append(p)
         arriving = [p for p in booked if checked_in(p) and start < p['end'] and eng.can_board(p, start, now)
                     and not any(a['start'] <= start < a['end'] for a in p.get('absences', []))]
         people = sorted(resting, key=candidate_order) + sorted(arriving, key=lambda p: (p['forecastOrder'], p['pid']))
@@ -967,11 +1005,16 @@ def record_batch_line(eng, line, now, start, members, before, participating, fil
 def capture_batch_updates(eng, line, scheduled_at, updates):
     # A delayed completion still belongs to the batch covering its scheduled time.
     batches = {}
+    window_starts = eng.d.get('shiftBatchWindowStarts', {})
     for post in line['posts']:
         person = eng.P.get(post.get('occ'))
         result = (person or {}).get('batchResult') or {}
         start = result.get('start')
-        if (start is not None and start - BATCH_LEAD_MINUTES <= scheduled_at <= start
+        if start is None:
+            continue
+        # Older results were saved under the three-minute window, even if dispatch itself ran late.
+        window_start = window_starts.get(str(round(start * 60)), start - LEGACY_BATCH_LEAD_MINUTES)
+        if (window_start <= scheduled_at <= start
                 and person.get('batchOnPost') == start and not result.get('superseded')
                 and result.get('line') == line['id'] and result.get('postKey') == post['key']
                 and result.get('beforePosts') and result.get('afterPosts')):
@@ -1030,7 +1073,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
     repair_opening_plan(eng, now)
     if not eng.d.get('dailyOpening') and eng.P:
         first = min(p['start'] for p in eng.P.values())
-        freeze_at = first - BATCH_LEAD_MINUTES if batch_shift(first) else first
+        freeze_at = batch_dispatch_at(first) if batch_shift(first) else first
         eng._freeze_daily_opening(now, freeze_at=freeze_at)
     seats = {pid: key for key, pid in eng.d['plan']['crew'].items()}
     seven = {pid: key for key, pid in eng.d['plan']['seven'].items()}
@@ -1048,7 +1091,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                 # A batch may already have staffed the opening paired with this minute's closure.
                 opening_times.add(now)
         for i, post in enumerate(line['posts']):
-            if post.get('closeAt') and post.get('open') and not post.get('closedAuto') and not post.get('closeAfterRelief') and now >= _m(post['closeAt']):
+            if post_closure_due(post, now):
                 if not post.get('hold') and not mode101.fixed(post):
                     capture_batch_updates(eng, line, _m(post['closeAt']), batch_updates)
                     schedule_closure(eng, line, i, now, preserve_sort=_m(post['closeAt']) in opening_times)
@@ -1275,6 +1318,14 @@ def withdraw_post(eng, line, i, now, actor, mode, plan=None, *, preserve_sort=Fa
                detail={'mode': mode, 'moves': moves, 'update_sort_time': update_sort})
 
 
+def release_closed_post_worker(eng, post, now):
+    p = eng.P.get(post.get('occ'))
+    if p and p['state'] == 'onpost':
+        remove(eng, p, now)
+        p.update(state='done' if finishes_on_exit(eng, p, now) else 'pending',
+                 readyAt=None, breakStart=None, breakKind=None)
+
+
 def close_post(eng, line, i, now, actor, *, update_sort=None, detail=None):
     post = line['posts'][i]
     if post.get('hold') or post.get('mode101'):
@@ -1283,12 +1334,7 @@ def close_post(eng, line, i, now, actor, *, update_sort=None, detail=None):
         worker = eng.P.get(post.get('occ'))
         moves = [{'pid': worker['pid'], 'from': post['key'], 'to': None}] if worker and worker['state'] == 'onpost' else []
         update_sort = sort_time_advances(line, {'kind': 'push'}, moves, now, closing=True)
-    if post.get('occ'):
-        p = eng.P[post['occ']]
-        if p.get('state') == 'onpost':
-            remove(eng, p, now)
-            p.update(state='done' if finishes_on_exit(eng, p, now) else 'pending',
-                     readyAt=None, breakStart=None, breakKind=None)
+    release_closed_post_worker(eng, post, now)
     post.update(open=False, occ=None, manual=True, closedAuto=True, draftClosed=True, openRequest=False)
     post.pop('closeAfterRelief', None)
     if update_sort:
@@ -1402,6 +1448,8 @@ def confirmation_token(day, p, action):
              p.get('confirmationSequence', 0), p['state'], p.get('readyAt')]
     if action in ('batch_check_in', 'correct_check_in'):
         value.append(p['start'])
+    if action == 'rest_to_meal':
+        value.extend(p.get(field) for field in ('start', 'end', 'breakKind', 'breakStart', 'arriveAnchor', 'ate'))
     if action == 'resolve_exception':
         value.append((p.get('exception') or {}).get('at'))
     return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()

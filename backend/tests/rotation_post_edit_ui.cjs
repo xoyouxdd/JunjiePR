@@ -74,18 +74,27 @@ async function main(){try{
     await dropOnSlot('[data-f-drag="'+pid+'"]','B#0');
     await page.getByRole('heading',{name:'现场安排',exact:true}).waitFor();assert.equal(await page.locator('[name=place_mode]').count(),1);assert.equal(await page.locator('[name=swapMode]').count(),0);
     await page.getByRole('button',{name:'取消',exact:true}).click();
-    if(engine==='edge'){
-      const touchContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    {
+      const touchContext=await browser.newContext({viewport:{width:390,height:844},...(engine==='edge'?{isMobile:true,hasTouch:true}:{})});
       try{
         await ok(await touchContext.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'daily-fixture-2026'}}));
         const mobile=await touchContext.newPage();mobile.on('pageerror',e=>errors.push(e.message));
         await mobile.goto(base+'/rotation-board');
         const left=mobile.locator('[data-f-slot="A#0"]');
-        const dialog=mobile.getByRole('dialog'),input=await touchContext.newCDPSession(mobile);
-        await left.locator('[data-f-post]').tap();
+        const dialog=mobile.getByRole('dialog'),input=engine==='edge'?await touchContext.newCDPSession(mobile):null;
+        const click=locator=>input?locator.tap():locator.click();
+        await click(left.locator('[data-f-post]'));
+        await click(dialog.getByRole('button',{name:'撤岗',exact:true}));
         await dialog.getByRole('heading',{name:'撤岗',exact:true}).waitFor();
         assert.equal(await dialog.locator('select[name=i]').count(),0);
-        await dialog.getByRole('button',{name:'取消',exact:true}).tap();
+        await click(dialog.getByRole('button',{name:'取消',exact:true}));
+        await click(left.locator('[data-f-post]'));
+        await click(dialog.getByRole('button',{name:'修改岗位名称',exact:true}));
+        await dialog.getByRole('textbox',{name:'岗位名称',exact:true}).fill('手机改名测试');
+        await click(dialog.getByRole('button',{name:'保存',exact:true}));
+        await dialog.waitFor({state:'hidden'});
+        assert.equal((await board()).lines[0].posts[0].name,'手机改名测试');
+        assert.equal(await mobile.locator('#rtApp :is([data-f-post],[data-f-drag])[draggable=true]').count(),0);
         async function fingerDrag(handle,{hold=0,cancel=false}={}){
           const source=left.locator(handle);
           await source.waitFor();
@@ -109,22 +118,62 @@ async function main(){try{
         }
         const original=await board();let placeWrites=0;
         mobile.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/act')&&r.postDataJSON()?.action==='place')placeWrites++;});
-        await fingerDrag('[data-f-person]',{cancel:true});
-        assert.equal(await dialog.count(),0);
-        assert(await mobile.evaluate(()=>!RT.dragging&&!document.querySelector('.rt-touch-target')));
-        await fingerDrag('[data-f-post]',{hold:700});
-        await dialog.getByRole('heading',{name:'选择岗位交换方式'}).waitFor();
-        await dialog.getByRole('button',{name:'取消'}).tap();
-        for(let i=1;i<=2;i++){
+        if(input){
           await fingerDrag('[data-f-person]');
-          await dialog.locator('[name=place_mode]').selectOption('swap');
+          await fingerDrag('[data-f-post]',{cancel:true});
+          assert.equal(await dialog.count(),0);
+          assert(await mobile.evaluate(()=>!RT.dragging&&!document.querySelector('.rt-touch-target')));
+          assert.equal((await board()).forecastSnapshot,original.forecastSnapshot);
+        }
+        const choose=async(scope,target)=>{
+          await click(left.locator('[data-f-person]'));
+          await click(dialog.getByRole('button',{name:'交换人员',exact:true}));
+          await dialog.locator('[name=scope]').selectOption(scope);
+          await dialog.locator('[name=choice]').selectOption(target);
+          await click(dialog.getByRole('button',{name:'下一步',exact:true}));
+          await dialog.getByRole('heading',{name:'确认交换人员',exact:true}).waitFor();
+          assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        };
+        for(let i=1;i<=2;i++){
+          await choose('line:A',original.lines[0].posts[1].key);
           await Promise.all([mobile.waitForResponse(r=>r.url().endsWith('/act')&&r.ok()&&r.request().postDataJSON()?.action==='place',{timeout:4500}),
-            dialog.getByRole('button',{name:'确定'}).tap()]);
+            click(dialog.getByRole('button',{name:'确认交换',exact:true}))]);
           await dialog.waitFor({state:'hidden'});assert.equal(placeWrites,i);
           const saved=await board();
           assert.equal(saved.lines[0].posts[0].occ,original.lines[0].posts[i%2].occ);
           assert.equal(saved.lines[0].posts[1].occ,original.lines[0].posts[(i+1)%2].occ);
         }
+        const across=original.lines.find(line=>line.id==='B').posts[0];
+        for(let i=1;i<=2;i++){
+          await choose('line:B',across.key);
+          await click(dialog.getByRole('button',{name:'确认交换',exact:true}));
+          await dialog.waitFor({state:'hidden'});
+          const saved=await board();
+          assert.equal(saved.lines[0].posts[0].occ,i===1?across.occ:original.lines[0].posts[0].occ);
+          assert.equal(saved.lines.find(line=>line.id==='B').posts[0].occ,i===1?original.lines[0].posts[0].occ:across.occ);
+        }
+        const resting=(await board()).lines.find(line=>line.id==='B').posts[1].occ;
+        await ok(await request.post(base+'/api/rotation-board/act',{data:{action:'pool',pid:resting,pool:'rest'}}));
+        await mobile.evaluate(()=>RT.load());
+        await choose('pool:rest',resting);
+        await click(dialog.getByRole('button',{name:'确认交换',exact:true}));
+        await dialog.waitFor({state:'hidden'});
+        const replaced=await board();
+        assert.equal(replaced.lines[0].posts[0].occ,resting);
+        assert.equal(replaced.persons.find(p=>p.pid===original.lines[0].posts[0].occ).state,'pending');
+        await choose('pool:pending',original.lines[0].posts[0].occ);
+        await click(dialog.getByRole('button',{name:'确认交换',exact:true}));
+        await dialog.waitFor({state:'hidden'});
+        assert.equal((await board()).lines[0].posts[0].occ,original.lines[0].posts[0].occ);
+        await click(mobile.locator(`[data-f-pool=pending] [data-f-person="${resting}"]`));
+        await click(dialog.getByRole('button',{name:'安排到岗位',exact:true}));
+        await dialog.locator('[name=scope]').selectOption('line:B');
+        await dialog.locator('[name=choice]').selectOption(original.lines.find(line=>line.id==='B').posts[1].key);
+        await click(dialog.getByRole('button',{name:'下一步',exact:true}));
+        await dialog.locator('[name=place_mode]').selectOption('swap');
+        await click(dialog.getByRole('button',{name:'确定',exact:true}));
+        await dialog.waitFor({state:'hidden'});
+        assert.equal((await board()).lines.find(line=>line.id==='B').posts[1].occ,resting);
       }finally{await touchContext.close();}
     }
     const vacancy=after.lines[0].posts[1];
@@ -139,7 +188,7 @@ async function main(){try{
     const remaining=(await board()).lines[0].posts;
     assert.deepEqual(remaining.map(post=>post.key),after.lines[0].posts.filter(post=>post.key!==vacancy.key).map(post=>post.key));
     assert.deepEqual(errors,[]);await context.close();await browser.close();browser=null;
-    console.log(engine+': rename, post swap modes, distinct person drag, named vacancy deletion and 390/1280px PASS');
+    console.log(engine+': desktop drag, phone tap exchange by line/area, phone rename, vacancy deletion and 390/1280px PASS');
   }
 }finally{if(browser)await browser.close();if(server&&server.exitCode===null){server.kill();await new Promise(r=>server.once('exit',r));}fs.writeFileSync(path.join(report,'server.log'),log);}}
 main().catch(error=>{console.error(error);console.error(log.slice(-4000));process.exitCode=1;});

@@ -96,10 +96,12 @@ async function main() {
     await expectCount(first, 0);
     await clock('13:15:00');
     await first.banner.getByText('请确认已到', { exact: true }).waitFor();
-    await first.banner.getByText('13:30 班 · 13:27 截止').waitFor();
-    await first.banner.getByText('12:00', { exact: true }).waitFor();
+    await first.banner.getByText('13:30 班 · 13:29 截止').waitFor();
+    await first.banner.getByText('14:00', { exact: true }).waitFor();
     await expectCount(first, 1);
-    await clock('13:25:35');
+    await clock('13:27:35');
+    // The paused fixture jumps without changing this employee's task or SSE version.
+    await first.page.reload();
     await first.banner.getByText('签到即将截止').waitFor();
     await first.banner.getByText('01:25', { exact: true }).waitFor();
     assert(await first.banner.evaluate(node => node.classList.contains('rt-shift-reminder-urgent')));
@@ -134,6 +136,7 @@ async function main() {
       assert(response.ok(), await response.text());
       await route.abort('connectionreset');
     }, { times: 1 });
+    await clock('13:28:59');
     await second.sign.click();
     await second.banner.getByText('上班卡打了吗？').waitFor();
     assert.equal((await second.member()).person.batchCheckedIn, true);
@@ -147,9 +150,15 @@ async function main() {
     const third = await employee('TRTEST01');
     await third.sign.waitFor();
     await expectCount(third, 1);
-    await clock('13:27:00');
+    const lateToken = (await third.member()).person.confirmationTokens.batch_check_in;
+    await clock('13:29:00');
     await third.banner.waitFor({ state: 'hidden' });
     await expectCount(third, 0);
+    const late = await third.context.request.post(base + '/api/rotation-board/me/act', {
+      data: { action: 'batch_check_in', pid: 'TRTEST01', confirmation_token: lateToken },
+    });
+    assert.equal(late.status(), 400);
+    assert.match((await late.json()).detail, /签到时间内/);
     assert.equal((await third.member()).person.batchCheckedIn, false);
     for (const signed of [first, second]) {
       const { person, confirmations } = await signed.member();
@@ -247,7 +256,7 @@ async function main() {
       await unsignedMember.context.close();
     };
     await checkEarly('CMTEST01', 'CMTEST02', '06:45:00', '06:57:00', 'member');
-    await checkEarly('TRTEST01', 'SUPTEST01', '07:00:00', '07:12:00', 'screen');
+    await checkEarly('TRTEST01', 'SUPTEST01', '07:00:00', '07:14:00', 'screen');
     assert.deepEqual(errors, []);
     console.log('Employee check-in reminder: live todo counts, batch assignment, 07:00/07:15 corrections from employee and screen PASS');
     passed = true;

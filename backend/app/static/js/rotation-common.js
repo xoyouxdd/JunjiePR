@@ -510,7 +510,9 @@ function confirmRotation(p, action, path) {
   const token = p.confirmationTokens?.[action];
   if (!token) { toast('任务已变化，请等待最新画面', true); scheduleLoad(); return; }
   if (action === 'depart' && !canDepartNow(p, nowMin())) { toast('休息未结束或还没到出发时间', true); return; }
-  let text = action === 'depart' ? assignmentDescription(p.assign) : '请确认本人已到达休息室，系统将安排休息、吃饭或结束轮岗。';
+  const toMeal = action === 'rest_to_meal';
+  let text = toMeal ? `<p>${esc(p.name)} · 已休息的时间计入本次餐休。</p>`
+    : action === 'depart' ? assignmentDescription(p.assign) : '请确认本人已到达休息室，系统将安排休息、吃饭或结束轮岗。';
   if(action==='depart'){
     const routes=p.departureRoutes||[];
     const live=p.task?` data-departure-person="${esc(p.pid)}" data-departure-token="${esc(token)}" aria-live="polite"`:'';
@@ -522,8 +524,8 @@ function confirmRotation(p, action, path) {
     const choices=p.mealOptions?.canChoose?`<fieldset class="rt-meal-choice"><legend>本次选择</legend><label><input type="radio" name="rtMealChoice" value="rest" checked>去休息</label><label><input type="radio" name="rtMealChoice" value="meal">去吃饭</label></fieldset><p class="field-hint">${esc(p.mealOptions.reserveText||`轮岗储备 ${p.mealOptions.supply}人 / ${p.mealOptions.lines}条线`)}，提交时再次核对。</p>`:p.mealOptions?.forced?'<p>已到原有强制饭点，本次安排吃饭。</p>':'';
     if(choices)text+=`<div data-rt-arrival-meals ${step.checkArrival&&step.outcome!==null?'hidden':''}>${choices}</div>`;
   }
-  confirmBox(`${esc(p.name)} · ${action === 'depart' ? '去轮岗' : '到达休息室'}`, text,
-    action === 'depart' ? '确认去轮岗' : '确认已到达', async () => {
+  const title = toMeal ? '确认转入吃饭区' : `${esc(p.name)} · ${action === 'depart' ? '去轮岗' : '到达休息室'}`;
+  confirmBox(title, text, toMeal ? '确认移动' : action === 'depart' ? '确认去轮岗' : '确认已到达', async () => {
       if (RT.data?.clock.date !== date) { toast('轮岗日期已变化，请重新确认', true); return true; }
       if (confirmationBlocked()) { toast('当前连接不可用，请稍后确认', true); return false; }
       RT.submitting = true;
@@ -552,11 +554,12 @@ function confirmRotation(p, action, path) {
       RT.submitting = false;
       if (activeRotationConfirmation === step) activeRotationConfirmation = null;
       storePendingConfirmation(null);
-      toast(out.duplicate ? '已确认，无需重复操作' : action === 'depart' ? `已进 ${out.result.line} 线 · ${out.result.post}` : '已确认到达休息室');
+      const success = toMeal ? '已转入吃饭区' : action === 'depart' ? `已进 ${out.result.line} 线 · ${out.result.post}` : '已确认到达休息室';
+      toast(out.duplicate ? '已确认，无需重复操作' : success);
       // The mutation succeeded even if the subsequent view refresh fails.
       try { await RT.load(); } catch (_) { toast('确认成功，等待画面恢复同步'); }
       return true;
-    }, {autoCancel: 8000});
+    }, {autoCancel: toMeal ? 0 : 8000, lockWhileSubmitting: toMeal});
   activeRotationConfirmation = step;
 }
 

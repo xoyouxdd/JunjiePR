@@ -84,6 +84,27 @@ function personalLineChange(out,previous){
 function personalShift(p){
   return hm(p.end);
 }
+function departureControl(person,task,now){
+  const allowedAt=Math.max(...[person.readyAt,task?.allowedAt??person.assign?.departAt].filter(Number.isFinite));
+  const deadline=task?.deadlineAt;
+  const expired=Number.isFinite(deadline)&&now>=deadline-1e-8;
+  const waiting=now<allowedAt-1e-8;
+  const ready=!expired&&!waiting&&person.canDepart;
+  const limit=waiting?allowedAt:ready?deadline:null;
+  const seconds=Number.isFinite(limit)?Math.max(0,Math.ceil((limit-now)*60-1e-6)):null;
+  const countdown=globalThis.RotationTaskPresentation.boardingCountdown(seconds,ready);
+  const phase=expired?'expired':waiting?'rest':ready?'ready':'pending';
+  const label={expired:'上岗已超时',rest:'休息中',ready:'上岗',pending:'等待上岗'}[phase];
+  return {phase,disabled:!ready,text:countdown?`${label} ${countdown}`:label};
+}
+function syncDepartureButton(button,person,task,now){
+  const previous=button.dataset.departPhase;
+  const control=departureControl(person,task,now);
+  if(button.textContent!==control.text)button.textContent=control.text;
+  button.disabled=control.disabled;
+  button.dataset.departPhase=control.phase;
+  return (previous==='rest'&&control.phase!=='rest')||(previous==='ready'&&control.phase==='expired');
+}
 function personalConfirmation(p,action,data,pending,result){
   if(personalTaskPaused(p))return '';
   const arrived=!action&&['rest','meal'].includes(p.state)&&result?.action==='arrive';
@@ -99,18 +120,23 @@ function personalConfirmation(p,action,data,pending,result){
   const source=p.lastDeparture,ending=room&&p.arrivalOutcome;
   const outcome=ending==='done'?'本次确认后结束当日轮岗。':ending==='away'?'本次确认后按原安排转为圈外状态。':'';
   const receipt=result?`<p class="field-hint rt-confirm-receipt">最近安排生效：${hm(result.minute)} · ${personalReceipt(result)}</p>`:'';
+  const depart=action==='depart'?departureControl(p,t,data.clock.minute):null;
+  const submitControl=pending?'<p role="status">上次提交结果待核对，可刷新或使用原步骤重试。</p><button type="button" class="primary" data-rotation-retry>重试本次确认</button>'
+    :depart?`<button type="button" class="primary rt-depart-button" data-rotation-task="depart" data-depart-phase="${depart.phase}" ${depart.disabled?'disabled':''}>${depart.text}</button>`
+    :action?'<button type="button" class="primary" data-rotation-task="arrive">确认已到休息室</button>'
+    :accepted?'<p class="rt-direct-departure">直接出发，无需再点确认</p>'
+    :'<button type="button" class="primary" disabled>已确认</button>';
   return `<section class="panel rt-personal-task rt-confirm-page ${p.task?.status==='forecast'&&p.canDepart?'rt-can-board':''}" data-confirm-page="${room?'room':'depart'}">
     <header class="rt-confirm-brand"><strong>FZ工作台</strong><span>轮岗</span><a href="${portalPath('/rotation-board')}">当日看板</a></header>
     <div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span><small class="rt-confirm-tag">${arrived?(selected==='meal'?'吃饭中':'休息中'):accepted?'已确认安排':room?'待确认':'待出发'}</small></div>
-    <h3>${room?'回休息室确认':'上岗前确认'}</h3>
+    <div class="rt-confirm-heading"><h3>${room?'回休息室确认':'上岗前确认'}</h3>${accepted?'<span class="rt-onpost-badge">已在岗</span>':''}</div>
     ${room?`<p class="rt-confirm-lead">实际到达休息室后，再确认。</p>${source?`<div class="rt-confirm-origin"><span>本次下岗</span><strong>${esc(source.line)} · ${esc(source.post)}</strong></div>`:''}
     ${ending?`<p class="rt-confirm-rule">${outcome}</p>`:arrived?`<div class="rt-confirm-result" role="status"><strong>${selected==='meal'?'吃饭':'休息'}已开始</strong><p>至 ${hm(p.readyAt)} · 剩 ${minutesDisplay(p.readyAt??data.clock.minute,data.clock.minute)} 分钟。</p></div>`:`<fieldset class="rt-confirm-choices"><legend>本次安排<small>${p.mealOptions?.canChoose?'当前可选择休息或吃饭':'按当前餐休规则安排'}</small></legend>${choices}</fieldset><p class="rt-confirm-rule">从本次确认开始计时，<br>以系统显示的餐休倒计时为准。</p>`}`:
-    `<div class="rt-confirm-destination"><span>本次任务</span>${singleTaskSummary(t||completed)||`<strong>${destination}</strong>`}</div>${t?`<div class="rt-confirm-times"><span>允许出发<strong>${taskTime(t.allowedAt)}</strong></span><span>确认截止<strong>${taskTime(t.deadlineAt)}</strong></span></div><p class="field-hint">${t.status==='forecast'?'当前为预计安排，确认时重新计算。':'本轮任务已派发。'}${data.clock.minute<t.allowedAt?`餐休剩 ${minutesDisplay(p.readyAt??data.clock.minute,data.clock.minute)} 分钟 · 距允许出发 ${minutesDisplay(t.allowedAt,data.clock.minute)} 分钟；到时才可确认。`:'已到允许出发时间，请按任务前往。'}</p>${t.transferredFromName?`<p class="rt-transfer">任务转接自 ${esc(t.transferredFromName)}</p>`:''}`:''}${accepted?`<div class="rt-confirm-result" role="status"><strong>已确认上岗安排</strong><p>现在前往 ${destination}，按接替路线通知并接替。</p></div>`:''}`}
+    `<div class="rt-confirm-destination"><span>本次任务</span>${singleTaskSummary(t||completed)||`<strong>${destination}</strong>`}</div>${t?`<div class="rt-confirm-times"><span>允许出发<strong>${taskTime(t.allowedAt)}</strong></span><span>确认截止<strong>${taskTime(t.deadlineAt)}</strong></span></div><p class="field-hint">${t.status==='forecast'?'当前为预计安排，确认时重新计算。':'本轮任务已派发。'}</p>${t.transferredFromName?`<p class="rt-transfer">任务转接自 ${esc(t.transferredFromName)}</p>`:''}`:''}${accepted?`<div class="rt-confirm-result" role="status"><strong>已确认上岗安排</strong><p>现在前往 ${destination}，按接替路线通知并接替。</p></div>`:''}`}
     ${arrived&&a?`<div class="rt-confirm-destination"><span>${p.task?.status==='forecast'?'下一次预计安排':'下一次上岗任务已派发'}</span><strong>${destination}</strong><small>${taskTime(a.departAt)} 允许出发，餐休结束后才可确认。</small></div>`:''}
     ${personalTiming(p,data.clock.minute)}
     ${p.postHold?`<p class="field-hint">持续定岗 · ${hm(p.postHold.since)}起 · ${esc(p.postHold.reason)}</p>`:''}
-    ${!room&&!accepted?'<p class="rt-confirm-notice">看清任务后确认，前往指定岗位通知并接替。</p>':''}
-    ${pending?'<p role="status">上次提交结果待核对，可刷新或使用原步骤重试。</p><button type="button" class="primary" data-rotation-retry>重试本次确认</button>':action?`<button type="button" class="primary" data-rotation-task="${action}" ${action==='depart'&&!p.canDepart?'disabled':''}>${room?'确认已到休息室':'确认上岗，开始推岗'}</button>`:`<button type="button" class="primary" disabled>${room?'已确认':'已确认上岗安排'}</button>`}
+    ${depart?`<div class="rt-confirm-depart-action">${submitControl}</div>`:submitControl}
     ${accepted&&completed?`<button type="button" class="secondary" data-view-push-route>查看推岗路线</button>${adjusted?`<p role="status">安排已调整 · 当前 ${esc(p.line||'')} · ${esc(p.post||p.state)}，请按现场最新指令执行。</p>`:''}`:''}${receipt}${accepted&&!completed&&data.line?`<details class="rt-confirm-line"><summary>当前线路岗位详情</summary>${taskLine(data.line,p.pid)}</details>`:''}
   </section>`;
 }
@@ -124,6 +150,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
   if(!document.getElementById('formalRotationStyles')){const css=document.createElement('link');css.id='formalRotationStyles';css.rel='stylesheet';css.href=portalPath('/static/css/rotation.css')+new URL(import.meta.url).search;document.head.appendChild(css);}
   let busy=false,loading=false,closed=false,data=null,selectedCircle=null,queuedScope=false,queuedRefresh=false,lastReadAt=-Infinity;
   let updateBatchDialog=null;
+  let updateDepartDialog=null;
   const key='formalRotation.todo.'+state.me.id;
   let pending=null;try{pending=JSON.parse(sessionStorage.getItem(key)||'null');}catch{}
   selectedCircle=pending?.body?.attraction_id||null;
@@ -153,8 +180,8 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       savePunch({date,token:body.confirmation_token,dismissed:false});
     }
   }
-  function localMinute(clock){
-    return clock.minute+(clock.paused?0:(performance.now()-clockReceivedAt)/60000*(clock.speed??1));
+  function localMinute(clock,receivedAt=clockReceivedAt){
+    return clock.minute+(clock.paused?0:(performance.now()-receivedAt)/60000*(clock.speed??1));
   }
   function updateTimeDisplays(){
     if(!data?.clock)return;
@@ -165,6 +192,9 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       const text=String(minuteValue(at,now,elapsed));
       if(node.textContent!==text)node.textContent=text;
     }
+    updateDepartDialog?.();
+    const departure=taskBody.querySelector('[data-depart-phase]');
+    if(!busy&&departure&&syncDepartureButton(departure,data.person,data.person.task,now))void load();
   }
   function updateReminder(){
     const p=data?.person, clock=data?.clock;
@@ -200,7 +230,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
     reminder.querySelector('[role=timer]').textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;
     reminder.querySelector('button').disabled=busy;
   }
-  const confirmScope=(title,message,options)=>confirmModal(title,`<p>当前景点圈：${esc(data?.identity?.attraction_name||state.me.attraction_name||'')}</p>${message}`,'确认',options);
+  const confirmScope=(title,message,options,label='确认')=>confirmModal(title,`<p>当前景点圈：${esc(data?.identity?.attraction_name||state.me.attraction_name||'')}</p>${message}`,label,options);
   const arrivalFormState=payload=>{
     const p=payload?.person;
     return JSON.stringify([payload?.clock?.date,payload?.attraction_id,p?.state,p?.confirmationTokens,
@@ -308,7 +338,11 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         panel.querySelector('.rt-personal-identity')?.insertAdjacentHTML('beforeend','<button type="button" class="rt-badge rt-missed-attendance" data-rotation-correct-check-in title="补记已到">未答到</button>');
         panel.querySelector('[data-rotation-correct-check-in]')?.addEventListener('click',()=>submit('correct_check_in'));
       }
-      if(p.morningRest)panel.insertAdjacentHTML('afterbegin',`<p><strong>07:30 上岗</strong> · ${autoMorning?'系统将在 07:27 安排岗位':'休息结束后请本人确认上岗'}</p>`);
+      if(p.morningRest){
+        const batchAt=Number.isFinite(p.morningRestBatchAt)?hm(p.morningRestBatchAt):'休息结束前';
+        const instruction=autoMorning?`系统将在 ${batchAt} 安排岗位`:'休息结束后请本人确认上岗';
+        panel.insertAdjacentHTML('afterbegin',`<p><strong>07:30 上岗</strong> · ${instruction}</p>`);
+      }
       if(p.mealEligible&&!p.ate)panel.querySelector('.rt-personal-identity')?.insertAdjacentHTML('beforeend','<span class="rt-badge meal">未休饭</span>');
       if(action==='arrive'&&p.mealOptions?.reserveText)panel.querySelector('.rt-personal-identity')?.insertAdjacentHTML('afterend',`<p class="field-hint">${esc(p.mealOptions.reserveText)}。基础用餐条件及强制饭点沿用现有规则。</p>`);
       if(p.state==='onpost'&&p.preparing==='推下班')panel.querySelector('.rt-personal-identity')?.insertAdjacentHTML('beforeend','<span class="rt-badge prep">准备下班</span>');
@@ -316,12 +350,19 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       if(p.departureBlocked)panel.insertAdjacentHTML('beforeend',`<p role="alert">${esc(p.departureBlocked)}</p>`);
       if(a&&p.departureRoutes?.length){
         const html=`<section class="rt-entry-group"><h4>到现场后，按这条路线接替</h4><div class="rt-confirm-routes">${p.departureRoutes.map(r=>`<div><strong>${esc(r.name)}</strong><span>${esc(r.from)} →</span><b>${esc(r.to)}</b></div>`).join('')}</div><p>前往指定岗位，按以上路线通知并接替。</p></section>`;
-        if(p.task){const target=panel.querySelector('[data-rotation-task],button.primary,.rt-line');target?.insertAdjacentHTML('beforebegin',personalTaskComparison(p));panel.querySelector('.rt-line')?.remove();}
+        if(p.task){
+          const comparison=personalTaskComparison(p);
+          const departure=panel.querySelector('.rt-confirm-depart-action');
+          if(departure)departure.insertAdjacentHTML('afterend',comparison);
+          else panel.querySelector('[data-rotation-task],button.primary,.rt-line')?.insertAdjacentHTML('beforebegin',comparison);
+          panel.querySelector('.rt-line')?.remove();
+        }
         else panel.insertAdjacentHTML('beforeend',html);
       }
       const batch=p.batchPresentation?.current&&!action&&!pending?p.batchResult:null;
       if(batch){
         panel.querySelector('.rt-line')?.remove();
+        if(batch.line)panel.querySelector('.record-line h3')?.insertAdjacentHTML('afterend','<span class="rt-system-boarding">系统已排岗，无需再确认</span>');
         const activeNotice=p.batchPresentation.notice&&data.clock.minute<p.batchPresentation.expiresAt;
         if(activeNotice)panel.querySelector('[data-rotation-status]')?.remove();
         const special=(batch.instructionParts||[]).filter(part=>part.emphasis).map(part=>part.text);
@@ -362,7 +403,10 @@ function mountRotationTasks(host,request,reminderAnchor=host){
   }
   async function submit(action,retry=false,displayed=data){
     if(!current()||busy||host.dataset.scopeLoading||data?.readOnly||!data?.person)return;
-    if(!retry&&action==='depart'&&!data.person.canDepart){toast('餐休未结束或尚未到允许出发时间',true);return;}
+    if(!retry&&action==='depart'&&departureControl(data.person,data.person.task,localMinute(data.clock)).disabled){
+      toast('当前不可上岗，请查看最新安排',true);
+      return;
+    }
     if(!retry&&action==='depart'&&(displayed.attraction_id!==data.attraction_id||displayed.clock.date!==data.clock.date||
         displayed.person.pid!==data.person.pid||displayed.person.confirmationTokens?.depart!==data.person.confirmationTokens?.depart)){
       toast('上岗任务已更新，请查看最新安排');return;
@@ -392,7 +436,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       const next=latest.person;
       if(!current()||latest.clock.date!==date||(body.attraction_id&&latest.attraction_id!==body.attraction_id)
           ||next?.pid!==body.pid||next.confirmationTokens?.[action]!==body.confirmation_token)return null;
-      return next;
+      return latest;
     }
     const watchConfirmation=(update=()=>{})=>({onOpen:(container,close)=>{
       let open=true, checking=false;
@@ -401,15 +445,31 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         if(checking||document.hidden)return;
         checking=true;
         try{
-          const next=await refreshConfirmation();
+          const latest=await refreshConfirmation();
           if(open&&current()){
-            if(next&&!personalTaskPaused(next))update(container,next,close);
+            if(latest&&!personalTaskPaused(latest.person))update(container,latest,close);
             else{toast('轮岗安排已更新，请查看当前状态');close();}
           }
         }catch{}finally{checking=false;}
       },5000);
       return ()=>{open=false;clearInterval(timer);};
     }});
+    const watchDeparture=task=>{
+      let snapshot=data, receivedAt=clockReceivedAt;
+      const watcher=watchConfirmation((container,latest)=>{
+        snapshot=latest;
+        receivedAt=performance.now();
+        updateDepartDialog?.();
+      });
+      return {actionsAt:'[data-boarding-actions]',onOpen:(container,close)=>{
+        const button=container.querySelector('[data-modal-confirm]');
+        button.classList.add('rt-depart-button');
+        updateDepartDialog=()=>syncDepartureButton(button,snapshot.person,task,localMinute(snapshot.clock,receivedAt));
+        updateDepartDialog();
+        const stop=watcher.onOpen(container,close);
+        return ()=>{stop();updateDepartDialog=null;};
+      }};
+    };
     try{
       if(action==='correct_check_in'&&!retry
           &&!await confirmModal('补记已到','<p>确认本人已到？</p>','确认已到'))return;
@@ -428,7 +488,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
             const outcome=arriving.arrivalOutcome==='done'?'本次确认后结束当日轮岗。':arriving.arrivalOutcome==='away'?'本次确认后按原安排转为圈外状态。':arriving.mealOptions?.forced?'本次安排吃饭。':body.meal_choice==='meal'?'本次选择吃饭。':'本次选择休息。';
             return (updated?'到达后的安排已更新，请核对后确认。':'请确认本人已到达休息室。')+outcome;
           };
-          if(!await confirmScope('确认已到休息室',`<p data-arrival-message aria-live="polite">${message()}</p>`,watchConfirmation((container,next,close)=>{
+          if(!await confirmScope('确认已到休息室',`<p data-arrival-message aria-live="polite">${message()}</p>`,watchConfirmation((container,{person:next},close)=>{
             if(body.meal_choice==='meal'&&!next.mealOptions?.canChoose&&!next.mealOptions?.forced){toast('餐休条件已更新，请重新选择休息或吃饭');close();return;}
             if((next.arrivalOutcome??null)===(arriving.arrivalOutcome??null)&&next.mealOptions?.forced===arriving.mealOptions?.forced)return;
             arriving=next;updated=true;
@@ -443,7 +503,9 @@ function mountRotationTasks(host,request,reminderAnchor=host){
           if(out.line_changed){
             save(null);
             const title=out.line===body.expected_line?'接替路线已改变，请重新确认':'线路已改变，请重新确认';
-            if(!await confirmScope(title,personalLineChange(out,body.expected_line)+singleTaskSummary(out.task)+personalTaskComparison({task:out.task}),watchConfirmation()))return;
+            const content=personalLineChange(out,body.expected_line)+singleTaskSummary(out.task)
+              +'<div class="rt-confirm-depart-action"><div data-boarding-actions></div></div>'+personalTaskComparison({task:out.task});
+            if(!await confirmScope(title,content,watchDeparture(out.task),'上岗')||!current())return;
             body.expected_line=out.line;
             body.expected_push7=out.task?.push7Route??null;
             body.expected_opening=out.task?.openingRoute??null;
@@ -455,7 +517,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         }catch(error){
           if(action!=='arrive'||error.status!==409||!current())throw error;
           save(null);
-          const next=await refreshConfirmation();
+          const next=(await refreshConfirmation())?.person;
           if(!current())return;
           if(!next||(next.arrivalOutcome??null)===body.expected_arrival_outcome)throw error;
           arriving=next;
@@ -469,8 +531,11 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       toast(action==='correct_check_in'?'已补记已到':action==='batch_check_in'?'已签到':out.duplicate?'本次已确认，无需重复操作':'轮岗已确认，正在同步看板');
     }catch(error){if(error.status&&error.status<500)save(null);toast(error.message||'提交结果待核对，请勿重复确认',true);}
     finally{
-      if(departButton?.isConnected){departButton.disabled=false;departButton.textContent=departLabel;}
       busy=false;
+      if(departButton?.isConnected){
+        if(departButton.hasAttribute('data-depart-phase'))syncDepartureButton(departButton,data.person,data.person.task,localMinute(data.clock));
+        else{departButton.disabled=false;departButton.textContent=departLabel;}
+      }
       if(current())await load();
     }
   }

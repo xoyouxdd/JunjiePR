@@ -252,7 +252,7 @@ def test_1126_uses_four_early_posts_and_legacy_names_still_work(rotation):
     aid = rotation.attraction_id
     people = {str(i): {'name': f'员工{i}'} for i in range(1, 7)}
     roster = {'people': people, 'days': {DAY: dict.fromkeys(people, '07:00-16:00')}, 'hours': {}}
-    state = S.E.build_draft(DAY, roster, {'lines': S.E.DEFAULT_LINES}, S.E.DEFAULT_SETTINGS, {}, {}, push7_history={})
+    state = S.E.build_draft(DAY, roster, {'lines': S.E.DEFAULT_LINES}, S.E.DEFAULT_SETTINGS, {}, push7_history={})
     assert list(state['plan']['seven']) == ['B2#1', 'C2#0', 'A2#1', 'D1#3']
     assert not any(alert.startswith(S.E.SEVEN_CONFIGURATION_ALERT) for alert in state['draftAlerts'])
 

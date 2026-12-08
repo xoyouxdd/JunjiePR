@@ -30,7 +30,7 @@ DEDUCTION_RATE_VERSION = "2026.12.03.1"
 DEDUCTION_DATE_NOTE = "扣分生效日选择与更正"
 RECOGNITION_RATE_NOTE = "月度认可率与 STA 统计"
 GUEST_LETTER_OPEN_NOTE = "游客来信开信效果"
-ROTATION_REFRESH_NOTE = "轮岗待办刷新与看板操作"
+ROTATION_BATCH_NOTE = "轮岗批量排岗与移线调整"
 MANUAL_POINTS_NOTE = "历史积点补录入口调整"
 HR_REPORT_WORKBENCH_NOTE = "HR月报工作台升级"
 HR_ACCOUNT_RELEASE_NOTE = "员工工号与账号变更核对"
@@ -122,7 +122,7 @@ def test_changelog_filters_by_role() -> None:
     assert "全局月结" in admin_text
     assert "POC" in gsm_text
     assert cm[0]["current"] is True
-    assert [item["summary"] for item in cm[0]["items"]] == [ROTATION_REFRESH_NOTE]
+    assert [item["summary"] for item in cm[0]["items"]] == [ROTATION_BATCH_NOTE]
     assert "公告中心阅读与操作体验升级" in cm_text
     assert gsm[0]["current"] is True
     assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is True
@@ -227,7 +227,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert first["release"]["version"] == APP_VERSION
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
-        assert [item["summary"] for item in first["release"]["items"]] == [ROTATION_REFRESH_NOTE]
+        assert [item["summary"] for item in first["release"]["items"]] == [ROTATION_BATCH_NOTE]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE, RECOGNITION_RATE_NOTE]
         previous = next(release for release in history if release["version"] == DECEMBER_FEATURE_VERSION)
@@ -238,7 +238,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         login(client, "SUPTEST01")
         supervisor = client.get("/api/changelog/announcement").json()
         assert supervisor["read"] is False
-        assert [item["summary"] for item in supervisor["release"]["items"]] == [ROTATION_REFRESH_NOTE]
+        assert [item["summary"] for item in supervisor["release"]["items"]] == [ROTATION_BATCH_NOTE]
         history = client.get("/api/changelog").json()["releases"]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE]

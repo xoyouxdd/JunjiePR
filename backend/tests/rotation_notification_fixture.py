@@ -101,7 +101,7 @@ def prepare():
 @app.post('/__fixture/trigger-batch')
 def trigger():
     started = perf_counter()
-    Clock.minute = 807
+    Clock.minute = 809
     S.tick_attraction(aid, formal=True)
     with SessionLocal() as db:
         row = db.query(FORMAL_TABLES.RotationDay).filter_by(attraction_id=aid).one()
@@ -155,11 +155,11 @@ def push_to_rest():
                 line, index = eng.find_post(pid)
                 extra = f'extra{i}'
                 eng.P[extra] = dict(deepcopy(eng.P[pid]), pid=extra, name='接替员工', state='rest',
-                                      line=None, lineStart=None, continuousStart=None, readyAt=807,
+                                      line=None, lineStart=None, continuousStart=None, readyAt=809,
                                       batchResult=None, flags=[], visited=[])
-                F.manual_place(eng, extra, line['id'], index, 'swap', 807, 'test')
+                F.manual_place(eng, extra, line['id'], index, 'swap', 809, 'test')
                 assert eng.P[pid]['state'] == 'pending'
-            S.sync_notices(db, aid, state, eng, 807)
+            S.sync_notices(db, aid, state, eng, 809)
             S.save_day(db, row, state)
     return {'pending': True}
 

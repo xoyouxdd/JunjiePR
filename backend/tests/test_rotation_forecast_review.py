@@ -1,6 +1,7 @@
 """Adversarial review: mixed purposes, gaps, concurrent people and overnight edges."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from random import Random
 
 import pytest
 
@@ -13,12 +14,85 @@ from app.rotation.forecast_service import notices
 PURPOSES = ['sick', 'push7', 'off', 'opening', 'vacancy', 'out', 'push']
 
 
+def test_opening_draft_spreads_shift_lengths_and_shuffles_people(monkeypatch):
+    lines = [
+        {'id': 'A', 'posts': [{'name': f'A{i}'} for i in range(4)]},
+        {'id': 'B', 'posts': [{'name': 'B上'}, {'name': '迎宾'}, {'name': 'B下'}]},
+        {'id': 'C', 'posts': [{'name': '定时岗', 'openAt': '08:30'}, {'name': '停用岗', 'draftClosed': True},
+                              *[{'name': f'C{i}'} for i in range(3)]]},
+        {'id': 'E', 'standby': True, 'posts': [{'name': '备用岗'}]},
+    ]
+    cells = {f'{band}{i}': f'07:15-{end}' for band, end in enumerate(('13:15', '15:15', '17:15'))
+             for i in range(3)}
+    cells.update(seven='07:00-16:00', relief='07:15-16:15', later='09:00-18:00', op='05:00-14:00')
+    people = {pid: {'name': pid} for pid in cells}
+    roster = {'people': people, 'days': {DAY: cells}}
+    push7_history = {pid: (1, '', 0) for pid in cells if pid != 'relief'}
+    arrangements = []
+    for seed in (3, 23):
+        monkeypatch.setattr(E, 'shuffle', Random(seed).shuffle)
+        state = E.build_draft(DAY, roster, {'lines': lines}, E.DEFAULT_SETTINGS, {}, push7_history=push7_history)
+        plan = state['plan']
+        assert plan['seven'] == {'B#1': 'seven'}
+        assert plan['push7'] == ['relief']
+        assert set(plan['crew'].values()) == set(cells) - {'seven', 'relief', 'op', 'later'}
+        assert set(plan['crew']) == {'A#0', 'A#1', 'A#2', 'A#3', 'B#0', 'B#2', 'C#2', 'C#3', 'C#4'}
+        for lid, expected in [('A', [360, 480, 480, 600]), ('B', [360, 600]), ('C', [360, 480, 600])]:
+            workers = [state['persons'][pid] for key, pid in plan['crew'].items() if key.startswith(lid + '#')]
+            assert [p['end'] - p['start'] for p in workers] == expected
+        arrangements.append(plan['crew'])
+    assert arrangements[0] != arrangements[1]
+
+
+def test_opening_draft_seats_shorter_shifts_and_long_shift_surplus_starts_in_rest():
+    lines = [{'id': lid, 'posts': [{'name': f'{lid}{i}'} for i in range(4)]} for lid in ('A', 'B', 'C')]
+    short = {f'short{i}': '07:15-13:45' for i in range(9)}
+    long = {f'long{i}': '07:15-16:00' for i in range(9)}
+    cells = short | long
+    roster = {'people': {pid: {'name': pid} for pid in cells}, 'days': {DAY: cells}}
+    state = E.build_draft(DAY, roster, {'lines': lines}, E.DEFAULT_SETTINGS, {}, push7_history={})
+    crew = state['plan']['crew']
+    for lid in ('A', 'B', 'C'):
+        assert all(crew[f'{lid}#{i}'] in short for i in range(3))
+        assert crew[f'{lid}#3'] in long
+    unassigned = set(cells) - set(crew.values())
+    assert len(unassigned) == 6 and unassigned <= long.keys()
+    e = E.Engine(state, E.DEFAULT_SETTINGS, Hooks({}))
+    F.initialize(e)
+    e.publish(240, 'test')
+    e.tick(435)
+    for lid in ('A', 'B', 'C'):
+        assert occupants(e, lid) == [crew[f'{lid}#{i}'] for i in range(4)]
+    assert all(e.P[pid]['state'] == 'rest' for pid in unassigned)
+
+
+@pytest.mark.parametrize('staffed', [0, 1, 2, 4])
+def test_opening_draft_shortage_spreads_coverage_and_reports_unfilled_posts(staffed):
+    lines = [
+        {'id': 'A', 'posts': [{'name': f'A{i}'} for i in range(5)]},
+        {'id': 'B', 'posts': [{'name': 'B0'}, {'name': 'B1'}]},
+    ]
+    cells = {str(i): f'07:15-{13 + i}:15' for i in range(staffed)}
+    roster = {'people': {pid: {'name': pid} for pid in cells}, 'days': {DAY: cells}}
+    state = E.build_draft(DAY, roster, {'lines': lines}, E.DEFAULT_SETTINGS, {}, push7_history={})
+    crew = state['plan']['crew']
+    assert len(crew) == staffed and set(crew.values()) == set(cells)
+    for lid in ('A', 'B'):
+        seats = [key for key in crew if key.startswith(lid + '#')]
+        assert seats == [f'{lid}#{i}' for i in range(len(seats))]
+        durations = [state['persons'][crew[key]]['end'] for key in seats]
+        assert durations == sorted(durations)
+        if staffed in (2, 4):
+            assert len(seats) == staffed // 2
+    assert any(f'{7 - staffed} 个开园岗位没有人' in alert for alert in state['draftAlerts'])
+
+
 def test_first_shift_is_automatic_but_subsequent_ready_forecast_requires_click():
     settings = deepcopy(E.DEFAULT_SETTINGS)
     roster = {'people': {str(i): {'name': '员工'+str(i)} for i in range(1, 4)},
               'days': {DAY: {str(i): '07:15-20:00' for i in range(1, 4)}}}
     state = E.build_draft(DAY, roster, {'lines': [{'id': 'A', 'posts': [{'name': '入口'}, {'name': '出口'}]}]},
-                          settings, {}, {}, push7_history={})
+                          settings, {}, push7_history={})
     e = E.Engine(state, settings, Hooks({}))
     F.initialize(e)
     e.publish(240, 'test')

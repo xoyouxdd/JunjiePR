@@ -158,7 +158,7 @@ def test_paused_ticker_repairs_saved_early_plan_without_advancing(manager):
             shifts = {str(i): '07:00-16:00' for i in range(4)}
             roster = {'people': {pid: {'name': pid} for pid in shifts}, 'days': {DAY: shifts}}
             settings = S.settings_of(cfg)
-            state = E.build_draft(DAY, roster, {'lines': E.DEFAULT_LINES}, settings, {}, {}, push7_history={})
+            state = E.build_draft(DAY, roster, {'lines': E.DEFAULT_LINES}, settings, {}, push7_history={})
             engine = E.Engine(state, settings, Hooks({}))
             engine.publish(now, 'test')
             missing = state['plan']['seven'].pop('D1#3')

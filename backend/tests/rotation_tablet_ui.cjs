@@ -4,27 +4,34 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {chromium}=require('./support/browser-runtime.cjs');
 const {createScreenFixture}=require('./support/rotation-screen-fixture.cjs');
 const out=path.resolve(__dirname,'../../.handover_review');
+const postStress={
+  label:'上协轮岗主通道入口与准备区联合协助岗位',
+  name:'司马晓筠·高峰期主通道与备用岗联合支援伙伴',
+  note:'Trainer Fundamental@DU · 班表安排请联系当天协调人员 <&>',
+};
 function fixture(){
   const persons=[],names=['林晓晨','陈雨欣','李佳宁','王思远','周乐怡','张明轩','黄子涵','许嘉宁','赵雨桐','杨文昊'];let seq=0;
   const person=(state,extra={})=>{const p={pid:String(++seq),name:names[(seq-1)%names.length][0]+names[Math.floor((seq-1)/names.length)%names.length].slice(1),state,role:'rotation',flags:[],tags:[],start:420,end:1080,lineStart:480-(seq%9)*3,...extra};persons.push(p);return p;};
   const definitions=[['A1','A',['塔台','上客1','上协1','下协','大出口商店']],['A2','A',['饮水童车','小C','核销','身高墙','分组1']],['B1','B',['塔台协助','上客2','上协2','分组2','快迎2']],['B2','B',['迎宾童车','迎宾','豹协','汇合','快速汇合']],['C1','C',['上客3','上协3','预演','预演协助','单人队末']],['C2','C',['快迎1','单人迎宾','分组3','上客4','上协4']],['D1','D',['河马池','铁出口','迎宾协助','下客1','下客2']],['D2','D',['铁A','铁B','铁C']],['E','E',['队末','城内巡视']]];
   const lines=definitions.map(([id,group,posts],j)=>({id,group,active:j<7,posts:Array.from({length:id==='E'?2:6},(_,i)=>{
-    const name=posts[i]??(i===5?'末端备用岗':'巡游交接岗位');
+    const stress=j===0&&i===3;
+    const name=stress?postStress.label:posts[i]??(i===5?'末端备用岗':'巡游交接岗位');
     const scheduled=j===0&&i===4,standby=j>=7,vacant=j===1&&i===5;
     const p=scheduled||vacant||id==='E'?null:person(standby?'notyet':'onpost',{
       line:id,post:name,...(i===2?{name:'欧阳沐辰·现场支援',mealEligible:true,preparing:standby?null:'推下班'}:{}),
       ...(i===3?{name:'司马晓筠·轮岗伙伴',flags:['7点岗'],mealEligible:true,preparing:standby?null:'推病假'}:{}),
+      ...(stress?{name:postStress.name,note:postStress.note,missedCheckIn:true}:{}),
       ...(j===0&&i===0?{entrySortAt:450+5/60}:{}),
     });
     return {name,key:`${id}#${i}`,open:!scheduled&&!standby,opened:!scheduled,openAt:scheduled?'09:00':null,
-      closeAt:j===1&&i===3?'08:45':null,occ:p?.pid||null};
+      closeAt:j===1&&i===3?'08:45':null,occ:p?.pid||null,...(stress?{plannedHold:true}:{})};
   })}));
   for(const [i,deadlineAt] of [483,482,481.2,481.1,480.5].entries())person('ready',{
     pid:`priority-${i}`,name:`待上岗测试 ${i+1}`,readyAt:480,canDepart:true,breakKind:i===2?'meal':'rest',
     task:{deadlineAt,routes:i===4?[{name:'测试伙伴',from:'休息室',to:'上客1'}]:[]},
     assign:{line:['A1','C2','D1'][i%3],departAt:480,why:'正常轮岗'},
   });
-  for(let i=0;i<14;i++)person('walkback',{pid:`waiting-${i}`,walkbackSince:475-i,after:'rest'});
+  for(let i=0;i<14;i++)person('walkback',{pid:`waiting-${i}`,walkbackSince:475-i,after:'rest',mealEligible:i%2===0});
   for(let i=15;i>=0;i--)person('rest',{pid:`rest-${i}`,name:`休息伙伴 ${i+1}`,readyAt:484+i,assign:i%3===0?{line:'B1',mode:'push',departAt:484+i}:null});
   for(let i=5;i>=0;i--)person('meal',{pid:`meal-${i}`,name:`餐休伙伴 ${i+1}`,readyAt:506+i*3});
   person('done',{pid:'sick',name:'病假测试',leaveReason:'病假'});
@@ -88,10 +95,24 @@ async function testScreenWithoutSubgrid(browser,origin){
       assert(Math.max(...layout.firstPosts)-Math.min(...layout.firstPosts)<1,'Post rows must start at the same height');
       return layout.bottom;
     };
-    assert(await aligned()<=1200,'All 48 posts should fit in the iPad viewport');
+    const bottom=await aligned();
+    assert(bottom<=1200,`All 48 posts should fit in the iPad viewport; bottom ${bottom}`);
     await page.setViewportSize({width:1700,height:1050});
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     await aligned();
+    await page.evaluate(()=>{
+      const seen=new Set();
+      RT.data.day.persons=RT.data.day.persons.filter(person=>{
+        if(!['rest','meal'].includes(person.state))return true;
+        if(seen.has(person.state))return false;
+        seen.add(person.state);
+        return true;
+      });
+      RT.render();
+    });
+    const rest=await page.locator('#screen-pool-rest').boundingBox();
+    const meal=await page.locator('#screen-pool-meal').boundingBox();
+    assert(rest.y+rest.height<=meal.y,'Small rest and meal pools must remain stacked in that order');
   }finally{await page.close();}
 }
 async function testScreenRecoversFromInitialFailure(browser,origin){
@@ -115,11 +136,18 @@ async function testScreenRecoversFromInitialFailure(browser,origin){
 async function testAssignedMorningCheckIn(browser){
   for(const start of [420,435]){
     const state=fixture();
-    const post=state.day.lines[0].posts[0];
-    const worker=state.day.persons.find(p=>p.pid===post.occ);
+    const original=state.day.lines[0].posts[0];
+    const worker=state.day.persons.find(p=>p.pid===original.occ);
+    const line=start===420?state.day.lines[0]:state.day.lines.find(line=>line.id==='E');
+    const post=line.posts[0];
+    if(post!==original){
+      original.occ=null;
+      line.active=true;
+      Object.assign(post,{occ:worker.pid,open:true,opened:true});
+    }
     const token='b'.repeat(64);
     state.clock.minute=start-10;
-    Object.assign(worker,{start,state:'notyet',canBatchCheckIn:true,confirmationTokens:{batch_check_in:token}});
+    Object.assign(worker,{start,line:line.id,state:'notyet',canBatchCheckIn:true,confirmationTokens:{batch_check_in:token}});
     Object.assign(post,{prearranged:true,pendingCheckIn:true});
     const screen=createScreenFixture(state);
     const origin=await screen.start();
@@ -134,19 +162,29 @@ async function testAssignedMorningCheckIn(browser){
         await route.fulfill({json:{executed:true}});
       });
       await page.goto(origin+'/rotation/screen');
-      const slot=page.locator('[data-f-slot="A1#0"]');
-      const action=slot.getByRole('button',{name:worker.name+'签到'});
-      const roster=page.locator('[data-f-pool="checkin"]');
-      await roster.locator('summary').click();
-      const rosterCard=roster.locator('.rt-chip').filter({has:page.locator('[data-f-check-in="'+worker.pid+'"]')});
-      assert.equal(await rosterCard.locator('.rt-sub').innerText(),`A1 ${post.name}`);
+      const slot=page.locator(`[data-f-slot="${line.id}#0"]`);
+      const atPost=slot.getByRole('button',{name:worker.name+'签到'});
+      const inRest=page.locator(`[data-f-pool="rest"] [data-f-check-in="${worker.pid}"]`);
+      await page.locator('.rt-screen-live').waitFor();
+      if(line.id==='E'){
+        await inRest.waitFor();
+        await page.locator('[data-screen-toggle-e]').click();
+        await atPost.waitFor();
+        assert.equal(await inRest.count(),0);
+        await page.locator('[data-screen-toggle-e]').click();
+      }
+      const action=line.id==='E'?inRest:atPost;
+      await action.waitFor();
+      assert.equal(await action.innerText(),'已到');
+      assert.equal(await page.locator(`[data-f-check-in="${worker.pid}"]`).count(),1);
+      assert.equal(await page.locator('[data-f-pool="checkin"]').count(),0);
       await action.click();
       await action.waitFor({state:'detached'});
       assert.equal(requestBody.action,'batch_check_in');
       assert.equal(requestBody.pid,worker.pid);
       assert.equal(requestBody.confirmation_token,token);
       assert.equal(await page.locator('[data-f-check-in="'+worker.pid+'"]').count(),0);
-      assert.equal(await slot.locator('.rt-post-name').innerText(),worker.name);
+      if(line.id!=='E')assert.equal(await slot.locator('.rt-post-name').innerText(),worker.name);
     }finally{await page.close();await screen.close();}
   }
 }
@@ -156,7 +194,7 @@ async function main(){
   const origin=await screen.start(preview?18112:0);
   if(preview){console.log(`Tablet layout preview: ${origin}/`);return;}
   let browser;
-  try{browser=await chromium.launch({channel:'msedge',headless:true});await testAssignedMorningCheckIn(browser);await testScreenWithOlderSharedScripts(browser,origin);await testScreenWithoutSubgrid(browser,origin);await testScreenRecoversFromInitialFailure(browser,origin);fs.mkdirSync(out,{recursive:true});for(const [width,height] of [[1920,1080],[1280,800],[1366,1024],[1180,820],[1024,768],[1000,600],[800,1280],[600,1000],[390,844]]){
+  try{browser=await chromium.launch({channel:'msedge',headless:true});await testAssignedMorningCheckIn(browser);await testScreenWithOlderSharedScripts(browser,origin);await testScreenWithoutSubgrid(browser,origin);await testScreenRecoversFromInitialFailure(browser,origin);fs.mkdirSync(out,{recursive:true});for(const [width,height] of [[2000,1200],[1920,1080],[1280,800],[1366,1024],[1180,820],[1024,768],[1000,600],[800,1280],[600,1000],[390,844]]){
     const page=await browser.newPage({viewport:{width,height}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(`${origin}/`);
     await page.locator('.rt-screen-live .rt-line').first().waitFor();
     assert.equal(await page.locator('.rt-line').count(),9);
@@ -165,12 +203,42 @@ async function main(){
     assert.equal(await toggleE.getAttribute('aria-expanded'),'false');
     assert.equal(await page.locator('[data-f-slot^="E#"]').count(),0);
     assert.equal(await page.locator('.rt-post-entry-time').count(),0);
-    assert.equal(await page.locator('.rt-screen-live [data-f-pool]').count(),8);
+    const firstPost=page.locator('[data-f-slot="A1#0"]');
+    const timeText=await firstPost.locator('.rt-screen-post-meta').textContent();
+    assert.equal(timeText,'下班 18:00');
+    assert.match(await page.locator('[data-f-slot="A1#4"]').innerText(),/待加岗\s+09:00/);
+    const longPost=page.locator('[data-f-slot="A1#3"]');
+    for(const [selector,value] of [['.rt-pn',postStress.label],['.rt-post-name',postStress.name],['.rt-screen-post-note',postStress.note]]){
+      const field=longPost.locator(selector);
+      assert.equal(await field.textContent(),value);
+      assert(await field.evaluate(el=>el.scrollWidth>el.clientWidth&&getComputedStyle(el).textOverflow==='ellipsis'),
+        `${width}: ${selector} should truncate at the assigned width`);
+    }
+    const postSizes=await page.locator('.rt-lines .rt-post').evaluateAll(posts=>
+      posts.map(post=>{const r=post.getBoundingClientRect();return [r.width,r.height];}));
+    assert(postSizes.every(([w,h])=>Math.abs(w-postSizes[0][0])<1&&Math.abs(h-postSizes[0][1])<1),
+      `${width}: all post cards should have the same size`);
+    assert.equal(postSizes[0][1],width>=1600?38:49,`${width}: post cards have the compact height`);
+    const longPostMarks=longPost.locator('.rt-screen-slot-marks .rt-badge');
+    assert.equal(await longPostMarks.count(),5);
+    assert(await longPostMarks.evaluateAll(items=>items.every(el=>{
+      const card=el.closest('.rt-post').getBoundingClientRect(),mark=el.getBoundingClientRect();
+      const note=el.closest('.rt-post').querySelector('.rt-screen-post-note').getBoundingClientRect();
+      const clearOfNote=note.bottom<=mark.top||note.right<=mark.left;
+      return clearOfNote&&mark.bottom<=card.bottom-1&&mark.right<=card.right-1;
+    })),`${width}: badges should fit beside or below the roster note`);
+    if(width===2000){
+      assert(await longPostMarks.evaluateAll(items=>items.every(el=>el.scrollWidth<=el.clientWidth+1)),
+        'All five badges should remain readable beside a long note on the large screen');
+    }
+    assert.equal(await page.locator('.rt-screen-live [data-f-pool]').count(),6);
     const pool=key=>page.locator(`[data-f-pool="${key}"]`);
     const count=key=>page.locator(`[data-screen-count="${key}"]`).innerText();
     const total=key=>page.locator(`[data-rotation-total="${key}"]`).innerText();
     assert(await page.locator('#rtScreenSummary').isVisible());
-    assert.deepEqual(await Promise.all(['pending','ready','exception','checkin'].map(count)),['14','5','4','1']);
+    assert.deepEqual(await Promise.all(['pending','ready','exception'].map(count)),['14','5','4']);
+    assert.match(await page.locator('[data-screen-metric="exception"]').innerText(),/异常区/);
+    assert.match(await pool('exception').locator('h2').innerText(),/异常区/);
     const totals=()=>Promise.all(['posts','rest','sick','away'].map(total));
     assert.deepEqual(await totals(),['41','30','3','1']);
     const totalsBox=await page.locator('#rtScreenTotals').boundingBox();
@@ -179,15 +247,16 @@ async function main(){
       const summaryBox=await page.locator('#rtScreenSummary').boundingBox();
       assert(totalsBox.x>=summaryBox.x+summaryBox.width);
     }
-    assert.equal(await pool('ready').locator('[data-f-board]').count(),5);
+    assert.equal(await pool('ready').count(),0);
+    assert.equal(await pool('rest').locator('[data-f-board]').count(),5);
     assert.equal(await page.locator('[data-f-board]').count(),5);
-    assert.equal(await pool('ready').locator('[data-f-board]').first().getAttribute('data-f-board'),'priority-4');
+    assert.equal(await pool('rest').locator('[data-f-board]').first().getAttribute('data-f-board'),'priority-4');
+    assert.equal(await pool('rest').locator('[data-f-board="priority-0"]').innerText(),'上岗 180s');
     assert.equal(await pool('pending').locator('[data-f-arrive]').count(),14);
     assert.equal(await pool('pending').locator('[data-f-arrive]').first().getAttribute('data-f-arrive'),'waiting-13');
-    assert.equal(await pool('checkin').locator('[data-f-check-in="check-in"]').count(),1);
-    const checkInAction=pool('checkin').locator('[data-f-check-in="check-in"]');
-    assert.equal(await checkInAction.isVisible(),false);
-    await page.locator('[data-screen-metric="checkin"]').click();
+    assert.equal(await pool('checkin').count(),0);
+    const checkInAction=pool('rest').locator('[data-f-check-in="check-in"]');
+    assert.equal(await checkInAction.count(),1);
     assert(await checkInAction.isVisible());
     if(width>=900&&width>height){
       const restAction=pool('pending').locator('[data-f-arrive]').first();
@@ -195,35 +264,38 @@ async function main(){
     }
     await page.evaluate(()=>RT.render());
     assert(await checkInAction.isVisible());
-    await pool('checkin').locator('summary').click();
-    assert.equal(await checkInAction.isVisible(),false);
-    assert.equal(await pool('rest').locator('[data-f-check-in]').count(),0);
-    assert.match(await pool('rest').locator('.rt-chip').first().innerText(),/休息伙伴 1\b/);
+    assert.equal(await pool('rest').locator('[data-f-check-in]').count(),1);
+    assert(await pool('rest').getByText('休息伙伴 1',{exact:true}).isVisible());
     assert.match(await pool('meal').locator('.rt-chip').first().innerText(),/餐休伙伴 1\b/);
     assert(await pool('exception').getByText('上岗超时测试',{exact:true}).isVisible());
     assert.equal(await pool('exception').locator('.rt-chip:visible').count(),4);
     assert.match(await pool('exception').locator('.rt-chip').first().innerText(),/超时伙伴 3/);
-    const checkinBox=await pool('checkin').boundingBox();
-    assert(checkinBox.y<=(await pool('ready').boundingBox()).y);
-    assert(checkinBox.y<=(await pool('pending').boundingBox()).y);
     const exceptionBox=await pool('exception').boundingBox();
     assert(exceptionBox.y<=(await pool('rest').boundingBox()).y);
     assert(exceptionBox.y<=(await pool('meal').boundingBox()).y);
+    const restBox=await pool('rest').boundingBox();
+    assert(restBox.y+restBox.height<=(await pool('meal').boundingBox()).y,`${width}: rest must appear above the meal pool`);
     for(const [region,name] of [['away','病假测试'],['away','出圈测试'],['away','OJT测试']]){
       assert.equal(await pool(region).getByText(name,{exact:true}).count(),1);
       assert.equal(await page.locator('.rt-pool').getByText(name,{exact:true}).count(),1);
     }
     assert(await pool('away').getByText('不轮岗 · OJT D3 · 新人复训',{exact:true}).isVisible());
-    const other=page.locator('details[data-screen-detail="other"]');
-    assert.equal(await other.evaluate(el=>el.open),false);
+    const other=pool('other');
+    const ended=other.locator('.rt-shift-group').filter({hasText:'07:00–18:00'});
+    const later=other.locator('.rt-shift-group').filter({hasText:'15:00–18:00'});
+    assert.equal(await other.locator('.rt-shift-group').count(),2);
+    assert.equal(await other.locator('.rt-shift-group[open]').count(),0);
     assert.equal(await other.getByText('已下班测试',{exact:true}).isVisible(),false);
-    await other.locator('summary').click();
+    await ended.locator('summary').click();
     assert(await other.getByText('已下班测试',{exact:true}).isVisible());
-    assert(await other.getByText('待到班测试',{exact:true}).isVisible());
+    assert.equal(await other.getByText('待到班测试',{exact:true}).isVisible(),false);
     assert(await other.getByText('下班人员 46',{exact:true}).isVisible());
-    await other.locator('summary').click();
+    await later.locator('summary').click();
+    assert(await other.getByText('待到班测试',{exact:true}).isVisible());
+    await ended.locator('summary').click();
+    await later.locator('summary').click();
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${width}: horizontal overflow`);
-    const pending=pool('pending'),more=pending.locator('details[data-screen-detail="more:pending"]');
+    const pending=pool('pending'),pendingCards=pending.locator(':scope > .rt-chips');
     const arrivals=pending.locator('[data-f-arrive]');
     const rowsFit=list=>list.evaluate(el=>{
       const box=el.getBoundingClientRect(), cards=[...el.querySelectorAll('.rt-chip')];
@@ -232,9 +304,14 @@ async function main(){
         return bounds.top>=box.top-1&&bounds.bottom<=box.bottom+1&&button.bottom<=bounds.bottom+1;
       });
     });
-    const previewLimit=width>=900&&width>height?5:width>=1200?3:4;
-    assert.equal(await pending.locator('[data-f-arrive]:visible').count(),previewLimit);
-    assert.equal(await pool('ready').locator('[data-f-board]:visible').count(),Math.min(5,previewLimit));
+    const actionsAligned=(list,selector)=>list.locator(selector).evaluateAll(buttons=>{
+      const bounds=buttons.map(button=>({row:button.parentElement.getBoundingClientRect().top,
+        bottom:button.getBoundingClientRect().bottom}));
+      return bounds.every(a=>bounds.every(b=>Math.abs(a.row-b.row)>1||Math.abs(a.bottom-b.bottom)<1));
+    });
+    assert.equal(await pendingCards.locator('[data-f-arrive]:visible').count(),14);
+    assert.equal(await pending.locator('details').count(),0);
+    assert.equal(await pool('rest').locator('[data-f-board]:visible').count(),5);
     const columns=list=>list.evaluate(el=>getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length);
     if(width>=560){
       const lines=await page.locator('.rt-lines').boundingBox();
@@ -254,7 +331,7 @@ async function main(){
         const board=await page.locator('.rt-board').boundingBox();
         const sidebar=await page.locator('.rt-screen-priority').boundingBox();
         assert(Math.abs((board.width-8)*.43-sidebar.width-96/2.54)<3);
-        for(const action of [arrivals.first(),pool('ready').locator('[data-f-board]').first()]){
+        for(const action of [arrivals.first(),pool('rest').locator('[data-f-board]').first()]){
           const {height:buttonHeight}=await action.boundingBox();
           assert(buttonHeight>=24&&buttonHeight<=30,`${width}: compact personnel action height`);
         }
@@ -263,11 +340,9 @@ async function main(){
     }else{
       assert.equal(await columns(pending.locator(':scope > .rt-chips')),2);
     }
-    assert.equal(await more.evaluate(el=>el.open),false);
-    assert(await rowsFit(pending.locator(':scope > .rt-chips')),`${width}: collapsed priority list must show complete cards and buttons`);
-    await more.getByText(`展开其余 ${14-previewLimit} 人`,{exact:true}).click();
-    assert.equal(await pending.locator('[data-f-arrive]:visible').count(),14);
-    assert(await rowsFit(more.locator(':scope > .rt-chips')),`${width}: expanded priority list must show complete cards and buttons`);
+    assert(await rowsFit(pendingCards),`${width}: pending cards and buttons must all be visible in one grid`);
+    assert(await actionsAligned(pendingCards,'[data-f-arrive]'),`${width}: arrival buttons in each row should share a baseline`);
+    assert(await actionsAligned(pool('rest'),'[data-screen-board-button]'),`${width}: rest and boarding buttons in each row should share a baseline`);
     const lastArrival=arrivals.last();
     await lastArrival.scrollIntoViewIfNeeded();
     assert(await lastArrival.evaluate(el=>{
@@ -281,16 +356,20 @@ async function main(){
       assert.match(await page.locator('#toast').innerText(),/布局演示，仅展示排版/);
       assert.equal(await page.getByRole('dialog').count(),0);
     }
-    await more.getByText('收起其余人员',{exact:true}).click();
     await page.evaluate(()=>scrollTo(0,0));
-    await page.screenshot({path:path.join(out,`rotation-tablet-${width}x${height}.png`),fullPage:width!==1920});
-    if(width===1920){
+    const largeScreen=width>=1920;
+    await page.screenshot({path:path.join(out,`rotation-tablet-${width}x${height}.png`),fullPage:!largeScreen});
+    if(largeScreen){
       const slots=page.locator('.rt-lines [data-f-slot]');
       assert.equal(await slots.count(),48);
       const bottom=await slots.evaluateAll(items=>Math.max(...items.map(node=>node.getBoundingClientRect().bottom)));
       if(bottom>height+1){
         const lines=await page.locator('.rt-lines .rt-line').evaluateAll(items=>items.map(node=>({top:Math.round(node.getBoundingClientRect().top),postHeights:[...node.querySelectorAll('[data-f-slot]')].map(post=>Math.round(post.getBoundingClientRect().height))})));
-        assert.fail(`8 lines × 6 posts must fit the 1080p opening viewport, bottom ${bottom}. ${JSON.stringify(lines)}`);
+        assert.fail(`8 lines × 6 posts must fit the ${width}x${height} opening viewport, bottom ${bottom}. ${JSON.stringify(lines)}`);
+      }
+      if(width===2000){
+        const {y,height:buttonHeight}=await toggleE.boundingBox();
+        assert(y+buttonHeight<=height+1,'The E line toggle should also fit in the 2000×1200 opening viewport');
       }
     }
     await page.evaluate(()=>{
@@ -303,14 +382,13 @@ async function main(){
     assert.equal(await toggleE.getAttribute('aria-expanded'),'true');
     assert.deepEqual(await page.locator('[data-f-slot^="E#"] .rt-pn').allTextContents(),['队末','城内巡视']);
     if(width===1000){
-      const sizes=await page.locator('.rt-lines .rt-post').evaluateAll(posts=>
-        posts.map(post=>{const r=post.getBoundingClientRect();return [r.width,r.height];}));
-      assert(sizes.every(([w,h])=>Math.abs(w-sizes[0][0])<1&&Math.abs(h-sizes[0][1])<1));
       const marks=page.locator('.rt-screen-slot-marks');
       const occupiedMarks=marks.filter({hasText:'准备下班'}).first();
       assert(await occupiedMarks.evaluate(el=>{
-        const gap=el.getBoundingClientRect().left-el.previousElementSibling.getBoundingClientRect().right;
-        return gap>=0&&gap<=5;
+        const marks=el.getBoundingClientRect(),post=el.closest('.rt-post');
+        const label=post.querySelector('.rt-pn').getBoundingClientRect();
+        const main=post.querySelector('.rt-post-person-main').getBoundingClientRect();
+        return Math.abs(marks.left-label.left)<1&&marks.top>=main.bottom;
       }));
       const two=await marks.locator('.p7').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
       const four=await marks.getByText('准备下班',{exact:true}).first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
@@ -332,8 +410,7 @@ async function main(){
     });
     const unopened=page.locator('[data-f-pool="rest"] .rt-chip').filter({hasText:'待开始休息测试'});
     assert.match(await unopened.innerText(),/07:15 开始休息/);
-    assert.equal(await unopened.locator('button').count(),0);
-    assert.equal(await pool('checkin').locator('[data-f-check-in="waiting715"]').count(),1);
+    assert.equal(await unopened.locator('[data-f-check-in="waiting715"]').count(),1);
     const pendingOP=pool('pending').locator('.rt-chip').filter({hasText:'待到班OP测试'});
     assert.match(await pendingOP.textContent(),/OP · 05:00到班/);
     assert.equal(await pendingOP.locator('button').count(),0);
@@ -343,7 +420,8 @@ async function main(){
       Object.assign(RT.data.day.persons.find(p=>p.pid==='waiting715'),{state:'rest',canBatchCheckIn:false,readyAt:450});
       RT.render();
     });
-    assert.match(await unopened.innerText(),/15分钟\s+07:30\s可上岗/);
+    const waitingBoardButton=unopened.getByRole('button',{name:'休息中 15分00s',exact:true});
+    assert(await waitingBoardButton.isDisabled());
     await page.evaluate(()=>{
       RT.data.clock.minute=500;
       RT.data.day.persons=RT.data.day.persons.filter(p=>p.pid!=='waiting715');
@@ -354,16 +432,88 @@ async function main(){
     await page.evaluate(()=>{RT.data.clock.minute=510;RT.render();});
     assert.equal(await total('sick'),'3');
     await page.evaluate(()=>{
+      const day=RT.data.day;
+      const timeout=day.persons.find(p=>p.pid==='timeout');
+      Object.assign(timeout,{canReportException:true,canResolveException:true,confirmationTokens:{resolve_exception:'a'.repeat(64)}});
+      day.persons=day.persons.filter(p=>p.pid==='timeout'||p.pid==='rest-0'||!['exception','rest','ready','meal','notyet'].includes(p.state));
+      RT.render();
+    });
+    for(const region of ['exception','rest']){
+      const section=pool(region),card=section.locator('.rt-chip');
+      assert.equal(await card.count(),1);
+      const area=await section.boundingBox(),box=await card.boundingBox();
+      assert(box.x-area.x<18,`${width}: the only card in ${region} should align to the left`);
+      assert(box.x+box.width<=area.x+area.width+1,`${width}: the only card in ${region} should fit`);
+    }
+    const exceptionAction=pool('exception').getByRole('button',{name:'填写原因并结束异常'});
+    const exceptionHeight=(await exceptionAction.boundingBox()).height;
+    assert(exceptionHeight<=50,`${width}: an exception action should stay on at most two lines`);
+    if(width>=1920){
+      assert(Math.abs(exceptionHeight-(await arrivals.first().boundingBox()).height)<1,`${width}: exception and arrival buttons should have the same height`);
+    }
+    if(width===2000){
+      const longName='欧阳沐辰（休息区长姓名排版测试）';
+      const longNote='需要交接的备注 <&>，用于检查长内容是否会把卡片撑开';
+      const longReason='正常轮岗，需要完成交接后再前往指定岗位';
+      await page.evaluate(({longName,longNote,longReason})=>{
+        const person=RT.data.day.persons.find(p=>p.pid==='rest-0');
+        Object.assign(person,{
+          name:longName,note:longNote,mealEligible:true,breakKind:'meal_rest',
+          assign:{...person.assign,why:longReason},
+        });
+        RT.data.day.persons.find(p=>p.pid==='outside').away.reason='专项任务\n'+longNote;
+        RT.render();
+      },{longName,longNote,longReason});
+      const restCard=pool('rest').locator('.rt-chip');
+      const arrivalCard=pool('pending').locator('.rt-chip').first();
+      const restSize=await restCard.boundingBox();
+      assert(restSize.height<105,'A card with a note, forecast and countdown should stay compact');
+      for(const card of [arrivalCard,pool('exception').locator('.rt-chip'),pool('away').locator('.rt-chip').first()]){
+        const size=await card.boundingBox();
+        assert(Math.abs(size.width-restSize.width)<1,'person cards should keep the same width across pools');
+      }
+      assert((await arrivalCard.boundingBox()).height<70,'A pending card should not reserve space for other pools');
+      assert((await pool('away').locator('.rt-chip').first().boundingBox()).height<60,
+        'An away card should not reserve space for an action button');
+      const outsideCard=pool('away').locator('.rt-chip').filter({hasText:'出圈测试'}).filter({hasNotText:'待出圈测试'});
+      for(const [line,value] of [
+        [restCard.locator('strong'),longName],
+        [restCard.locator('.rt-name-row small:nth-child(3)'),longNote],
+        [restCard.locator('.rt-go'),'预计 B1 · '+longReason],
+        [outsideCard.locator('.rt-sub'),'专项任务 '+longNote],
+      ]){
+        assert.equal(await line.textContent(),value);
+        const metrics=await line.evaluate(el=>{
+          const style=getComputedStyle(el);
+          return {
+            horizontalOverflow:el.scrollWidth-el.clientWidth,
+            verticalOverflow:el.scrollHeight-el.clientHeight,
+            textOverflow:style.textOverflow,whiteSpace:style.whiteSpace,
+          };
+        });
+        assert(metrics.horizontalOverflow>0&&metrics.verticalOverflow<=1&&metrics.textOverflow==='ellipsis'&&metrics.whiteSpace==='nowrap',
+          `${value} should truncate horizontally while keeping a readable line: ${JSON.stringify(metrics)}`);
+      }
+      assert.equal(await restCard.getByRole('button',{name:/休息中 \d+分\d+s/}).isDisabled(),true);
+      assert(await restCard.evaluate(card=>{
+        const button=card.querySelector('button').getBoundingClientRect();
+        const meta=card.querySelector('.rt-go').getBoundingClientRect();
+        return meta.bottom<=button.top&&button.bottom<=card.getBoundingClientRect().bottom;
+      }));
+      await page.evaluate(()=>scrollTo(0,0));
+      await page.screenshot({path:path.join(out,'rotation-tablet-2000x1200-single-cards.png')});
+    }
+    await page.evaluate(()=>{
       RT.data.day.persons=RT.data.day.persons.filter(p=>p.state==='onpost');
       RT.data.day.off=[];
       RT.data.day.lines[0].posts[0].open=false;
       RT.data.day.lines[1].active=false;
       RT.render();
     });
-    assert.equal(await page.locator('[data-f-pool].is-empty').count(),7);
+    assert.equal(await page.locator('[data-f-pool].is-empty').count(),6);
     assert.deepEqual(await Promise.all(['pending','ready','exception'].map(count)),['0','0','0']);
     assert.deepEqual(await totals(),['34','0','0','0']);
-    assert.equal(await page.locator('[data-screen-count="checkin"]').isVisible(),false);
+    assert.equal(await page.locator('[data-screen-count="checkin"]').count(),0);
     assert.equal(await pool('checkin').count(),0);
     const emptyHeight=(await pool('pending').boundingBox()).height;
     assert(emptyHeight<=48,`${width}: empty region must stay within one compact row`);

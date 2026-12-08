@@ -16,6 +16,8 @@ for(const state of ['ready','pending','rest','meal','away'])for(let i=0;i<20;i++
 }
 persons.push({pid:'done',name:'已下班测试',state:'done',start:360,end:480,flags:[],tags:[]});
 persons.push({pid:'oncoming',name:'待到班测试',state:'notyet',start:960,end:1350,flags:[],tags:[]});
+persons.push({pid:'future-board',name:'定时加岗前休息测试',state:'rest',start:420,end:1080,readyAt:481,
+ canDepart:false,assign:{line:'A1',notBefore:481.5},task:{allowedAt:481,deadlineAt:482.5,routes:[{name:'测试员工',from:'休息室',to:'岗位 1'}]},flags:[],tags:[]});
 const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,lines,persons};
 (async()=>{for(const engine of (process.env.ROTATION_SCROLL_ENGINES||'edge,webkit').split(',')){
  const [type,options]={edge:[chromium,{channel:'msedge'}],webkit:[webkit,{}]}[engine];
@@ -66,50 +68,102 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
   await page.evaluate(()=>RT.load());
   assert.match(await page.locator('.rt-lines .rt-line').first().innerText(),/已更新岗位/);
   assert(Math.abs(await page.evaluate(()=>scrollY)-offset)<=2,'refresh must retain page position');
-  const pendingMore=page.locator('details[data-screen-detail="more:pending"]');
-  await pendingMore.locator('summary').click();
-  const other=page.locator('details[data-screen-detail="other"]');
-  const end=other.locator('summary');
+  const pending=page.locator('#screen-pool-pending');
+  assert.equal(await pending.locator(':scope > .rt-chips [data-f-arrive]:visible').count(),20);
+  const other=page.locator('#screen-pool-other');
+  const ended=other.locator('.rt-shift-group').filter({hasText:'06:00–08:00'});
+  const oncoming=other.locator('.rt-shift-group').filter({hasText:'16:00–22:30'});
+  const end=ended.locator('summary');
   await end.scrollIntoViewIfNeeded();
   const geometry=await end.boundingBox();assert(geometry.y+geometry.height<=height+1,'bottom must be reachable');
   assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1));
-  assert.equal(await other.evaluate(el=>el.open),false);
+  assert.equal(await other.locator('.rt-shift-group[open]').count(),0);
   await end.click();
   assert(await other.getByText('已下班测试',{exact:true}).isVisible());
+  await oncoming.locator('summary').click();
   await end.focus();
-  screen.updateDay({...day,lines:refreshed,persons:[...persons,{pid:'new-timeout',name:'上岗超时测试',state:'exception',start:420,end:1080,flags:[],tags:[],exception:{assignment:{line:'A1'},allowedAt:473,at:476,deadlineAt:476}}]});
+  const changedOther=persons.map(p=>p.pid==='done'?{...p,name:'更新后的已下班人员'}:p);
+  screen.updateDay({...day,lines:refreshed,persons:[...changedOther,{pid:'new-timeout',name:'上岗超时测试',state:'exception',start:420,end:1080,flags:[],tags:[],exception:{assignment:{line:'A1'},allowedAt:473,at:476,deadlineAt:476}}]});
   await page.evaluate(()=>RT.load());
   await page.locator('[data-f-pool="exception"]').getByText('上岗超时测试',{exact:true}).waitFor();
   assert.equal(await page.locator('[data-screen-count="exception"]').innerText(),'1');
-  assert.equal(await pendingMore.evaluate(el=>el.open),true,'server refresh must keep the pending list expanded');
-  assert.equal(await other.evaluate(el=>el.open),true,'server refresh must keep other people expanded');
+  assert.equal(await pending.locator(':scope > .rt-chips [data-f-arrive]:visible').count(),20);
+  assert.equal(await pending.locator('details').count(),0);
+  assert.equal(await other.locator('.rt-shift-group[open]').count(),2,'server refresh must keep the open shifts expanded');
   assert(await end.evaluate(el=>el===document.activeElement),'server refresh must preserve disclosure focus');
+  assert(await other.getByText('更新后的已下班人员',{exact:true}).isVisible());
   assert(await other.getByText('待到班测试',{exact:true}).isVisible());
+  assert.equal(await other.locator('[draggable=true]').count(),0);
+  await end.click();
+  assert.equal(await ended.evaluate(el=>el.open),false);
+  await end.evaluate(summary=>{
+   summary.parentElement.open=true;
+   const current=RT.data.day.persons;
+   RT.data.day.persons=current.filter(p=>!['done','oncoming'].includes(p.pid));
+   RT.render();
+   RT.data.day.persons=current;
+   RT.render();
+  });
+  assert.equal(await ended.evaluate(el=>el.open),true,'screen group must keep a toggle through a brief empty refresh');
   if(width===1920){
    const jump=page.locator('[data-screen-metric="ready"]');
-   const heading=page.locator('[data-screen-heading="ready"]');
+   const heading=page.locator('[data-screen-heading="rest"]');
    await jump.click();
    assert(await heading.evaluate(el=>el===document.activeElement),'summary shortcut should focus its section');
-   const button=page.locator('[data-f-board="ready-0"]');
-   const card=page.locator('.rt-chip').filter({has:button});
-   await card.getByText(/即将超时 · 剩 30秒/).waitFor();
+   const rest=page.locator('[data-f-pool="rest"]');
+   const button=rest.locator('[data-f-board="ready-0"]');
+   const card=rest.locator('.rt-chip').filter({has:page.locator('[data-f-board="ready-0"]')});
+   assert.equal(await button.innerText(),'上岗 30s');
+   assert(await button.isEnabled());
    await button.focus();
-   await page.evaluate(()=>{RT.data.clock.minute=480.5;RT.render();});
-   await card.getByText('确认时间已到，正在同步',{exact:true}).waitFor();
-   assert.equal(await card.getByText(/即将超时/).count(),0);
-   assert.equal(await page.locator('[data-screen-count="exception"]').innerText(),'1','the browser clock cannot create a server exception');
+   await page.evaluate(()=>{RT.data.clock.minute=480+1/60;RT.render();});
+   assert.equal(await button.innerText(),'上岗 29s');
    assert(await button.evaluate(el=>el===document.activeElement),'countdown must preserve the focused action');
    const changed=persons.map(p=>p.pid==='ready-0'?{...p,name:'更新后的待上岗人员'}:p);
    screen.updateDay({...day,rotationEnd:1090,lines:refreshed,persons:changed});
    await page.evaluate(()=>RT.load());
    await card.getByText('更新后的待上岗人员',{exact:true}).waitFor();
    assert(await button.evaluate(el=>el===document.activeElement),'server refresh must preserve focus on a remaining action');
+   const exceptionsBefore=await page.locator('[data-screen-count="exception"]').innerText();
+   await page.evaluate(()=>{RT.data.clock.minute=480.5;RT.render();});
+   assert.equal(await button.innerText(),'上岗 0s');
+   assert(await button.isDisabled());
+   assert.equal(await page.locator('[data-screen-count="exception"]').innerText(),exceptionsBefore,'the browser clock cannot create a server exception');
    const expired=changed.map(p=>p.pid==='ready-0'?{...p,state:'exception',canDepart:false,task:null,exception:{at:480.5}}:p);
    screen.updateDay({...day,lines:refreshed,persons:expired});
    await page.evaluate(()=>RT.load());
    await page.locator('[data-f-pool="exception"]').getByText('更新后的待上岗人员',{exact:true}).waitFor();
    assert.equal(await page.locator('[data-screen-count="exception"]').innerText(),'1');
    assert.equal(await page.locator('[data-screen-count="ready"]').innerText(),'19');
+   const future=rest.locator('.rt-chip').filter({hasText:'定时加岗前休息测试'});
+   const futureButton=future.locator('[data-screen-board-button]');
+   assert.equal(await futureButton.innerText(),'休息中 1分30s');
+   assert(await futureButton.isDisabled());
+   assert.equal(await future.getByText('预计路线',{exact:true}).count(),0);
+   await page.evaluate(()=>{RT.data.clock.minute=481;RT.render();});
+   assert.equal(await futureButton.innerText(),'休息中 0分30s');
+   assert(await futureButton.isDisabled(),'rest ends before the scheduled post opens');
+   const refreshes=await page.evaluate(()=>{
+    const refresh=scheduleLoad;
+    let count=0;
+    scheduleLoad=()=>{count++;};
+    try{
+     RT.data.clock.minute=481.5;
+     RT.render();
+     RT.render();
+     return count;
+    }finally{scheduleLoad=refresh;}
+   });
+   assert.equal(refreshes,1,'reaching zero from a sub-minute countdown refreshes the board once');
+   assert.equal(await futureButton.innerText(),'休息中 0分00s');
+   assert(await futureButton.isDisabled());
+   await page.evaluate(()=>{
+    RT.data.clock.minute=481.5;
+    RT.data.day.persons.find(p=>p.pid==='future-board').canDepart=true;
+    RT.render();
+   });
+   assert(await futureButton.isEnabled());
+   assert.equal(await futureButton.innerText(),'上岗 60s');
   }
   if(width===390){
    const operationRequests=[];

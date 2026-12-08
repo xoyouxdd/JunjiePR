@@ -102,5 +102,9 @@
   function sessionMarker(){
     return /(?:^|;\s*)rc_rotation_session_change=([^;]*)/.exec(document.cookie)?.[1]||'';
   }
-  globalThis.RotationTaskPresentation={render,movements,legend,syncExceptionEditor,awayTime,sessionMarker};
+  function boardingCountdown(seconds,boarding){
+    if(seconds===null)return '';
+    return boarding?`${seconds}s`:`${Math.floor(seconds/60)}分${String(seconds%60).padStart(2,'0')}s`;
+  }
+  globalThis.RotationTaskPresentation={render,movements,legend,syncExceptionEditor,awayTime,sessionMarker,boardingCountdown};
 })();

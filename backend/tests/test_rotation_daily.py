@@ -46,6 +46,8 @@ def test_mixed_opening_op_labels_and_tr_designation(rotation, identified):
         duties = payload['draft']['openingOp']
         assert set(duties) == set(members)
         assert {v for v in duties.values() if v.startswith('OP')} == {f'OP{i}' for i in range(1,8)}
+        projected = {p['pid']: p.get('opDuty', '') for p in payload['day']['persons'] if p['pid'] in members}
+        assert projected == duties
         if identified:
             assert duties[members[0]]=='TR' and not payload['op_tr_candidates']
         else:
