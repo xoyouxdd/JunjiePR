@@ -1,4 +1,5 @@
 'use strict';
+const {verifyDepartureReceipt}=require('./support/departure-receipt.cjs');
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),net=require('node:net');
 const {spawn}=require('node:child_process'),{chromium,webkit,firefox}=require('./support/browser-runtime.cjs');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));let server,browser;
@@ -43,7 +44,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));let server,browser;
   assert((await context.request.post(base+`/__fixture/live?aid=${heat}&no=${no}`)).ok());
   await context.request.post(base+'/api/logout');await page.goto(base+'/login');await page.locator('[name=employee_no]').fill(no);await page.locator('[name=password]').fill('rotation-existing');await page.locator('[type=submit]').click();
   await page.getByRole('heading',{name:'轮岗待办',exact:true}).waitFor();await page.locator('[data-rotation-task=depart]').waitFor();assert.equal(await page.locator('#tabs').isVisible(),false);assert(!(await page.locator('#app').innerText()).includes('账号停用'));
-  const submitted=page.waitForResponse(r=>r.url().endsWith('/api/rotation-board/me/act'));await page.locator('[data-rotation-task=depart]').click();assert((await submitted).ok());await page.getByText(/最近安排生效/).waitFor();
+  const submitted=page.waitForResponse(r=>r.url().endsWith('/api/rotation-board/me/act'));await page.locator('[data-rotation-task=depart]').click();await verifyDepartureReceipt(page,await submitted);
   assert.equal((await context.request.get(base+'/api/options')).status(),403);assert.equal((await context.request.get(base+'/__fixture/info?no='+no).then(r=>r.json())).account_enabled,false);
   assert((await context.request.post(base+'/__fixture/source')).ok());assert((await context.request.post(base+`/__fixture/live?aid=${heat}&no=9730001`)).ok());
   await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9730001',password:'rotation-temp-fixture'}})).ok());
@@ -53,14 +54,18 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));let server,browser;
   for(const aid of [dwarf,heat]){
    const refreshed=page.waitForResponse(r=>r.url().includes('/api/rotation-board/me?attraction_id='+aid));await page.locator('[data-personal-circle]').selectOption(String(aid));assert((await refreshed).ok());await page.waitForFunction(aid=>document.querySelector('[data-formal-rotation-todo]')?.dataset.rotationCircle===String(aid)&&!document.querySelector('[data-formal-rotation-todo]')?.dataset.scopeLoading,aid);
   }
-  const refreshedAfterSubmit=new Promise(resolve=>{let reads=0;const listener=r=>{if(r.url().endsWith('/api/action-center')&&++reads===2){page.off('response',listener);resolve();}};page.on('response',listener);});
+  const refreshedAfterSubmit=page.waitForResponse(async response=>{
+    const url=new URL(response.url());
+    if(url.pathname!=='/api/rotation-board/me'||url.searchParams.get('attraction_id')!==String(heat)||!response.ok())return false;
+    const view=await response.json();
+    return view.attraction_id===heat && view.confirmations.some(item=>item.action==='depart'&&item.status==='executed');
+  });
   const crossSubmit=page.waitForResponse(r=>r.url().endsWith('/api/rotation-board/me/act'),{timeout:12000}).then(response=>({response}),error=>({error}));
   await page.locator('[data-rotation-task=depart]').click();
   const outcome=await crossSubmit;
   if(outcome.error){console.error(errors,await page.locator('body').innerText());throw outcome.error;}
   const committed=outcome.response;assert(committed.ok(),await committed.text());assert.equal(committed.request().postDataJSON().attraction_id,heat);
-  await Promise.race([refreshedAfterSubmit,sleep(12000).then(()=>{throw new Error('action-center did not refresh after confirmation');})]);
-  await page.locator('[data-formal-rotation-todo] .rt-personal-task').getByText(/最近安排生效/).waitFor();
+  await Promise.all([refreshedAfterSubmit,verifyDepartureReceipt(page,committed)]);
   for(const width of [320,375,390,430,768,1440]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,name+' multi circle overflow '+width);}
   const shots=process.env.ROTATION_INDEPENDENCE_SCREENSHOTS;if(shots){fs.mkdirSync(shots,{recursive:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(shots,name+'-cross-circle-mobile.png')});}
   assert.deepEqual(errors,[]);console.log(name+': mixed roster exception selection, disabled rotation-only login, actual confirmation, cross-circle switch and scoped submission, 320-1440px passed');

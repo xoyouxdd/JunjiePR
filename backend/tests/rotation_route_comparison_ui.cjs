@@ -124,7 +124,7 @@ async function main(){try{
     await mobile.addInitScript(()=>{
       const now=performance.now.bind(performance);
       window.standingsTestOffset=0;
-      performance.now=()=>now()+window.standingsTestOffset;
+      performance.now=()=>(window.standingsTestNow??now())+window.standingsTestOffset;
     });
     await mobile.goto(base+'/?view=actionCenter');
     await mobile.locator('.rt-boarding-route [data-movement-pid="'+later.pid+'"]').waitFor();
@@ -145,6 +145,15 @@ async function main(){try{
     await reroute.getByRole('button',{name:'关闭',exact:true}).click();
     await mobile.locator('[data-formal-rotation-todo]').getByText('已手动确认，请出发',{exact:true}).waitFor();
     assert.equal(await mobile.getByRole('button',{name:'已确认上岗安排',exact:true}).count(),0);
+    // Start the freshness check with a completed personal read. Screenshots and
+    // viewport changes above may have taken longer than the real cache lifetime.
+    await mobile.evaluate(()=>{window.standingsTestNow=performance.now();});
+    const refresh=mobile.getByRole('button',{name:'刷新轮岗',exact:true});
+    await Promise.all([
+      mobile.waitForResponse(r=>new URL(r.url()).pathname==='/api/rotation-board/me'&&r.ok()),
+      refresh.click(),
+    ]);
+    await mobile.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='刷新轮岗'&&!b.disabled));
     const live=mobile.locator('[data-live-posts]'),summary=live.locator('summary');
     let standingsReads=0,allowStandings;
     const holdStandings=new Promise(resolve=>{allowStandings=resolve;});
@@ -164,7 +173,7 @@ async function main(){try{
       assert(await live.locator('.rt-post.me').isVisible(),'Stale expand shows the existing positions before the response');
       await summary.evaluate(el=>{el.click();el.click();});
       assert.equal(standingsReads,1,'Reopening merges with the pending read');
-      await mobile.evaluate(()=>{window.standingsTestOffset=0;});
+      await mobile.evaluate(()=>{window.standingsTestOffset=0;delete window.standingsTestNow;});
     }finally{allowStandings();}
     await refreshed;
     await mobile.unroute(readPath,holdRead);
