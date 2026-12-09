@@ -20,6 +20,8 @@ async function main(){try{
     const clock=async data=>ok(await request.post(base+'/__local/rotation-clock',{data}));
     const reset=await clock({action:'restart-preview'});await clock({action:'restart',confirm_date:reset.date,restart_token:reset.restart_token});
     const configPath=base+'/api/rotation-board/config';
+    // Restart preserves the workday setting written by the preceding browser.
+    await ok(await request.put(configPath,{data:{work_date:reset.date,late_shifts:null}}));
     const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));await page.goto(base+'/rotation-board');
     await page.locator('[data-tab=settings]').click();
     const lateShifts=page.locator('#lateShiftForm select[name=lateShift]');
