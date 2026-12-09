@@ -37,11 +37,9 @@ function assertComparisonColors([before,after]){
     }
   }
 }
-async function redNotice(dialog,waiting){
+async function redNotice(dialog,previous,destination){
   const notice=dialog.locator('.rt-route-change');await notice.waitFor();
-  const text=await notice.innerText();assert.match(text,/原预计 .*现调整为/);
-  if(waiting)assert(text.includes(waiting)&&text.includes('还未上岗，请确认先上。'),JSON.stringify({waiting,text}));
-  else assert(!text.includes('还未上岗'));
+  assert.equal(await notice.innerText(),`预计 ${previous}，已调整至 ${destination}。`);
   const [r,g,b]=await notice.evaluate(n=>getComputedStyle(n).color.match(/\d+/g).slice(0,3).map(Number));
   assert(r>g&&r>b,'Route-change notice must be red');
 }
@@ -56,17 +54,21 @@ async function main(){try{
     const context=await browser.newContext({viewport:{width:1280,height:900}}),request=context.request;
     await ok(await request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'rotation-local-2026'}}));
     const clock=async data=>ok(await request.post(base+'/__local/rotation-clock',{data}));
-    const reset=await clock({action:'restart-preview'});await clock({action:'restart',confirm_date:reset.date,restart_token:reset.restart_token});
-    await clock({action:'set',date:'2026-11-05',time:'07:30:00'});
     const post=async data=>ok(await request.post(base+'/api/rotation-board/act',{data}));
     const board=async()=>(await ok(await request.get(base+'/api/rotation-board/board'))).day;
-    let day=await board();const ids=day.persons.filter(p=>p.state!=='onpost'&&p.start<=450).slice(0,2).map(p=>p.pid);
-    assert.equal(ids.length,2,'Use spare crew so both actual lines remain fully occupied');
-    for(const pid of ids){await post({action:'pool',pid,pool:'rest'});await post({action:'break_time',pid,remaining:0});}
-    await post({action:'sort_time',line:'A',time:'07:15:00'});await post({action:'sort_time',line:'B',time:'07:16:00'});
-    day=await board();const first=day.persons.find(p=>p.canDepart&&p.assign?.line==='A'),later=day.persons.find(p=>p.canDepart&&p.assign?.line==='B');
-    assert(first&&later,'Two independent forecasts must exist');
-    const before=day.lines.map(l=>l.posts.map(p=>p.occ));
+    async function prepareReroute(){
+      const reset=await clock({action:'restart-preview'});await clock({action:'restart',confirm_date:reset.date,restart_token:reset.restart_token});
+      await clock({action:'set',date:'2026-11-05',time:'07:30:00'});
+      const ids=(await board()).persons.filter(p=>p.state!=='onpost'&&p.start<=450).slice(0,2).map(p=>p.pid);
+      assert.equal(ids.length,2,'Use spare crew so both actual lines remain fully occupied');
+      for(const pid of ids){await post({action:'pool',pid,pool:'rest'});await post({action:'break_time',pid,remaining:0});}
+      await post({action:'sort_time',line:'A',time:'07:15:00'});await post({action:'sort_time',line:'B',time:'07:16:00'});
+      const {persons}=await board();
+      const first=persons.find(p=>p.canDepart&&p.assign?.line==='A'),later=persons.find(p=>p.canDepart&&p.assign?.line==='B');
+      assert(first&&later,'Two independent forecasts must exist');
+      return {first,later};
+    }
+    let {first,later}=await prepareReroute();
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(base+'/rotation-board');await page.locator('[data-f-board="'+later.pid+'"]').click();
     const screenContext=await browser.newContext({viewport:{width:1920,height:1080}});
@@ -91,60 +93,96 @@ async function main(){try{
       await screen.keyboard.press('Escape');
       assert(await screenDialog.isVisible());
     }finally{releaseScreenPost();}
-    await screen.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
+    await screen.getByRole('heading',{name:'已确认上岗',exact:true}).waitFor();
+    await redNotice(screenDialog,'B','A');
+    const screenRoute=await screenDialog.locator('[data-departure-receipt] li').allTextContents();
+    assert(screenRoute[0].includes(later.name));
+    assert(screenRoute.at(-1).includes('回休息室'));
     await failedRefresh;
-    await screenDialog.getByRole('button',{name:'取消',exact:true}).click();
+    await screenDialog.getByRole('button',{name:'关闭',exact:true}).click();
     assert.equal(screenWrites,1);
-    assert.deepEqual((await board()).lines.map(l=>l.posts.map(p=>p.occ)),before);
+    assert.equal((await board()).lines.find(l=>l.id==='A').posts[0].occ,later.pid);
     await screen.unroute('**/api/rotation-screen/state*');
     await screen.unroute('**/api/rotation-screen/act');
+    ({first,later}=await prepareReroute());
+    await page.reload();await page.locator('[data-f-board="'+later.pid+'"]').click();
     await page.getByRole('button',{name:'确认上岗',exact:true}).click();
-    await page.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
-    const dialog=page.getByRole('dialog');await redNotice(dialog,first.name);
-    const desktop=await comparison(dialog);
-    assert(desktop.some(row=>row.name===later.name&&row.from==='待上岗'));
-    assert(desktop.some(row=>row.to==='休息室'),'Show the outgoing person and rest destination');
-    assert.deepEqual((await board()).lines.map(l=>l.posts.map(p=>p.occ)),before,'Reroute preview never executes');
+    await page.getByRole('heading',{name:'已确认上岗',exact:true}).waitFor();
+    const dialog=page.getByRole('dialog');await redNotice(dialog,'B','A');
+    const desktop=await dialog.locator('[data-departure-receipt] li').allTextContents();
+    assert.deepEqual(desktop,screenRoute);
     await page.screenshot({path:path.join(report,'desktop-'+engine+'.png'),animations:'disabled'});
-    await page.getByRole('button',{name:'取消',exact:true}).click();
+    await page.getByRole('button',{name:'关闭',exact:true}).click();
+    ({first,later}=await prepareReroute());
     const member=await browser.newContext({viewport:{width:390,height:844}});
     await ok(await member.request.post(base+'/api/login',{data:{employee_no:later.pid,password:'rotation-local-2026'}}));
     const announcement=await ok(await member.request.get(base+'/api/changelog/announcement'));
     if(announcement.release&&!announcement.read){
       await ok(await member.request.post(base+'/api/changelog/announcement/read',{data:{version:announcement.release.version}}));
     }
-    const mobile=await member.newPage();mobile.on('pageerror',e=>errors.push(e.message));await mobile.goto(base+'/?view=actionCenter');
-    await comparison(mobile.locator('[data-formal-rotation-todo]'));
+    const mobile=await member.newPage();mobile.on('pageerror',e=>errors.push(e.message));
+    await mobile.addInitScript(()=>{
+      const now=performance.now.bind(performance);
+      window.standingsTestOffset=0;
+      performance.now=()=>now()+window.standingsTestOffset;
+    });
+    await mobile.goto(base+'/?view=actionCenter');
+    await mobile.locator('.rt-boarding-route [data-movement-pid="'+later.pid+'"]').waitFor();
     const depart=mobile.locator('[data-rotation-task=depart]');
-    assert.match(await depart.innerText(),/^上岗 \d+s$/);
+    assert.match(await depart.innerText(),/^确认出发 \d+s$/);
     assert.equal(await mobile.locator('.rt-onpost-badge').count(),0);
-    assert(await depart.evaluate(button=>!!button.closest('.rt-confirm-depart-action').nextElementSibling?.matches('.rt-route-comparison')));
+    assert(await depart.evaluate(button=>!!button.closest('.rt-confirm-depart-action').nextElementSibling?.matches('.rt-boarding-route')));
     await depart.click();
-    await mobile.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
-    const reroute=mobile.getByRole('dialog',{name:'线路已改变，请重新确认',exact:true});
-    await redNotice(reroute,first.name);
-    assert.deepEqual(await comparison(reroute),desktop,'Mobile and board show identical actual routes');
-    const confirmation=reroute.locator('[data-modal-confirm]');
-    assert.match(await confirmation.innerText(),/^上岗 \d+s$/);
-    assert(await confirmation.evaluate(button=>!!button.closest('.rt-confirm-depart-action').nextElementSibling?.matches('.rt-route-comparison')));
+    const reroute=mobile.getByRole('dialog',{name:'已确认上岗',exact:true});
+    assert.match(await reroute.locator('.rt-route-change').innerText(),/线路已调整.*B.*A/);
+    const mobileReceipt=reroute.locator('[data-departure-receipt]');
+    assert.equal(await mobileReceipt.locator('.rt-boarding-own strong').innerText(),'本人');
+    assert.deepEqual(await mobileReceipt.locator('li b').allTextContents(),desktop.map(row=>row.split(' → ').at(-1)),'Mobile and board show identical actual destinations in order');
     assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await mobile.screenshot({path:path.join(report,'mobile-'+engine+'.png'),animations:'disabled'});
     await mobile.setViewportSize({width:320,height:700});
     assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-    await reroute.locator('[data-modal-confirm]').click();
-    await mobile.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor();
-    await mobile.locator('.rt-confirm-heading').getByText('已在岗',{exact:true}).waitFor();
-    await mobile.getByText('直接出发，无需再点确认',{exact:true}).waitFor();
+    await reroute.getByRole('button',{name:'关闭',exact:true}).click();
+    await mobile.locator('[data-formal-rotation-todo]').getByText('已手动确认，请出发',{exact:true}).waitFor();
     assert.equal(await mobile.getByRole('button',{name:'已确认上岗安排',exact:true}).count(),0);
-    assert(await mobile.locator('[data-view-push-route]').isEnabled());
-    day=await board();assert.equal(day.lines.find(l=>l.id==='A').posts[0].occ,later.pid);assert.equal(day.persons.find(p=>p.pid===first.pid).state,'rest');
+    const live=mobile.locator('[data-live-posts]'),summary=live.locator('summary');
+    let standingsReads=0,allowStandings;
+    const holdStandings=new Promise(resolve=>{allowStandings=resolve;});
+    const readPath='**/api/rotation-board/me?*';
+    const holdRead=async route=>{standingsReads++;await holdStandings;await route.continue();};
+    await mobile.route(readPath,holdRead);
+    await summary.evaluate(el=>el.click());
+    assert(await mobile.locator('[data-live-posts] .rt-onpost-badge').isVisible());
+    assert(await mobile.locator('[data-live-posts] .rt-post.me').isVisible());
+    const initialPosition=await live.locator('.rt-live-position').innerText();
+    assert.equal(standingsReads,0,'Fresh standings open without calling the server');
+    const refreshed=mobile.waitForResponse(response=>new URL(response.url()).pathname==='/api/rotation-board/me'&&response.ok());
+    try{
+      const requested=mobile.waitForRequest(request=>new URL(request.url()).pathname==='/api/rotation-board/me');
+      await mobile.evaluate(el=>{el.click();window.standingsTestOffset=26000;el.click();},await summary.elementHandle());
+      await requested;
+      assert(await live.locator('.rt-post.me').isVisible(),'Stale expand shows the existing positions before the response');
+      await summary.evaluate(el=>{el.click();el.click();});
+      assert.equal(standingsReads,1,'Reopening merges with the pending read');
+      await mobile.evaluate(()=>{window.standingsTestOffset=0;});
+    }finally{allowStandings();}
+    await refreshed;
+    await mobile.unroute(readPath,holdRead);
+    const mobileTask=mobile.locator('[data-formal-rotation-todo] .rt-boarding-task');
+    const originalTask=await mobileTask.innerText();
+    let day=await board();assert.equal(day.lines.find(l=>l.id==='A').posts[0].occ,later.pid);assert.equal(day.persons.find(p=>p.pid===first.pid).state,'rest');
     // A header edit is a different cause and must never name a waiting person.
     await page.evaluate(()=>RT.load());await page.locator('[data-f-board="'+first.pid+'"]').click();
     const expected=(await board()).persons.find(p=>p.pid===first.pid).assign.line;
     const other=expected==='A'?'B':'A';await post({action:'sort_time',line:other,time:'07:00:00'});
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();await page.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
-    await redNotice(page.getByRole('dialog'),null);await comparison(page.getByRole('dialog'));
-    await page.getByRole('button',{name:'取消',exact:true}).click();
+    await page.getByRole('button',{name:'确认上岗',exact:true}).click();await page.getByRole('heading',{name:'已确认上岗',exact:true}).waitFor();
+    await redNotice(page.getByRole('dialog'),expected,other);
+    await page.getByRole('button',{name:'关闭',exact:true}).click();
+    const moved=(await board()).persons.find(p=>p.pid===later.pid);
+    assert.equal(moved.state,'onpost');
+    assert.notEqual(`${moved.line} 线 · ${moved.post}`,initialPosition);
+    await mobile.waitForFunction(position=>document.querySelector('.rt-live-position')?.textContent===position,`${moved.line} 线 · ${moved.post}`);
+    assert.equal(await mobileTask.innerText(),originalTask);
     await member.close();
     // Complete a real opening from the board: its marker/task clears, its
     // actual and virtual ordering clocks stay unchanged until an ordinary push.
@@ -162,6 +200,7 @@ async function main(){try{
     assert(day.persons.some(p=>p.assign?.kind==='push'&&p.assign.line==='A'),'Virtual opening keeps the same oldest header');
     await page.locator('[data-f-board="'+opening.pid+'"]').click();await comparison(page.getByRole('dialog'));
     await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.locator('[data-departure-receipt]').waitFor();await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>!RT.modalOpen&&RT.data.day.lines.find(l=>l.id==='A').posts[0].occ===pid,opening.pid);
     day=await board();const completed=day.persons.find(p=>p.pid===opening.pid),line=day.lines.find(l=>l.id==='A');
     assert.equal(line.sortAt,518);assert.equal(line.adding,false);assert.equal(line.posts[0].since,533);
@@ -170,6 +209,7 @@ async function main(){try{
     await page.screenshot({path:path.join(report,'opening-'+engine+'.png'),animations:'disabled'});
     const ordinary=day.persons.find(p=>p.assign?.line==='A'&&p.assign.kind==='push');assert(ordinary);
     await page.locator('[data-f-board="'+ordinary.pid+'"]').click();await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.locator('[data-departure-receipt]').waitFor();await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(()=>RT.data.day.lines.find(l=>l.id==='A').sortAt===533);
     const setLine=async active=>{
       const data=await board(),line=data.lines.find(l=>l.id==='A');
@@ -213,23 +253,32 @@ async function main(){try{
     for(let i=0;i<batchRows.length;i+=2)assertComparisonColors(batchRows.slice(i,i+2));
     await screen.screenshot({path:path.join(report,'batch-screen-'+engine+'.png'),animations:'disabled'});
     const batchMember=await browser.newContext({viewport:{width:390,height:844}});
-    const batchPerson=(await board()).persons.find(p=>p.pid===checkingIn[0].pid);
+    const dispatched=await board();
+    const batchIds=new Set(checkingIn.map(person=>person.pid));
+    const batchSlot=dispatched.lines.flatMap(line=>line.posts.filter(post=>post.open).slice(0,-1))
+      .find(post=>batchIds.has(post.occ));
+    assert(batchSlot,'The fixture must provide a batch worker with a downstream post');
+    const batchPerson=dispatched.persons.find(person=>person.pid===batchSlot.occ);
     await ok(await batchMember.request.post(base+'/api/login',{data:{employee_no:batchPerson.pid,password:'rotation-local-2026'}}));
     const announcementBatch=await ok(await batchMember.request.get(base+'/api/changelog/announcement'));
     if(announcementBatch.release&&!announcementBatch.read)await ok(await batchMember.request.post(base+'/api/changelog/announcement/read',{data:{version:announcementBatch.release.version}}));
     const employeeBatch=await batchMember.newPage();employeeBatch.on('pageerror',e=>errors.push(e.message));
     await employeeBatch.goto(base+'/?view=actionCenter');
-    await employeeBatch.getByText('系统已排岗，无需再确认',{exact:true}).waitFor();
+    await employeeBatch.getByText('已自动排岗，直接出发',{exact:true}).waitFor();
     assert.equal(await employeeBatch.locator('[data-rotation-task=depart]').count(),0);
-    assert.equal(await employeeBatch.locator('[data-formal-rotation-todo] .rt-batch-comparison').count(),0,'Batch details never auto-expand');
-    await employeeBatch.getByRole('button',{name:'查看推岗路线',exact:true}).click();
-    const employeeComparison=employeeBatch.getByRole('dialog').locator('.rt-batch-comparison');await employeeComparison.waitFor();
+    const employeeComparison=employeeBatch.locator('[data-formal-rotation-todo] .rt-boarding-task');await employeeComparison.waitFor();
     const lineComparison=screenDialog.locator('.rt-batch-comparison').filter({has:screen.locator('header').getByText(batchPerson.batchResult.line,{exact:true})});
-    assert.deepEqual(await comparisonRows(employeeComparison),await comparisonRows(lineComparison),'Employee and screen share the full batch standings and colors');
+    const [,after]=await comparisonRows(lineComparison);
+    for(const row of await employeeComparison.locator('.rt-movement-row').evaluateAll(rows=>rows.map(row=>({
+      name:row.querySelector('strong').textContent,to:row.querySelector('b').textContent,
+    })))){
+      const onPost=after.find(post=>post.name===(row.name==='本人'?batchPerson.name:row.name));
+      if(onPost)assert.equal(row.to,onPost.post,'Employee route uses the batch destination shown on the screen');
+    }
+    assert.equal(await employeeComparison.locator('.rt-boarding-own b').innerText(),batchPerson.batchResult.post);
     await employeeBatch.screenshot({path:path.join(report,'batch-employee-'+engine+'.png'),fullPage:true,animations:'disabled'});
     await employeeBatch.setViewportSize({width:320,height:700});
     assert.equal(await employeeBatch.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-    await employeeBatch.getByRole('dialog').locator('[data-modal-confirm]').click();
     await employeeBatch.setViewportSize({width:390,height:844});
     await employeeBatch.screenshot({path:path.join(report,'batch-home-after-'+engine+'.png'),fullPage:true,animations:'disabled'});
     if(process.env.ROTATION_BATCH_BEFORE_SOURCE){
@@ -244,8 +293,8 @@ async function main(){try{
       fs.writeFileSync(path.join(report,'batch-home-heights-'+engine+'.json'),JSON.stringify({oldHeight,newHeight},null,2));
       await oldPage.close();
     }
-    await employeeBatch.reload();await employeeBatch.locator('[data-view-batch-route]').waitFor();
-    assert.equal(await employeeBatch.locator('[data-formal-rotation-todo] .rt-batch-comparison').count(),0);
+    await employeeBatch.reload();await employeeBatch.locator('.rt-boarding-task .rt-boarding-route').waitFor();
+    assert.equal(await employeeBatch.locator('[data-live-posts][open]').count(),0);
     await screen.setViewportSize({width:390,height:844});
     assert.equal(await screen.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await screenDialog.getByRole('button',{name:'关闭',exact:true}).click();
@@ -256,15 +305,28 @@ async function main(){try{
       notice(screen).waitFor({state:'hidden'}),
       notice(page).waitFor({state:'hidden'}),
     ]);
-    await employeeBatch.reload();await employeeBatch.locator('[data-view-batch-route]').waitFor();
+    await employeeBatch.reload();await employeeBatch.locator('.rt-boarding-task .rt-boarding-route').waitFor();
     assert.equal(await employeeBatch.locator('.rt-batch-summary').count(),0,'Five-minute expiry removes the notification');
-    assert.equal(await employeeBatch.locator('.rt-system-boarding').count(),1,'The current system assignment remains labelled');
-    assert.equal(await employeeBatch.locator('[data-formal-rotation-todo] .rt-batch-comparison').count(),0);
+    assert.equal(await employeeBatch.getByText('已自动排岗，直接出发',{exact:true}).count(),1,'The current system assignment remains labelled');
+    const batchTask=employeeBatch.locator('.rt-boarding-task');
+    const batchSnapshot=await batchTask.innerText();
+    const lineId=batchPerson.batchResult.line;
+    const batchDay=await board();
+    const incoming=batchDay.persons.find(p=>['rest','ready','pending','exception'].includes(p.state)&&p.start<=964);
+    assert(incoming,'The batch fixture provides another worker for a later push');
+    const batchLine=batchDay.lines.find(l=>l.id===lineId);
+    await employeeBatch.locator('[data-live-posts] summary').click();
+    await post({action:'place',pid:incoming.pid,line:lineId,i:0,post_key:batchLine.posts[0].key,
+      place_mode:'push',expected_snapshot:batchDay.forecastSnapshot});
+    const shifted=(await board()).persons.find(p=>p.pid===batchPerson.pid);
+    assert.equal(shifted.state,'onpost');
+    assert.notEqual(shifted.post,batchPerson.batchResult.post);
+    await employeeBatch.waitForFunction(position=>document.querySelector('.rt-live-position')?.textContent===position,`${shifted.line} 线 · ${shifted.post}`);
+    assert.equal(await batchTask.innerText(),batchSnapshot,'The batch task remains visible at its original starting post');
     // Leaving the old post supersedes its batch result even if the clock is paused.
     await post({action:'pool',pid:batchPerson.pid,pool:'pending'});
     await employeeBatch.reload();await employeeBatch.locator('[data-rotation-task=arrive]').waitFor();
-    assert.equal(await employeeBatch.locator('[data-view-batch-route],.rt-batch-summary,.rt-batch-comparison').count(),0);
-    assert.equal(await employeeBatch.locator('.rt-system-boarding').count(),0);
+    assert.equal(await employeeBatch.locator('.rt-boarding-task,.rt-batch-summary').count(),0);
     await employeeBatch.screenshot({path:path.join(report,'batch-next-arrival-'+engine+'.png'),fullPage:true,animations:'disabled'});
     await employeeBatch.locator('[data-rotation-task=arrive]').click();
     await employeeBatch.getByRole('dialog',{name:'确认已到休息室',exact:true}).locator('[data-modal-confirm]').click();
@@ -274,20 +336,19 @@ async function main(){try{
     const seconds=Math.round(next.readyAt*60),time=[Math.floor(seconds/3600)%24,Math.floor(seconds/60)%60,seconds%60].map(v=>String(v).padStart(2,'0')).join(':');
     await clock({action:'set',date:'2026-11-05',time});
     await employeeBatch.reload();await employeeBatch.locator('[data-rotation-task=depart]:not([disabled])').waitFor();
-    assert.equal(await employeeBatch.locator('.rt-batch-summary,.rt-batch-comparison,[data-view-batch-route]').count(),0,'Only the new assignment is displayed');
-    assert.equal(await employeeBatch.locator('[data-formal-rotation-todo] .rt-route-comparison').count(),1);
+    assert.equal(await employeeBatch.locator('.rt-batch-summary,.rt-direct-departure').count(),0,'Only the new assignment is displayed');
+    assert.equal(await employeeBatch.locator('[data-formal-rotation-todo] .rt-boarding-route').count(),1);
     await employeeBatch.screenshot({path:path.join(report,'batch-next-task-'+engine+'.png'),fullPage:true,animations:'disabled'});
     await employeeBatch.locator('[data-rotation-task=depart]').click();
-    await employeeBatch.locator('[data-view-push-route]').waitFor();
+    await employeeBatch.locator('[data-formal-rotation-todo] .rt-direct-departure').getByText('已手动确认，请出发').waitFor();
     assert.equal((await board()).persons.find(p=>p.pid===batchPerson.pid).state,'onpost');
-    assert.equal(await employeeBatch.locator('[data-formal-rotation-todo] .rt-task-comparison,.rt-batch-summary,[data-view-batch-route]').count(),0);
+    assert.equal(await employeeBatch.getByText('已自动排岗，直接出发',{exact:true}).count(),0);
     await batchMember.close();
     const relogin=await browser.newContext({viewport:{width:390,height:844}});
     await ok(await relogin.request.post(base+'/api/login',{data:{employee_no:batchPerson.pid,password:'rotation-local-2026'}}));
     const restored=await relogin.newPage();restored.on('pageerror',e=>errors.push(e.message));await restored.goto(base+'/?view=actionCenter');
-    await restored.locator('[data-view-push-route]').waitFor();
-    await restored.locator('.rt-confirm-heading').getByText('已在岗',{exact:true}).waitFor();
-    assert.equal(await restored.locator('[data-formal-rotation-todo] .rt-task-comparison,.rt-batch-summary,[data-view-batch-route]').count(),0,'Old batch does not return after a new login');
+    await restored.getByText('已手动确认，请出发',{exact:true}).waitFor();
+    assert.equal(await restored.getByText('已自动排岗，直接出发',{exact:true}).count(),0,'Old batch does not return after a new login');
     await relogin.close();
     await screenContext.close();
     assert.deepEqual(errors,[]);await context.close();await browser.close();browser=null;

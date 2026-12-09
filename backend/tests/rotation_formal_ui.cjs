@@ -17,7 +17,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(await page.locator('[data-tab=settings]').count(),0);assert.equal(await page.locator('#rtClockBar').isVisible(),false);assert.equal(await page.locator('#rtTabs').isVisible(),false);
     assert.equal(await page.locator('#rtApp button[data-f-person]').count(),0);assert.equal(await page.locator('[data-mode101-toggle],[data-f-post]').count(),0);
     // The normal workspace inbox exposes only this employee's token-confirmed task.
-    await page.goto(base+'/?view=actionCenter');await page.locator('[data-formal-rotation-todo] .rt-task-comparison').waitFor({timeout:12000}).catch(async e=>{console.error(errors,await page.locator('body').innerText());throw e;});
+    await page.goto(base+'/?view=actionCenter');await page.locator('[data-formal-rotation-todo] .rt-boarding-route').waitFor({timeout:12000}).catch(async e=>{console.error(errors,await page.locator('body').innerText());throw e;});
     if(engine==='edge'){
       const cookie=(await context.cookies()).map(c=>c.name+'='+c.value).join('; ');
       const streams=await Promise.all(Array.from({length:15},()=>new Promise((resolve,reject)=>{const req=http.get(base+'/api/rotation-board/stream',{headers:{Cookie:cookie}},res=>{if(res.statusCode!==200){reject(new Error('Stream auth '+res.statusCode));return;}res.once('data',()=>resolve({req,res}));res.on('error',()=>{});});req.on('error',reject);req.setTimeout(12000,()=>{req.destroy();reject(new Error('Stream timeout'));});})));
@@ -29,23 +29,24 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
       // The server commits, then the browser loses the response: recover by the same step token.
       await page.route('**/api/rotation-board/me/act',async route=>{await route.fetch();await route.abort('failed');},{times:1});
       await page.locator('[data-rotation-task=depart]').click();
-      await page.waitForFunction(()=>document.querySelector('[data-formal-rotation-todo]')?.textContent.includes('最近安排生效'));
-      assert.match(await page.locator('[data-formal-rotation-todo]').innerText(),/已确认上岗安排.*前往/s);
-      assert.equal(await page.locator('[data-formal-rotation-todo] .rt-task-comparison').count(),0,'Confirmed routes stay collapsed');
+      const recovered=page.getByRole('dialog',{name:'已确认上岗',exact:true});
+      await recovered.locator('[data-departure-receipt] .rt-boarding-route').waitFor();
+      await recovered.getByRole('button',{name:'关闭',exact:true}).click();
+      const card=page.locator('[data-formal-rotation-todo] .rt-boarding-task');
+      await card.getByText('已手动确认，请出发',{exact:true}).waitFor();
+      const finalPosts=card.locator('.rt-boarding-route li');
+      assert.equal(await finalPosts.count(),3);
+      assert.equal(await finalPosts.filter({hasText:'本人'}).count(),1);
       const {person}=await context.request.get(base+'/api/rotation-board/me').then(r=>r.json());
       let reviewWrites=0;
       const countWrite=request=>{if(new URL(request.url()).pathname==='/api/rotation-board/me/act'&&request.method()==='POST')reviewWrites++;};
       page.on('request',countWrite);
-      await page.getByRole('button',{name:'查看推岗路线',exact:true}).click();
-      await page.getByRole('heading',{name:'本次已确认推岗路线',exact:true}).waitFor();
-      const finalPosts=page.getByRole('dialog').locator('.rt-movement-row');
-      assert.equal(await finalPosts.count(),3);
-      assert.equal(await finalPosts.getByText(person.name,{exact:true}).count(),1);
-      await page.locator('[data-modal-confirm]').click();
-      assert.equal(reviewWrites,0,'viewing the confirmed route must not submit again');
+      await page.locator('[data-live-posts] summary').click();
+      assert.match(await page.locator('[data-live-posts] .rt-post.me').innerText(),new RegExp(person.name));
+      assert.equal(reviewWrites,0,'Viewing current occupancy must not submit again');
       page.off('request',countWrite);
       await page.reload();
-      await page.getByRole('button',{name:'查看推岗路线',exact:true}).waitFor();
+      await card.getByText('已手动确认，请出发',{exact:true}).waitFor();
       assert.equal((await context.request.get(base+'/api/rotation-board/me').then(r=>r.json())).person.state,'onpost');
 
       await page.waitForFunction(()=>document.querySelector('.workbench-heading strong')?.textContent==='0');

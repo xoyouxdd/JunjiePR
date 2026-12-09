@@ -183,22 +183,33 @@ def test_cached_one_click_client_must_reload_without_moving_person(current):
     assert person(r, '5')['state'] == p['state']
 
 
-def test_simultaneous_people_compare_headers_after_each_committed_execution(current):
+@pytest.mark.parametrize('accept_latest_route', [False, True])
+def test_simultaneous_people_compare_headers_after_each_committed_execution(current, accept_latest_route):
     r = current
     extra = _second_person(r)
     bodies = []
     for pid in ('5', extra):
         p = person(r, pid)
         bodies.append({'action': 'depart', 'pid': pid, 'expected_line': 'A',
-                       'confirmation_token': p['confirmationTokens']['depart']})
+                       'confirmation_token': p['confirmationTokens']['depart'],
+                       'accept_latest_route': accept_latest_route})
     with ThreadPoolExecutor(max_workers=2) as workers:
         results = list(workers.map(lambda body: act(r, body), bodies))
-    assert sum(bool(out.get('executed')) for out in results) == 1
-    pending = next((body, out) for body, out in zip(bodies, results) if out.get('line_changed'))
-    body, out = pending
-    assert out['line'] == 'B'
-    body = {**body, 'expected_line': 'B'}
-    assert act(r, body)['executed']
-    assert act(r, body)['duplicate']
+    if accept_latest_route:
+        assert all(out.get('executed') for out in results)
+        body, out = next((body, out) for body, out in zip(bodies, results) if out['result']['line'] == 'B')
+        receipt = out['result']
+        assert receipt['route_adjustment'] == {'previous_line': 'A'}
+        assert receipt['task']['routes'][0]['pid'] == body['pid']
+        assert receipt['task']['routes'][0]['to'] == receipt['post']
+        assert 'waiting_predecessors' not in out
+        assert act(r, body)['result'] == receipt
+    else:
+        assert sum(bool(out.get('executed')) for out in results) == 1
+        body, out = next((body, out) for body, out in zip(bodies, results) if out.get('line_changed'))
+        assert out['line'] == 'B'
+        body = {**body, 'expected_line': 'B'}
+        assert act(r, body)['executed']
+        assert act(r, body)['duplicate']
     day = board(r)
     assert {line['posts'][0]['occ'] for line in day['lines']} == {'5', extra}

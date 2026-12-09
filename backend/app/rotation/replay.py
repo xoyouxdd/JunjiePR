@@ -23,13 +23,15 @@ def opening_status(state, line, index):
     return 'matching'
 
 
-def lines_view(state):
+def lines_view(state, *, line_id=None):
     from app.rotation.forecast import scheduled_opening, sort_time
     from app.rotation.engine import removable_empty_post, reserved_post_pid
 
     people = state['persons']
     lines = []
     for line in state['lines']:
+        if line_id is not None and line['id'] != line_id:
+            continue
         posts = []
         for index, post in enumerate(line['posts']):
             pid = post.get('occ')
@@ -177,6 +179,8 @@ class _RecordedPeople:
                        'entryPost': self.posts.get(timeout.get('entryKey'), {}).get('name', '原上岗'),
                        'transferredToName': self.people.get(timeout.get('transferredTo'), {}).get('name')}
         result = {field: person[field] for field in _PERSON_FIELDS if field in person}
+        if 'manual' in (result.get('away') or {}):
+            result['away'] = {key: value for key, value in result['away'].items() if key != 'manual'}
         result.setdefault('lineStart', None)
         result.update(
             post=post.get('name'), postIndex=index, postHold=post.get('hold') or post.get('hold101'),

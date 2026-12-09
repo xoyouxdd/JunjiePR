@@ -40,6 +40,13 @@ function forecastOverdue(p,n){
 function forecastPostCheckIn(post,p){
   return p?.canBatchCheckIn&&(p.state==='onpost'||post.pendingCheckIn);
 }
+function forecastUnclaimedMealVisible(day,p){
+  const eligible=p?.canMarkUnclaimedMeal??(p?.mealEligible&&!p.ate);
+  return eligible&&day.personNameMarks?.[p.pid]?.meal!==false;
+}
+function forecastNameMarkBadges(day,p){
+  return forecastUnclaimedMealVisible(day,p)?'<span class="rt-badge meal" data-f-name-mark-badge="meal">未休饭</span>':'';
+}
 function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=false}={}){
   const manage=!viewOnly&&forecastOperator(),editPosts=manage&&forecastPostOperator(),personTag=manage?'button':'span',screen=forecastScreen();
   const phone=forecastPhoneBoard();
@@ -74,7 +81,7 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
     const batch=!continued&&p?.state==='onpost'&&p.batchOnPost!=null&&marker?.phase!=='fixed';
     const end=rotationPostShiftEnd(p);
     const shiftNote=p?.note?`<small class="rt-sub">${esc(p.note)}</small>`:'';
-    const notices=rotationSevenBadge(p,p?.state==='notyet'&&p.start===420)+attendanceBadge+rotationMealBadge(p)
+    const notices=rotationSevenBadge(p,p?.state==='notyet'&&p.start===420)+attendanceBadge+forecastNameMarkBadges(day,p)
       +(p?.preparing?'<span class="rt-badge prep">'+preparingText(p.preparing)+'</span>':'')
       +(post.hold||post.plannedHold?`<span class="rt-badge post-hold">${post.hold?'定岗':'预予定岗'}</span>`:'');
     const addNotice=p&&addTime?`<span class="rt-badge prep">待加 ${esc(addTime)}</span>`:'';
@@ -176,13 +183,42 @@ function forecastScreenBoardButton(p){
   return `<button type="button" class="primary rt-screen-board-button" data-screen-board-button${action}${start}${stop}${p.canDepart?'':' disabled'}><span class="rt-screen-board-label">${p.canDepart?'上岗':'休息中'}</span> <span class="rt-screen-countdown"></span></button>`;
 }
 
-function forecastPoolCard(p,key,n,{manage=false,screen=false,viewOnly=false}={}){
+const screenNameSegmenter=typeof Intl.Segmenter==='function' ? new Intl.Segmenter('zh') : null;
+const screenAssignmentBadges=new Map([
+  ['off', {label:'推下班', tone:'warn'}],
+  ['opening', {label:'加岗', tone:'ok'}],
+  ['out', {label:'推出圈', tone:'warn'}],
+  ['sick', {label:'推病假', tone:'danger'}],
+  ['push7', {label:'推7点', tone:'info'}],
+  ['vacancy', {label:'补空岗', tone:'info'}],
+  ['mode101_exit', {label:'待下线', tone:'warn'}],
+]);
+
+function forecastScreenName(p, showEnd=true){
+  const full=p.name||'';
+  const letters=screenNameSegmenter ? Array.from(screenNameSegmenter.segment(full), item=>item.segment) : Array.from(full);
+  const fullName=letters.length>4 ? ` title="${esc(full)}" aria-label="${esc(full)}"` : '';
+  const name=`<strong class="rt-screen-person-name${letters.length>=4?' is-four':''}"${fullName}>${esc(letters.slice(0,4).join(''))}</strong>`;
+  const end=showEnd&&Number.isFinite(p.end) ? `<small class="rt-screen-person-end">${shortRotationShift(p)}</small>` : '';
+  const note=[...new Set([p.opDuty,p.note!==p.away?.reason?p.note:null].filter(Boolean))].map(esc).join(' · ');
+  return `<span class="rt-name-row rt-screen-person-row${end?'':' no-end'}">${name}${end}${note?`<small class="rt-screen-person-note">${note}</small>`:''}</span>`;
+}
+
+function forecastScreenAssignment(assignment){
+  const badge=screenAssignmentBadges.get(assignment.kind);
+  const mark=badge ? `<span class="rt-screen-task-badge ${badge.tone}" title="${esc(assignment.why||badge.label)}">${badge.label}</span>` : '';
+  return `<div class="rt-screen-assignment"><span class="rt-go">预计 ${esc(assignment.line)}</span>${mark}</div>`;
+}
+
+function forecastPoolCard(p,key,n,{manage=false,screen=false,viewOnly=false,day=RT.data.day}={}){
   const drag=manage&&!forecastPhoneBoard()?` draggable="true" data-f-drag="${esc(p.pid)}"`:'';
-  if(p.rosterAway)return `<div class="rt-chip dim"><span class="rt-nm">${esc(p.name)}</span><span class="rt-sub">${esc(p.weeklyMark)} · ${esc(p.weeklyShift||'无班次')}</span></div>`;
-  if(p.rosterSick){
-    const canMove=manage&&RT.data?.day?.rosterSickPoolMoves;
-    const name=canMove?`<button type="button" class="rt-forecast-name" data-f-person="${esc(p.pid)}">${esc(p.name)}</button>`:`<span class="rt-nm">${esc(p.name)}</span>`;
-    return `<div class="rt-chip dim"${canMove?drag:''}>${name}<span class="rt-sub">${esc(sickLeaveLabel(p))}</span></div>`;
+  const nameMarks=forecastNameMarkBadges(day,p);
+  if(p.rosterAway||p.rosterSick){
+    const editable=manage&&day.status==='live';
+    const canMove=manage&&p.rosterSick&&day.rosterSickPoolMoves;
+    const name=screen?forecastScreenName(p,!p.rosterAway):editable?`<button type="button" class="rt-forecast-name" data-f-person="${esc(p.pid)}">${esc(p.name)}</button>`:`<span class="rt-nm">${esc(p.name)}</span>`;
+    const detail=p.rosterSick?sickLeaveLabel(p):`${p.weeklyMark} · ${p.weeklyShift||'无班次'}`;
+    return `<div class="rt-chip dim"${canMove?drag:''}>${name}${nameMarks}<span class="rt-sub">${esc(detail)}</span></div>`;
   }
   const confirm=manage||screen,personTag=manage?'button':'span';
   const mealDrag=screen&&key==='rest'&&p.confirmationTokens?.rest_to_meal
@@ -195,53 +231,60 @@ function forecastPoolCard(p,key,n,{manage=false,screen=false,viewOnly=false}={})
   const exceptionAction=!viewOnly&&key==='exception'&&p.canReportException&&p.confirmationTokens?.resolve_exception
     ?`<button type="button" class="primary" data-f-exception="${esc(p.pid)}">${forecastExceptionLabel(p)}</button>`:'';
   const detail=screenBoarding?(p.breakKind==='meal_rest'?'饭后休息':''):key==='away'?esc([outsideRosterDetail(p),globalThis.RotationTaskPresentation.awayTime(p,n,hm)].filter(Boolean).join(' · ')).replaceAll('\n',screen?' ':'<br>'):opWaiting(p)?(p.state==='notyet'?`OP · ${hm(p.start)}到班`:'OP'):placement?esc(placement):upcoming?`准备上班 · 距到班 ${Math.max(0,Math.ceil(p.start-n))} 分钟`:p.awaitingShiftEntry?(ready?'准备上班 · 已到班':'准备上班 · 已到班，等待安排'):p.exception?`原预计 ${esc(p.exception.assignment?.line||'')} · ${forecastClock(p.exception.allowedAt)}可上岗 · ${forecastClock(p.exception.at)}进异常池`:rest?forecastRestDetail(p,n,key,screen):p.state==='notyet'?`${forecastClock(p.start)}到班`:p.state==='done'?'已下班':'';
-  const sevenBadge=rotationSevenBadge(p,p.state==='notyet'&&p.start===420);
-  const inlineSeven=screen&&key==='rest'&&!!sevenBadge;
-  const name=inlineSeven
-    ? `<span class="rt-name-row"><span class="rt-seven-name"><strong>${esc(p.name)}</strong>${sevenBadge}</span><small>${shortRotationShift(p)}</small></span>`
-    : rotationName(p);
+  const name=screen?forecastScreenName(p):rotationName(p);
   const checkInAction=canCheckIn?`<button type="button" class="primary" data-f-check-in="${esc(p.pid)}">已到</button>`:'';
   const overdue=!screen||p.state==='exception'?forecastOverdue(p,n):'';
   const boardButton=screen?screenBoarding:manage&&ready?`<button type="button" class="primary" data-f-board="${esc(p.pid)}">可上岗</button>`:'';
-  return `<div class="rt-chip${ready?' rt-can-board':''}"${drag}><div class="rt-forecast-person-head"><${personTag}${manage?' type="button"':''} class="rt-forecast-name"${manage?' data-f-person="'+esc(p.pid)+'"':''}${mealDrag}>${name}</${personTag}>${inlineSeven?'':sevenBadge}${p.missedCheckIn?'<small class="rt-badge rt-missed-attendance">未答到</small>':''}${rotationMealBadge(p)}${overdue}</div>${detail?`<span class="rt-sub">${detail}</span>`:''}${exceptionAction}${canCheckIn?checkInAction:upcoming&&p.batchCheckedIn?'<span class="rt-sub">已签到</span>':''}${a?`<span class="rt-go">预计 ${esc(a.line)}${a.why?' · '+esc(a.why):''}${a.batchSize>1?' · 同分钟预计'+a.batchSize+'人':''}</span>`:''}${!screen&&route?.routes?.length?`<details class="rt-forecast-detail"><summary>预计路线</summary>${forecastRoutes(route)}</details>`:''}${boardButton}${confirm&&['pending','walkback','op'].includes(p.state)?`<button type="button" class="primary" data-f-arrive="${esc(p.pid)}">${screen?'去休息':'确认休息／吃饭'}</button>`:''}</div>`;
+  const badges=rotationSevenBadge(p,p.state==='notyet'&&p.start===420)+(p.missedCheckIn?'<small class="rt-badge rt-missed-attendance">未答到</small>':'')+nameMarks+overdue;
+  const assignment=a?(screen?forecastScreenAssignment(a):`<span class="rt-go">预计 ${esc(a.line)}${a.why?' · '+esc(a.why):''}${a.batchSize>1?' · 同分钟预计'+a.batchSize+'人':''}</span>`):'';
+  const personAction=manage?` data-f-person="${esc(p.pid)}"`:'';
+  const screenStatus=screen&&badges?`<div class="rt-screen-person-status">${badges}</div>`:'';
+  const checkIn=canCheckIn?checkInAction:upcoming&&p.batchCheckedIn?'<span class="rt-sub">已签到</span>':'';
+  const forecastDetail=!screen&&route?.routes?.length?`<details class="rt-forecast-detail"><summary>预计路线</summary>${forecastRoutes(route)}</details>`:'';
+  const arrive=confirm&&['pending','walkback','op'].includes(p.state)
+    ? `<button type="button" class="primary" data-f-arrive="${esc(p.pid)}">${screen?'去休息':'确认休息／吃饭'}</button>` : '';
+  return `<div class="rt-chip${ready?' rt-can-board':''}"${drag}>`
+    + `<div class="rt-forecast-person-head"><${personTag}${manage?' type="button"':''} class="rt-forecast-name"${personAction}${mealDrag}>${name}</${personTag}>${screen?'':badges}</div>`
+    + `${screen?assignment:''}${screenStatus}${detail?`<span class="rt-sub">${detail}</span>`:''}${exceptionAction}${checkIn}`
+    + `${screen?'':assignment}${forecastDetail}${boardButton}${arrive}</div>`;
 }
 
 function forecastPools(n,{day=RT.data.day,viewOnly=false}={}){
   const manage=!viewOnly&&forecastOperator(),screen=forecastScreen();
   return forecastPoolData(day).map(([key,title,list])=>{
-    const card=p=>forecastPoolCard(p,key,n,{manage,screen,viewOnly});
+    const card=p=>forecastPoolCard(p,key,n,{manage,screen,viewOnly,day});
     const groups=key==='other';
     const contents=groups?workflowShiftGroups(list,card,day):`<div class="rt-chips${list.length?'':' empty'}">${list.map(card).join('')||'暂无'}</div>`;
     return `<section class="rt-sect${key==='other'?' rt-others':''}${list.length?'':' is-empty'}"${viewOnly?'':` data-f-pool="${key}"`}><h2>${title}<span class="rt-n">${list.length}</span>${manage&&key!=='exception'?'<button type="button" class="secondary rt-pool-add" data-f-add>新增人员</button>':''}</h2>${contents}</section>`;
   }).join('');
 }
 function forecastConfirm(p){
-  if(!p.canDepart){toast('餐休尚未结束或此人已退出预排',true);return;}
-  const body={action:'depart',pid:p.pid,confirmation_token:p.confirmationTokens.depart,expected_line:p.assign?.line};
+  if(RT.submitting||RT.pendingConfirmation){toast('正在核实此前确认，请稍候',true);return;}
+  if(!p?.canDepart){toast('餐休尚未结束或此人已退出预排',true);return;}
+  const task=p.task;
+  if(!task)return;
+  const body={action:'depart',pid:p.pid,confirmation_token:p.confirmationTokens.depart,accept_latest_route:true,
+    expected_line:task.line,expected_push7:task.push7Route??null,expected_opening:task.openingRoute??null,
+    expected_kind:task.kind,expected_route:task.routeSignature??null};
   const date=RT.data.day.date;
-  const show=(task,changed=false,previous=body.expected_line,waiting=[])=>{
+  const basis=`<p>预计 ${esc(task.line)}线 · ${esc(task.reason||'')}${Number.isFinite(task.sortAt)?` · 表头 ${esc(forecastClock(task.sortAt))} · ${task.participatingPosts}个参与岗位`:''}</p>`;
+  confirmBox(`${esc(p.name)} · 确认上岗`,`${basis}${workflowComparison({task})}<p>确认后按最新站位安排，请按回执路线接替。</p>`,'确认上岗',async()=>{
     const current=personOf(p.pid);
-    if(!task||RT.data?.day?.date!==date||!current?.canDepart||current.confirmationTokens?.depart!==body.confirmation_token){
-      toast('人员状态已变化，请查看最新安排',true);return;
+    if(RT.data?.day?.date!==date||!current?.canDepart||current.confirmationTokens?.depart!==body.confirmation_token){
+      toast('人员状态已变化，请查看最新安排',true);return true;
     }
-    const basis=`<p>预计 ${esc(task.line)}线 · ${esc(task.reason||'')}${Number.isFinite(task.sortAt)?` · 表头 ${esc(forecastClock(task.sortAt))} · ${task.participatingPosts}个参与岗位`:''}</p>`;
-    const names=waiting.map(person=>esc(person.name)).join('、');
-    const sameLine=previous===task.line;
-    const notice=changed?`<p class="rt-route-change" role="alert">${sameLine?'本线接替路线已更新。':`原预计 ${esc(previous)}，现调整为 ${esc(task.line)}。`}${names?`<br>${names}还未上岗，请确认先上。`:''}</p>`:'';
-    confirmBox(changed?(sameLine?'接替路线已改变，请重新确认':'线路已改变，请重新确认'):`${p.name} · 确认上岗`,`${notice}${basis}${workflowComparison({task})}`,'确认上岗',async()=>{
-      const origin=document.querySelector('#rtModal .rt-card');
-      RT.submitting=true;
-      try{
-        const result=await rtPost(forecastPath(),{...body,expected_line:task.line,expected_push7:task.push7Route??null,expected_opening:task.openingRoute??null,expected_kind:task.kind,expected_route:task.routeSignature??null});
-        if(!origin?.isConnected)return true;
-        if(result.line_changed){show(result.task,true,result.previous_line,result.waiting_predecessors||[]);return true;}
-        toast('已上岗');return true;
-      }catch(error){toast(error.message,true);return true;}
-      finally{RT.submitting=false;scheduleLoad();}
-    },{lockWhileSubmitting:true});
-    activeRotationConfirmation={pid:p.pid,date,token:body.confirmation_token,tokenAction:'depart'};
-  };
-  show(p.task);
+    const origin=document.querySelector('#rtModal .rt-card');
+    RT.submitting=true;
+    storePendingConfirmation({token:body.confirmation_token,pid:p.pid,date});
+    try{
+      const result=await rtPost(forecastPath(),body);
+      storePendingConfirmation(null);
+      if(origin?.isConnected&&!showDepartureReceipt(result.result))toast('上岗结果待核对，请查看最新安排',true);
+    }catch(error){if(!error.uncertain)storePendingConfirmation(null);toast(error.message,true);}
+    finally{RT.submitting=false;scheduleLoad();}
+    return true;
+  },{lockWhileSubmitting:true});
+  activeRotationConfirmation={pid:p.pid,date,token:body.confirmation_token,tokenAction:'depart'};
 }
 function forecastArrive(p){
   const date=RT.data.day.date,mealSignature=JSON.stringify(p.mealOptions);
@@ -261,16 +304,25 @@ function forecastPoolPerson(pid){
   const person=personOf(pid);
   if(person||!day.rosterSickPoolMoves)return person;
   const sick=rosterSickPeople(day).find(p=>p.pid===pid);
-  return sick?{...sick,rosterDate:day.date}:null;
+  return sick?{...sick,rosterDate:day.date}:weeklyOffPeople(day).find(p=>p.pid===pid);
 }
 function forecastNeedsShift(p){return p.rosterSick&&!(Number.isFinite(p.start)&&Number.isFinite(p.end));}
-function forecastChoosePool(p, selected='pending'){
+function forecastAwayReasonField(){
+  return '<label>出圈理由（选填）<textarea name="reason" rows="2" maxlength="500"></textarea></label>';
+}
+function forecastChoosePool(p, selected='pending', {allowAway=true}={}){
   const context=p.rosterSick?null:forecastPersonContext(p);
-  const options=Object.entries(FORECAST_POOL_LABELS).map(([key,label])=>`<option value="${key}"${key===selected?' selected':''}>${label}</option>`).join('');
+  const options=Object.entries(FORECAST_POOL_LABELS).filter(([key])=>allowAway||key!=='away')
+    .map(([key,label])=>`<option value="${key}"${key===selected?' selected':''}>${label}</option>`).join('');
   const shift=forecastNeedsShift(p)?`<p class="field-hint">班表只标了病假。请补填当天班次，供餐休和上岗安排使用。</p>${forecastShiftFields()}`:'';
   const name=p.rosterSick?`<p>${esc(p.name)} · ${esc(sickLeaveLabel(p))}</p>`:'';
-  formBox('移动人员池',`${name}<label>目标池<select name="pool">${options}</select></label>${shift}`,
-    (v,form)=>forecastPoolMove(p,v.pool,form,v,context),{okText:'下一步'});
+  formBox('移动人员池',`${name}<label>目标池<select name="pool">${options}</select></label>${shift}<div data-f-away-reason hidden>${forecastAwayReasonField()}</div>`,
+    (v,form)=>forecastPoolMove(p,v.pool,form,v,context),{okText:'下一步',onOpen:host=>{
+      const pool=host.querySelector('[name=pool]'),reason=host.querySelector('[data-f-away-reason]');
+      const updateReason=()=>{reason.hidden=pool.value!=='away';reason.querySelector('textarea').disabled=reason.hidden;};
+      pool.addEventListener('change',updateReason);
+      updateReason();
+    }});
 }
 function forecastExceptionLabel(p){
   return p.canResolveException?'填写原因并结束异常':'填写异常原因';
@@ -295,24 +347,119 @@ function forecastException(p){
     return true;
   },{okText:submitText});
 }
+function forecastPersonStatus(p){
+  if(p.requestedExit==='out')return '等待接替出圈';
+  if(p.requestedExit==='sick')return '等待接替休病假';
+  if(p.rosterAway)return p.weeklyMark;
+  if(p.rosterSick)return '病假';
+  if(p.state==='onpost')return [p.line&&`${p.line}线`,p.post].filter(Boolean).join(' · ')||'在岗';
+  return {away:'已出圈',sick:'病假',pending:'待确认休息',walkback:'返回休息室',rest:'休息中',
+    meal:'吃饭中',ready:'餐休结束',exception:'异常池',notyet:'未到班',done:'已下班',op:'OP',other:'其他人员',
+    excluded:'不轮岗'}[p.state]||'';
+}
+function forecastMealMarkButton(p,day,{compact=false}={}){
+  if(day.status!=='live'||!p?.canMarkUnclaimedMeal)return '';
+  const label=forecastUnclaimedMealVisible(day,p)?'删除未休饭':'添加未休饭';
+  const style=compact?'ghost rt-person-menu-meal':'secondary';
+  return `<button type="button" class="${style}" data-f-meal-mark>${label}</button>`;
+}
+function bindForecastPersonStatusAction(host,selector,body,setSaving){
+  const button=host.querySelector(selector);
+  if(!button)return;
+  button.onclick=async()=>{
+    if(button.disabled)return;
+    const controls=[...host.querySelectorAll('button:enabled')];
+    setSaving(true);
+    controls.forEach(control=>{control.disabled=true;});
+    const saved=await forecastRun(body);
+    setSaving(false);
+    if(!button.isConnected)return;
+    if(saved)closeModal();
+    else controls.forEach(control=>{control.disabled=false;});
+  };
+}
+function bindForecastMealMark(host,person,day,setSaving){
+  if(!person?.canMarkUnclaimedMeal)return;
+  bindForecastPersonStatusAction(host,'[data-f-meal-mark]',{
+    action:'set_name_mark',pid:person.pid,date:day.date,mark:'meal',visible:!forecastUnclaimedMealVisible(day,person)
+  },setSaving);
+}
+function forecastPersonActions(p,day){
+  const actions=[],compact=[];
+  if(p.rosterSick||p.rosterAway){
+    if(p.rosterSick&&day.rosterSickPoolMoves)actions.push(['pool','移动到人员池']);
+    return {actions,compact};
+  }
+  if(p.state==='away')actions.push(['back','回圈']);
+  else if(!p.postHold&&!outsideKind(p)&&p.state!=='done'&&!p.requestedExit)actions.push(['away','出圈']);
+  if(!p.postHold)actions.push(['pool','移动到人员池']);
+  if(p.canReportException)actions.push(['resolve_exception',forecastExceptionLabel(p)]);
+  if(['rest','meal','ready'].includes(p.state))actions.push(['break_time','修改餐休剩余时间']);
+  if(forecastPhoneBoard()&&!p.postHold){
+    actions.push(['exchange','交换人员'],['place','安排到岗位']);
+  }
+  compact.push(['shift','修改当天班次']);
+  if(p.state==='onpost'&&!p.postHold)compact.push(['post_hold','设置持续定岗']);
+  if(!p.postHold&&!p.requestedExit&&!['done','sick','excluded'].includes(p.state)){
+    compact.push(['sick','病假']);
+  }
+  return {actions,compact};
+}
 function forecastPerson(p){
-  if(!p||!forecastOperator())return;
-  if(p.rosterSick){forecastChoosePool(p,'rest');return;}
-  const screen=forecastScreen();
-  const placement=forecastPhoneBoard()&&!p.postHold?[['exchange','交换人员'],['place','安排到岗位']]:[];
-  const actions=[...placement,...(!screen&&p.canReportException?[['resolve_exception',forecastExceptionLabel(p)]]:[]),['pool','移动到人员池'],...(!screen?[['shift','修改当天班次'],['sick',p.state==='onpost'?'病假（等待接替）':'病假'],['away','安排出圈'],...(p.state==='away'?[['back','回圈，休息15分钟']]:[]),...(['rest','meal','ready'].includes(p.state)?[['break_time','修改餐休剩余时间']]:[]),...(p.state==='onpost'?[['post_hold',p.postHold?'取消持续定岗':'设置持续定岗']]:[])]:[])];
-  openModal(`<h3>${esc(p.name)}</h3><p>${forecastClock(p.start)}—${forecastClock(p.end)}</p><div class="rt-actions">${actions.map(([key,label])=>`<button type="button" class="secondary" data-f-operation="${key}">${label}</button>`).join('')}<button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
+  if(!p||!forecastOperator()||RT.data.day?.status!=='live')return;
+  const day=RT.data.day;
+  const {actions,compact}=forecastPersonActions(p,day);
+  const status=forecastPersonStatus(p);
+  const pendingExit=p.pendingSickRequest
+    ?{action:'cancel_pending_sick',request:p.pendingSickRequest,label:'取消等待接替休病假'}
+    :p.pendingAwayRequest?{action:'cancel_pending_away',request:p.pendingAwayRequest,label:'取消等待接替出圈'}:null;
+  const removableStatus=(label,cancelLabel,control)=>`<span class="rt-pill rt-person-menu-removable-pill"><span>${esc(label)}</span><button type="button" class="ghost rt-person-menu-remove-status" ${control} aria-label="${esc(cancelLabel)}">×</button></span>`;
+  const shift=Number.isFinite(p.start)&&Number.isFinite(p.end)?`${forecastClock(p.start)}—${forecastClock(p.end)}`:'';
+  const context=p.rosterSick||p.rosterAway?null:forecastPersonContext(p);
+  const buttons=(items,style='secondary')=>items.map(([key,label])=>
+    `<button type="button" class="${style}" data-f-operation="${key}">${label}</button>`).join('');
+  let saving=false;
+  const cancel=()=>{if(!saving)closeModal();};
+  openModal(`<div class="rt-person-menu">
+    <header class="rt-person-menu-head">
+      <div><h3 id="rt-person-menu-title">${esc(p.name)}</h3>${shift?`<p>${shift}</p>`:''}</div>
+      <button type="button" class="ghost rt-person-menu-close" data-close aria-label="关闭">×</button>
+    </header>
+    <div class="rt-person-menu-status">${status?(pendingExit?removableStatus(status,pendingExit.label,'data-f-cancel-exit'):`<span class="rt-pill">${esc(status)}</span>`):''}${p.postHold?removableStatus('持续定岗','取消持续定岗','data-f-operation="post_hold"'):''}${forecastNameMarkBadges(day,p)}${forecastMealMarkButton(p,day,{compact:true})}</div>
+    ${actions.length?`<div class="rt-person-menu-actions" role="group" aria-label="现场操作">${buttons(actions)}</div>`:''}
+    ${compact.length?`<div class="rt-person-menu-compact" role="group" aria-label="次要操作">${buttons(compact,'ghost')}</div>`:''}
+  </div>`,host=>{
+    host.querySelector('.rt-card').setAttribute('aria-labelledby','rt-person-menu-title');
+    const setSaving=value=>{saving=value;};
+    bindForecastMealMark(host,p,day,setSaving);
+    if(pendingExit)bindForecastPersonStatusAction(host,'[data-f-cancel-exit]',{
+      action:pendingExit.action,pid:p.pid,person_context:context,expected_request:pendingExit.request
+    },setSaving);
     host.querySelectorAll('[data-f-operation]').forEach(button=>button.onclick=()=>{
+      if(saving)return;
       const action=button.dataset.fOperation,base={action,pid:p.pid};
       if(action==='exchange'||action==='place')forecastChoosePlacement(p.pid,action==='exchange');
       else if(action==='resolve_exception')forecastException(p);
       else if(action==='shift')formBox('修改当天班次',forecastShiftFields(p.start,p.end),v=>forecastRun({...base,...v,start_day_offset:Number(v.start_day_offset)}));
       else if(action==='break_time')formBox('修改剩余时间',`<label>剩余分钟<input type="number" name="remaining" min="0" max="1440" step="0.1" value="${Math.max(0,Math.ceil(p.readyAt-nowMin()))}" required></label>`,v=>forecastRun({...base,remaining:Number(v.remaining)}));
-      else if(action==='post_hold')confirmBox(button.textContent,`<p>${esc(p.name)} · ${esc(p.post||'')}</p>`,'确认',()=>forecastRun({...base,line:p.line,i:p.postIndex,on:!p.postHold,reason:'现场持续定岗'}));
-      else if(action==='pool')forecastChoosePool(p,outsideKind(p)==='病假'?'rest':'pending');
-      else confirmBox(button.textContent,`<p>${esc(p.name)}</p>`,'确认',()=>forecastRun(base));
+      else if(action==='post_hold'){
+        const title=p.postHold?'取消持续定岗':'设置持续定岗';
+        const hold={...base,line:p.line,i:p.postIndex,on:!p.postHold,person_context:context,expected_hold:p.postHold??null};
+        if(!p.postHold)hold.reason='现场持续定岗';
+        confirmBox(title,`<p>${esc(p.name)} · ${esc(p.post||'')}</p>`,'确认',()=>forecastRun(hold),{lockWhileSubmitting:true});
+      }
+      else if(action==='pool')forecastChoosePool(p,outsideKind(p)==='病假'?'rest':'pending',{allowAway:false});
+      else if(action==='away'){
+        const onPost=p.state==='onpost';
+        formBox('出圈',`<p>${esc(p.name)}</p>${onPost?'<p class="field-hint">接替人员到岗后出圈。</p>':''}${forecastAwayReasonField()}`,
+          v=>forecastRun({...base,reason:v.reason,person_context:context}),{okText:onPost?'确认等待接替':'确认出圈'});
+      }
+      else if(action==='back')confirmBox('回圈',`<p>${esc(p.name)} · 回圈后休息15分钟</p>`,'确认回圈',
+        ()=>forecastRun({...base,person_context:context}),{lockWhileSubmitting:true});
+      else if(action==='sick')confirmBox('登记病假',`<p>${esc(p.name)}</p>${p.state==='onpost'?'<p>接替人员到岗后休病假。</p>':''}`,
+        '确认',()=>forecastRun({...base,person_context:context}),{lockWhileSubmitting:true});
     });
-  });
+  },cancel);
 }
 async function forecastRun(body){try{await forecastSend(body);return true;}catch(error){toast(error.message,true);return false;}}
 async function forecastSavePostName(key,original,name){
@@ -392,6 +539,14 @@ function forecastPoolMove(p,pool,form,values,context=null){
     body.person_context=context??forecastPersonContext(p);
   }
   const destination=`<p>${esc(p.name)} → ${esc(FORECAST_POOL_LABELS[pool])}</p>`;
+  if(pool==='away'){
+    if(!values){
+      formBox('确认移入人员池',destination+forecastAwayReasonField(),
+        v=>forecastRun({...body,reason:v.reason}),{okText:'确认移动'});
+      return false;
+    }
+    body.reason=values.reason;
+  }
   confirmBox(repeat?'再次进入吃饭区':'确认移入人员池',
     destination+(repeat?'<p>此人已进过吃饭区，是否继续？</p>':''),repeat?'继续':'确认移动',
     ()=>forecastRun(body),{warn:repeat,returnToForm:form,lockWhileSubmitting:true});

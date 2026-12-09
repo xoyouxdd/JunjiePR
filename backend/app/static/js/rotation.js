@@ -57,6 +57,7 @@ function openTab() {
   if (tab === 'roster' && !view.roster) loadRoster(view.rosterDate || RT.data.clock.date);
   if (tab === 'settings') loadSettings();
   RT.render();
+  if (tab === 'roster') void loadRosterUploadHistory();
 }
 
 // ---------------------------------------------------------------- 看板
@@ -526,6 +527,54 @@ function rosterList() {
         <div class="rt-scroll tall"><table class="rt-table"><thead><tr><th>工号</th><th>姓名</th><th>班次原文</th><th>解析</th></tr></thead><tbody>${r.people.map(p => `<tr><td>${esc(p.employee_no)}</td><td>${rosterPersonName(p)}</td><td>${esc(p.cell)}</td><td>${kindName[p.kind] || ''}${p.label ? `：${esc(p.label)}` : ''}</td></tr>`).join('')}</tbody></table></div>` : `<p class="field-hint">${esc(r.date)} 没有名单。</p>`) : ''}`;
 }
 
+let rosterUploadPage = { items: [], next_before_id: null };
+let rosterUploadBefore = null;
+let rosterUploadHistoryRequest = 0;
+
+function renderRosterUploadHistory() {
+  if (tab !== 'roster') return;
+  const panel = $app.querySelector('[data-roster-upload-history]');
+  if (!panel) return;
+  const { items, next_before_id: next } = rosterUploadPage;
+  panel.querySelector('[data-upload-history-table]').innerHTML = items.length ? `<table class="rt-table">
+    <thead><tr><th scope="col">上传人</th><th scope="col">上传时间</th><th scope="col">班表名称</th><th scope="col">班表日期</th></tr></thead>
+    <tbody>${items.map(item => `<tr>
+      <td>${esc(item.uploaded_by_name || '未记录')}</td>
+      <td><time datetime="${esc(item.uploaded_at)}">${esc(item.uploaded_at.replace('T', ' '))}</time></td>
+      <td>${esc(item.file_name || '未记录')}</td>
+      <td>${esc(item.start_date)}${item.start_date !== item.end_date ? ` 至 ${esc(item.end_date)}` : ''}</td>
+    </tr>`).join('')}</tbody></table>` : '';
+  panel.querySelector('[data-upload-history-status]').textContent = items.length ? '' : '暂无上传记录。';
+  panel.querySelector('[data-upload-history-latest]').hidden = rosterUploadBefore === null;
+  panel.querySelector('[data-upload-history-older]').hidden = next === null;
+  panel.querySelector('[data-upload-history-retry]').hidden = true;
+}
+
+async function loadRosterUploadHistory(before = null) {
+  const panel = tab === 'roster' ? $app.querySelector('[data-roster-upload-history]') : null;
+  if (!panel) return;
+  const request = ++rosterUploadHistoryRequest;
+  const status = panel.querySelector('[data-upload-history-status]');
+  const buttons = panel.querySelectorAll('button');
+  status.textContent = '正在加载上传记录…';
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    const page = await rtApi('/api/rotation-board/roster/uploads' + (before === null ? '' : `?before_id=${before}`));
+    if (request !== rosterUploadHistoryRequest) return;
+    rosterUploadPage = page;
+    rosterUploadBefore = before;
+    renderRosterUploadHistory();
+  } catch (error) {
+    if (request !== rosterUploadHistoryRequest) return;
+    status.textContent = `上传记录加载失败。${error.message}`;
+    const retry = panel.querySelector('[data-upload-history-retry]');
+    retry.hidden = false;
+    retry.onclick = () => loadRosterUploadHistory(before);
+  } finally {
+    if (request === rosterUploadHistoryRequest) buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
 function rosterView() {
   return `<section class="panel"><h2>上传名单</h2>
     <p class="field-hint">支持 ZTP 周班表，或标准模板（列：工号、姓名、日期、班次、备注；班次如 07:15-16:15）。按天上传会覆盖按周上传的同一天。以班表为准加入轮岗，跨圈直接识别；账号异常集中确认加入或跳过，未注册人员建立独立轮岗身份。</p>
@@ -535,7 +584,17 @@ function rosterView() {
       <label><input type="radio" name="scope" value="day"> 按天</label>
       <label>日期（按天时）<input type="date" name="date"></label>
       <button type="submit" class="primary">上传</button>
-    </form></section>
+    </form>
+    <section class="rt-roster-upload-history" data-roster-upload-history aria-labelledby="rtRosterUploadHistoryTitle">
+      <h3 id="rtRosterUploadHistoryTitle">上传记录</h3>
+      <p class="field-hint rt-upload-history-status" role="status" data-upload-history-status></p>
+      <div data-upload-history-table></div>
+      <div class="rt-row rt-upload-history-nav">
+        <button type="button" class="secondary" data-upload-history-latest hidden>返回最新</button>
+        <button type="button" class="secondary" data-upload-history-older hidden>查看更早记录</button>
+        <button type="button" class="secondary" data-upload-history-retry hidden>重试</button>
+      </div>
+    </section></section>
     <section class="panel" data-roster-list>${rosterList()}</section>`;
 }
 
@@ -559,6 +618,10 @@ function showRosterUploadError(error) {
 }
 
 function bindRoster() {
+  const history = $app.querySelector('[data-roster-upload-history]');
+  history.querySelector('[data-upload-history-latest]').onclick = () => loadRosterUploadHistory();
+  history.querySelector('[data-upload-history-older]').onclick = () => loadRosterUploadHistory(rosterUploadPage.next_before_id);
+  renderRosterUploadHistory();
   const form = document.getElementById('rosterForm');
   form.onsubmit = async event => {
     event.preventDefault();
@@ -571,7 +634,7 @@ function bindRoster() {
         const out=await rtApi('/api/rotation-board/roster/upload',{method:'POST',body:data,timeoutMs:120000});
         const staleDates=out.stale_draft_dates||[];
         toast(staleDates.length?`班表已导入。${staleDates.join('、')} 的旧预排已过期，请到「每日班表」重新生成。`:`已导入 ${out.start_date}${out.end_date!==out.start_date?` 至 ${out.end_date}`:''}，共 ${out.entry_count} 条`);
-        form.reset();await RT.load();await loadRoster(out.start_date);return true;
+        form.reset();void loadRosterUploadHistory();await RT.load();await loadRoster(out.start_date);return true;
       }catch(error){showRosterUploadError(error);return false;}
     };
     try {
@@ -661,7 +724,7 @@ function lateShiftSettings(config) {
         `<option value="${seconds}" ${selected[index]===seconds?'selected':''}>${esc(forecastClock(seconds/60))} · ${count}人</option>`).join('')
     }</select></label>`).join('');
   return `<section class="panel"><h2>晚班继续轮岗</h2>
-    <p class="field-hint">${esc(config.date)} · 默认选择当天开班时间最晚的两个批次。可从当日班表手动选择最多 4 个开班时间。</p>
+    <p class="field-hint">${esc(config.date)} · 默认选择当天开班最晚的 3 个班次，每个班次至少 2 人。可从当日班表手动选择最多 4 个开班时间。</p>
     <form id="lateShiftForm" class="rt-form-grid">${fields}
       <div class="rt-row"><button type="submit" class="primary" ${config.options.length?'':'disabled'}>保存当日班时</button>
       <button type="button" class="secondary" data-late-default ${config.selected===null?'disabled':''}>恢复默认</button></div>
@@ -889,27 +952,19 @@ $app.addEventListener('submit', async event => {
 async function confirmPersonalDeparture(person) {
   if (confirmationBlocked() || !person.canDepart) return;
   const token=person.confirmationTokens.depart;
-  const send=async task=>{
-    if(confirmationBlocked())return false;
-    if(RT.data.person?.confirmationTokens?.depart!==token)return true;
-    RT.submitting=true;
-    storePendingConfirmation({token,pid:person.pid,date:RT.data.clock.date});
-    try{
-      const result=await rtPost('/api/rotation-board/me/act',{action:'depart',pid:person.pid,
-        confirmation_token:token,expected_line:task?.line||person.assign?.line,
-        expected_push7:task?.push7Route??null,expected_opening:task?.openingRoute??null,
-        expected_kind:task?.kind,expected_route:task?.routeSignature??null});
-      storePendingConfirmation(null);
-      if(result.line_changed){
-        confirmBox('接替路线已改变，请重新确认',workflowComparison({task:result.task}),'确认上岗',()=>send(result.task),{lockWhileSubmitting:true});
-        return true;
-      }
-      toast('已确认上岗，请按路线执行');
-      return true;
-    }catch(error){if(!error.uncertain)storePendingConfirmation(null);toast(error.message,true);return false;}
-    finally{RT.submitting=false;scheduleLoad();}
-  };
-  await send(person.task);
+  if(RT.data.person?.confirmationTokens?.depart!==token)return;
+  const task=person.task;
+  RT.submitting=true;
+  storePendingConfirmation({token,pid:person.pid,date:RT.data.clock.date});
+  try{
+    const result=await rtPost('/api/rotation-board/me/act',{action:'depart',pid:person.pid,
+      confirmation_token:token,accept_latest_route:true,expected_line:task?.line||person.assign?.line,
+      expected_push7:task?.push7Route??null,expected_opening:task?.openingRoute??null,
+      expected_kind:task?.kind,expected_route:task?.routeSignature??null});
+    storePendingConfirmation(null);
+    if(!showDepartureReceipt(result.result))toast('上岗结果待核对，请查看最新安排',true);
+  }catch(error){if(!error.uncertain)storePendingConfirmation(null);toast(error.message,true);}
+  finally{RT.submitting=false;scheduleLoad();}
 }
 
 $app.addEventListener('click', event => {
@@ -922,7 +977,7 @@ $app.addEventListener('click', event => {
     if(receipt?.task){
       const p=RT.data.person;
       const adjusted=p?.line!==receipt.line||p?.post!==receipt.post||p?.confirmationSequence!==receipt.sequence;
-      openModal(`<h3>本次已确认推岗路线</h3>${adjusted?'<p role="alert">安排已调整，请核对当前岗位及现场最新指令。以下为本次已确认路线。</p>':''}${workflowComparison({task:receipt.task})}<button type="button" class="secondary" data-close>关闭</button>`);
+      openModal(`<h3>本次已确认推岗路线</h3>${adjusted?'<p role="alert">安排已调整，请核对当前岗位及现场最新指令。以下为本次已确认路线。</p>':''}${RotationTaskPresentation.departureReceipt(receipt)}<button type="button" class="secondary" data-close>关闭</button>`);
     }
     return;
   }

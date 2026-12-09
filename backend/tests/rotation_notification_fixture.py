@@ -111,7 +111,7 @@ def trigger():
 
 
 @app.post('/__fixture/prepare-refresh-load')
-def prepare_refresh_load():
+def prepare_refresh_load(ready_count: int = 2):
     if not os.environ.get('FZ_ROTATION_REFRESH_LOAD'):
         return {'ready': False}
     prepare()
@@ -126,9 +126,9 @@ def prepare_refresh_load():
                 pid = '9710000' if i == 0 else f'9721{i:04}'
                 p = eng.P[pid]
                 p.pop('batchCheckedInFor', None)
-                if i < 6:
+                if i < max(6, ready_count):
                     p.update(start=435, role='rotation', manualPaused=False, exception=None)
-                    F.pool(eng, pid, 'rest', Clock.minute, 'test', remaining=0 if i < 2 else 2.55)
+                    F.pool(eng, pid, 'rest', Clock.minute, 'test', remaining=0 if i < ready_count else 2.55)
                 else:
                     p.update(start=945)
             for line in state['lines'][:2]:
@@ -164,5 +164,49 @@ def push_to_rest():
     return {'pending': True}
 
 
+def confirmation_metrics(app):
+    from contextvars import ContextVar
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    from app.rotation import forecast
+
+    request_metrics = ContextVar('request_metrics', default=None)
+    confirmation_plan = forecast.confirmation_plan
+
+    @event.listens_for(Engine, 'before_cursor_execute')
+    def count_sql(*_):
+        if (metrics := request_metrics.get()) is not None:
+            metrics['sql'] += 1
+
+    def count_plans(*args, **kwargs):
+        if (metrics := request_metrics.get()) is not None:
+            metrics['plans'] += 1
+        return confirmation_plan(*args, **kwargs)
+
+    forecast.confirmation_plan = count_plans
+
+    async def measured(scope, receive, send):
+        if scope['type'] != 'http' or scope['path'] != '/api/rotation-board/me/act':
+            return await app(scope, receive, send)
+        metrics = {'sql': 0, 'plans': 0}
+        token = request_metrics.set(metrics)
+
+        async def add_headers(message):
+            if message['type'] == 'http.response.start':
+                _, queue_ms = scope.get('rotation_queue', ('confirm', 0))
+                metrics['queue-ms'] = round(queue_ms, 3)
+                message.setdefault('headers', []).extend(
+                    (f'x-fixture-{name}'.encode(), str(value).encode()) for name, value in metrics.items())
+            await send(message)
+
+        try:
+            await app(scope, receive, add_headers)
+        finally:
+            request_metrics.reset(token)
+
+    return measured
+
+
 import uvicorn
-uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')
+uvicorn.run(confirmation_metrics(app) if os.environ.get('FZ_ROTATION_CONFIRM_BENCHMARK') else app,
+            host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')

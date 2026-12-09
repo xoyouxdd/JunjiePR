@@ -459,6 +459,13 @@ function storePendingConfirmation(value) {
   renderSyncStatus();
 }
 
+function showDepartureReceipt(receipt) {
+  const content=RotationTaskPresentation.departureReceipt(receipt);
+  if(!content)return false;
+  openModal(`<h3>已确认上岗</h3>${content}<div class="modal-actions"><button type="button" class="primary" data-close>关闭</button></div>`);
+  return true;
+}
+
 async function checkPendingConfirmation() {
   if (!RT.pendingConfirmation || RT.submitting || RT.checkingConfirmation) return;
   if (screenRotation && RT.data?.day?.readOnly) {
@@ -481,7 +488,7 @@ async function checkPendingConfirmation() {
     const api = screenRotation ? rotationScreenApi : '/api/rotation-board';
     const out = await rtApi(`${api}/confirmation?token=${encodeURIComponent(pending.token)}&date=${encodeURIComponent(pending.date)}`);
     storePendingConfirmation(null);
-    toast(out.result?.status==='waiting'?'已核实本人安排确认，仍在等待同行人':out.result?.status==='superseded'?'此前同行安排已调整，请查看最新任务':out.confirmed ? '已核实：确认成功，画面已同步' : '本次未确认，请查看最新安排后重新确认', !out.confirmed);
+    if(!showDepartureReceipt(out.result))toast(out.result?.status==='waiting'?'已核实本人安排确认，仍在等待同行人':out.result?.status==='superseded'?'此前同行安排已调整，请查看最新任务':out.confirmed ? '已核实：确认成功，画面已同步' : '本次未确认，请查看最新安排后重新确认', !out.confirmed);
     await RT.load();
   } catch (_) { /* Keep unresolved operations blocked until connectivity returns. */ }
   finally { RT.checkingConfirmation = false; }
@@ -602,7 +609,8 @@ if(receiptSession!==undefined){
 function connectLive() {
   let poll = null;
   try { RT.pendingConfirmation = JSON.parse(sessionStorage.getItem(formalRotation?'formalRotation.pendingConfirmation':'rotation.pendingConfirmation') || 'null'); } catch (_) { /* No persisted request. */ }
-  const startPolling = () => { if (!poll) poll = setInterval(scheduleLoad, 5000); };
+  const pollVisible = () => { if (!document.hidden && !RT.loading) scheduleLoad(); };
+  const startPolling = () => { if (!poll) poll = setInterval(pollVisible, 5000); };
   if (!window.EventSource) { RT.sync = 'polling'; startPolling(); renderSyncStatus(); checkPendingConfirmation(); return; }
   const stream = screenRotation ? `${rotationScreenApi}/stream` : `/api/rotation-board/stream${personalRotation?'?personal=1':''}`;
   const source = new EventSource(portalPath(stream));
@@ -614,10 +622,16 @@ function connectLive() {
     renderSyncStatus();
     scheduleLoad();
   };
-  source.onmessage = () => { RT.sync = 'live'; scheduleLoad(); if (poll) { clearInterval(poll); poll = null; } };
+  source.onmessage = event => {
+    RT.sync = 'live';
+    const version = Number(event.data);
+    // Personal streams use epoch:personVersion; board/screen versions are global.
+    if (!Number.isFinite(version) || !RT.data || version > Number(RT.data.version)) scheduleLoad();
+    if (poll) { clearInterval(poll); poll = null; }
+  };
   source.onerror = () => { RT.sync = 'offline'; renderSyncStatus(); startPolling(); };
   // Check the channel and request result even when no employee changes state.
-  setInterval(scheduleLoad, 15000);
+  setInterval(pollVisible, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleLoad(); });
   window.addEventListener('online', scheduleLoad);
   window.addEventListener('offline', () => { RT.sync = 'offline'; renderSyncStatus(); });

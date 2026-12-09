@@ -1,11 +1,12 @@
 """Rotation transactions against an isolated SQLite database; no app startup."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import asyncio
 import json
 from pathlib import Path
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -98,6 +99,104 @@ def live(rotation):
     draft(rotation)
     with rotation.factory() as db:
         S.do_draft_action(db, rotation.attraction_id, "test", {"action": "publish", "date": DAY})
+
+
+def test_committed_displays_read_while_writer_lock_is_held(formal_rotation):
+    rotation = formal_rotation
+    live(rotation)
+    finished = Event()
+    views = []
+
+    def displays():
+        try:
+            with rotation.factory() as db:
+                views.extend(S.committed_display_payload(db, rotation.attraction_id, screen=screen)
+                             for screen in (False, True))
+        finally:
+            finished.set()
+
+    thread = Thread(target=displays)
+    with rotation.runtime.lock:
+        thread.start()
+        completed_during_write = finished.wait(3)
+    thread.join(timeout=5)
+    assert completed_during_write
+    board, screen = views
+    assert board['version'] == screen['version'] == rotation.runtime.version
+    assert board['day']['forecastSnapshot'] == screen['day']['forecastSnapshot']
+
+
+def test_displays_share_the_same_projection_during_concurrent_reads(formal_rotation, monkeypatch):
+    rotation = formal_rotation
+    live(rotation)
+    together = Barrier(2, timeout=5)
+    previews_started = Event()
+    release_previews = Event()
+    cache = S._read_projection_cache
+    project = S._project_live_view
+    previews = F.closure_previews
+    calculations = []
+
+    def simultaneous_cache(*args, **kwargs):
+        result = cache(*args, **kwargs)
+        together.wait()
+        return result
+
+    def count_project(*args, **kwargs):
+        calculations.append(1)
+        return project(*args, **kwargs)
+
+    def paused_previews(*args, **kwargs):
+        previews_started.set()
+        assert release_previews.wait(5)
+        return previews(*args, **kwargs)
+
+    def display(screen):
+        with rotation.factory() as db:
+            return S.committed_display_payload(db, rotation.attraction_id, screen=screen)
+
+    monkeypatch.setattr(S, '_read_projection_cache', simultaneous_cache)
+    monkeypatch.setattr(S, '_project_live_view', count_project)
+    monkeypatch.setattr(F, 'closure_previews', paused_previews)
+    with ThreadPoolExecutor(max_workers=2) as reads:
+        board_read = reads.submit(display, False)
+        screen_read = reads.submit(display, True)
+        try:
+            assert previews_started.wait(5)
+            screen = screen_read.result(timeout=5)
+        finally:
+            release_previews.set()
+        board = board_read.result(timeout=5)
+    assert len(calculations) == 1
+    assert board['day']['forecastSnapshot'] == screen['day']['forecastSnapshot']
+    assert 'exceptionReports' in board['day']
+    assert 'exceptionReports' not in screen['day']
+    assert board['day']['closurePreviews']
+    assert screen['day']['closurePreviews'] == {}
+
+
+def test_context_uses_effective_upload_and_own_identity(formal_rotation):
+    from app.rotation.participation import RosterIdentity, contexts
+
+    rotation = formal_rotation
+    person = '9700001'
+    with rotation.factory() as db:
+        circle = db.get(v2_models.Attraction, rotation.attraction_id)
+        circle.active = circle.employee_circle = True
+        db.commit()
+        roster = {'people': {person: {'name': '测试员工', 'type': '', 'mark': ''}},
+                  'days': {DAY: {person: '07:15-16:15'}}, 'hours': {}}
+        S.save_roster(db, circle.id, roster, scope='week', file_name='周班表.xlsx',
+                      uploader_id=None, uploader_name='测试')
+        assert contexts(db, person, DAY) == []  # An older day upload still takes precedence.
+        upload = S.save_roster(db, circle.id, roster, scope='day', file_name='新日班表.xlsx',
+                              uploader_id=None, uploader_name='测试')
+        db.add(RosterIdentity(upload_id=upload.id, employee_no=person, name='测试员工',
+                              metadata_json='{"cross_circle":true}'))
+        db.commit()
+        assert contexts(db, person, DAY) == [
+            {'id': circle.id, 'name': circle.name, 'metadata': {'cross_circle': True}},
+        ]
 
 
 def snapshot(rotation):

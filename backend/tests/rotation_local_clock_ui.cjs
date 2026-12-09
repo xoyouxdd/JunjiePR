@@ -64,12 +64,10 @@ async function main(){try{
     const personal=await member.newPage();personal.on('pageerror',e=>errors.push(e.message));
     await personal.goto(base+'/?view=actionCenter');
     await personal.locator('[data-rotation-task=depart]').click();
-    // A later forecast may now select a different actual line while earlier
-    // people remain unconfirmed. Preserve the required second confirmation.
-    const changed=personal.getByRole('dialog',{name:'线路已改变，请重新确认',exact:true});
-    await Promise.race([changed.waitFor(),personal.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor()]);
-    if(await changed.isVisible())await changed.locator('[data-modal-confirm]').click();
-    await personal.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor();
+    const receipt=personal.getByRole('dialog',{name:'已确认上岗',exact:true});
+    await receipt.locator('[data-departure-receipt] .rt-boarding-route').waitFor();
+    await receipt.getByRole('button',{name:'关闭',exact:true}).click();
+    await personal.locator('[data-formal-rotation-todo]').getByText('已手动确认，请出发',{exact:true}).waitFor();
     assert.equal((await ok(await member.request.get(base+'/api/rotation-board/me'))).person.state,'onpost');
     assert.notEqual((await state()).day.persons.find(p=>p.pid===ids[1]).state,'onpost');
     // Screen reads the same paused backend clock, using its normal login.

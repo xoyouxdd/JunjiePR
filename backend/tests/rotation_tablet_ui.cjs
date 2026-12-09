@@ -32,7 +32,12 @@ function fixture(){
     assign:{line:['A1','C2','D1'][i%3],departAt:480,why:'正常轮岗'},
   });
   for(let i=0;i<14;i++)person('walkback',{pid:`waiting-${i}`,walkbackSince:475-i,after:'rest',mealEligible:i%2===0});
-  for(let i=15;i>=0;i--)person('rest',{pid:`rest-${i}`,name:`休息伙伴 ${i+1}`,readyAt:484+i,assign:i%3===0?{line:'B1',mode:'push',departAt:484+i}:null});
+  const samples=[['王晓峰','off'],['陆燕','opening'],['欧阳明远','out'],['司马若云清','sick']];
+  for(let i=15;i>=0;i--){
+    const [name,kind]=samples[i]||[`休息伙伴 ${i+1}`];
+    const assign=kind||i%3===0?{line:'B1',kind:kind||'push',mode:'push',departAt:484+i}:null;
+    person('rest',{pid:`rest-${i}`,name,readyAt:484+i,assign,breakKind:i===2?'meal_rest':'rest'});
+  }
   for(let i=5;i>=0;i--)person('meal',{pid:`meal-${i}`,name:`餐休伙伴 ${i+1}`,readyAt:506+i*3});
   person('done',{pid:'sick',name:'病假测试',leaveReason:'病假'});
   person('away',{pid:'outside',name:'出圈测试',away:{reason:'专项任务'}});
@@ -251,7 +256,7 @@ async function main(){
     assert.equal(await pool('rest').locator('[data-f-board]').count(),5);
     assert.equal(await page.locator('[data-f-board]').count(),5);
     assert.equal(await pool('rest').locator('[data-f-board]').first().getAttribute('data-f-board'),'priority-4');
-    assert.equal(await pool('rest').locator('[data-f-board="priority-0"]').innerText(),'上岗 180s');
+    assert.equal((await pool('rest').locator('[data-f-board="priority-0"]').innerText()).replace(/\s+/g,' '),'上岗 180s');
     assert.equal(await pool('pending').locator('[data-f-arrive]').count(),14);
     assert.equal(await pool('pending').locator('[data-f-arrive]').first().getAttribute('data-f-arrive'),'waiting-13');
     assert.equal(await pool('checkin').count(),0);
@@ -265,17 +270,43 @@ async function main(){
     await page.evaluate(()=>RT.render());
     assert(await checkInAction.isVisible());
     assert.equal(await pool('rest').locator('[data-f-check-in]').count(),1);
-    assert(await pool('rest').getByText('休息伙伴 1',{exact:true}).isVisible());
-    assert.match(await pool('meal').locator('.rt-chip').first().innerText(),/餐休伙伴 1\b/);
-    assert(await pool('exception').getByText('上岗超时测试',{exact:true}).isVisible());
+    const restNames=pool('rest').locator('.rt-screen-person-name');
+    const samples=['王晓峰','陆燕','欧阳明远','司马若云'];
+    const sampleCards=samples.map(name=>pool('rest').locator('.rt-chip').filter({has:page.getByText(name,{exact:true})}));
+    const nameSizes=await Promise.all(sampleCards.map(card=>card.locator('.rt-screen-person-name').evaluate(el=>parseFloat(getComputedStyle(el).fontSize))));
+    assert.equal(nameSizes[0],nameSizes[1]);
+    assert.equal(nameSizes[2],nameSizes[3]);
+    assert(nameSizes[2]<nameSizes[0]);
+    assert.equal(await restNames.filter({hasText:'司马若云'}).getAttribute('title'),'司马若云清');
+    for(const [i, label] of ['推下班','加岗','推出圈','推病假'].entries()){
+      const card=sampleCards[i];
+      assert.equal(await card.locator('.rt-go').innerText(),'预计 B1');
+      assert.equal(await card.locator('.rt-screen-task-badge').innerText(),label);
+      assert(await card.evaluate(element=>{
+        const size=()=>[element.getBoundingClientRect().width,element.getBoundingClientRect().height].join(' ');
+        const before=size(),badge=element.querySelector('.rt-screen-task-badge'),time=element.querySelector('.rt-screen-person-end');
+        const name=element.querySelector('.rt-screen-person-name'),line=element.querySelector('.rt-go');
+        const range=document.createRange();range.selectNodeContents(name);
+        const fits=range.getBoundingClientRect().right<=time.getBoundingClientRect().left+1
+          &&line.getBoundingClientRect().right<=badge.getBoundingClientRect().left+1
+          &&badge.getBoundingClientRect().right<=element.querySelector('.rt-screen-assignment').getBoundingClientRect().right+1
+          &&getComputedStyle(name).textOverflow==='clip';
+        badge.hidden=true;
+        const sameSize=size()===before;
+        badge.hidden=false;
+        return fits&&sameSize;
+      }),`${width}: ${label} must fit without changing the card size`);
+    }
+    assert.match(await pool('meal').locator('.rt-chip').first().innerText(),/餐休伙伴/);
+    assert(await pool('exception').getByText('上岗超时',{exact:true}).isVisible());
     assert.equal(await pool('exception').locator('.rt-chip:visible').count(),4);
-    assert.match(await pool('exception').locator('.rt-chip').first().innerText(),/超时伙伴 3/);
+    assert(await pool('exception').locator('.rt-chip').first().getByText('超时伙伴',{exact:true}).isVisible());
     const exceptionBox=await pool('exception').boundingBox();
     assert(exceptionBox.y<=(await pool('rest').boundingBox()).y);
     assert(exceptionBox.y<=(await pool('meal').boundingBox()).y);
     const restBox=await pool('rest').boundingBox();
     assert(restBox.y+restBox.height<=(await pool('meal').boundingBox()).y,`${width}: rest must appear above the meal pool`);
-    for(const [region,name] of [['away','病假测试'],['away','出圈测试'],['away','OJT测试']]){
+    for(const [region,name] of [['away','病假测试'],['away','出圈测试'],['away','OJT测']]){
       assert.equal(await pool(region).getByText(name,{exact:true}).count(),1);
       assert.equal(await page.locator('.rt-pool').getByText(name,{exact:true}).count(),1);
     }
@@ -285,13 +316,13 @@ async function main(){
     const later=other.locator('.rt-shift-group').filter({hasText:'15:00–18:00'});
     assert.equal(await other.locator('.rt-shift-group').count(),2);
     assert.equal(await other.locator('.rt-shift-group[open]').count(),0);
-    assert.equal(await other.getByText('已下班测试',{exact:true}).isVisible(),false);
+    assert.equal(await other.getByText('已下班测',{exact:true}).isVisible(),false);
     await ended.locator('summary').click();
-    assert(await other.getByText('已下班测试',{exact:true}).isVisible());
-    assert.equal(await other.getByText('待到班测试',{exact:true}).isVisible(),false);
-    assert(await other.getByText('下班人员 46',{exact:true}).isVisible());
+    assert(await other.getByText('已下班测',{exact:true}).isVisible());
+    assert.equal(await other.getByText('待到班测',{exact:true}).isVisible(),false);
+    assert(await other.locator('[title="下班人员 46"]').isVisible());
     await later.locator('summary').click();
-    assert(await other.getByText('待到班测试',{exact:true}).isVisible());
+    assert(await other.getByText('待到班测',{exact:true}).isVisible());
     await ended.locator('summary').click();
     await later.locator('summary').click();
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${width}: horizontal overflow`);
@@ -408,10 +439,10 @@ async function main(){
       );
       RT.render();
     });
-    const unopened=page.locator('[data-f-pool="rest"] .rt-chip').filter({hasText:'待开始休息测试'});
+    const unopened=page.locator('[data-f-pool="rest"] .rt-chip').filter({has:page.locator('[title="待开始休息测试"]')});
     assert.match(await unopened.innerText(),/07:15 开始休息/);
     assert.equal(await unopened.locator('[data-f-check-in="waiting715"]').count(),1);
-    const pendingOP=pool('pending').locator('.rt-chip').filter({hasText:'待到班OP测试'});
+    const pendingOP=pool('pending').locator('.rt-chip').filter({has:page.locator('[title="待到班OP测试"]')});
     assert.match(await pendingOP.textContent(),/OP · 05:00到班/);
     assert.equal(await pendingOP.locator('button').count(),0);
     assert.deepEqual(await totals(),['41','30','2','1']);
@@ -476,10 +507,11 @@ async function main(){
       assert((await pool('away').locator('.rt-chip').first().boundingBox()).height<60,
         'An away card should not reserve space for an action button');
       const outsideCard=pool('away').locator('.rt-chip').filter({hasText:'出圈测试'}).filter({hasNotText:'待出圈测试'});
+      assert.equal(await restCard.locator('strong').textContent(),'欧阳沐辰');
+      assert.equal(await restCard.locator('strong').getAttribute('title'),longName);
+      assert.equal(await restCard.locator('.rt-go').textContent(),'预计 B1');
       for(const [line,value] of [
-        [restCard.locator('strong'),longName],
         [restCard.locator('.rt-name-row small:nth-child(3)'),longNote],
-        [restCard.locator('.rt-go'),'预计 B1 · '+longReason],
         [outsideCard.locator('.rt-sub'),'专项任务 '+longNote],
       ]){
         assert.equal(await line.textContent(),value);

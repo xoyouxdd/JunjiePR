@@ -8,10 +8,8 @@ from io import BytesIO
 import json
 import zipfile
 from typing import Literal
-from weakref import WeakKeyDictionary
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.routing import APIRoute
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from app.v2_auth import V2User, current_user
 from app.database.connection import SessionLocal, get_db
@@ -23,36 +21,10 @@ from app.rotation import forecast as F
 from app.rotation import records
 from app.rotation.access import RotationActor, ROTATION_ATTRACTION_NAME, rotation_attraction_id
 from app.rotation.namespace import runtime_for
+from app.rotation.request_lanes import RotationRoute, rotation_slot
 from app.rotation.roster import classify, parse_any
 from app.date_utils import parse_iso_date
 from app.routers.rotation_screen import can_manage_screen_accounts
-
-_request_gates = WeakKeyDictionary()
-
-
-def rotation_request_gates():
-    loop = asyncio.get_running_loop()
-    if loop not in _request_gates:
-        _request_gates[loop] = asyncio.Semaphore(4), asyncio.Semaphore(3)
-    return _request_gates[loop]
-
-
-class RotationRoute(APIRoute):
-    async def handle(self, scope, receive, send):
-        # Wait before resolving auth/database dependencies, and hold the slot
-        # until their cleanup ends. Four active requests leave pool headroom
-        # for the clock, exports and the rest of the app. SSE already uses
-        # short, released sessions rather than one per long-lived stream.
-        if scope['path'].endswith('/stream'):
-            return await super().handle(scope, receive, send)
-        gate, readers = rotation_request_gates()
-        if scope['method'] in ('GET', 'HEAD'):
-            # Refresh traffic may occupy three slots. Confirmations need a free slot.
-            async with readers, gate:
-                return await super().handle(scope, receive, send)
-        async with gate:
-            return await super().handle(scope, receive, send)
-
 
 router = APIRouter(prefix='/rotation-board', tags=['rotation-board'], route_class=RotationRoute)
 MANAGERS = {'SUPERVISOR', 'TA_SUPERVISOR', 'GSM', 'TA_GSM'}
@@ -87,11 +59,11 @@ def can_enter(user, db=None):
         return True
     if db is not None:
         from app.rotation.participation import contexts
-        if contexts(db,user.employee.employee_no):return True
+        if contexts(db,user.employee.employee_no,include_metadata=False):return True
     return False
 
 
-def formal_db(db: Session = Depends(get_db)):
+async def formal_db(db: Session = Depends(get_db)):
     # Authentication and formal operations share the request's connection.
     # Two independent sessions per request can exhaust the pool when many
     # phones poll together, before any request can release its auth session.
@@ -174,23 +146,27 @@ def whoami(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
 
 
 @router.get('/board')
-def board(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
+def board(request: Request, db: Session = Depends(formal_db)):
+    # Authenticate and read in the same worker so peak requests do not
+    # repeatedly queue for a worker between the permission check and the read.
+    user = staff(current_user(request, db), db)
     if not set(user.role_codes)&ROLES:raise HTTPException(403,'此身份只可使用本人轮岗待办')
     aid = board_attraction_id(db,user)
-    db.rollback()
-    data = call(S.board_payload, db, aid, committed_only=True)
-    data.update(attraction_id=aid, capabilities={**capabilities(user, db), 'can_maintain_week':can_maintain_week(db,user)},identity=identity(user))
-    if not capabilities(user)['can_manage']:
+    capabilities_view = {**capabilities(user, db), 'can_maintain_week': can_maintain_week(db, user)}
+    member_identity = identity(user)
+    data = call(S.committed_display_payload, db, aid)
+    data.update(attraction_id=aid, capabilities=capabilities_view, identity=member_identity)
+    if not capabilities_view['can_manage']:
         for key in ('roster','rosterDates','days','draft'): data.pop(key, None)
         data['settings']={'departEarly':data['settings']['departEarly']}
         if data['day']:
             data['day'].pop('exceptionReports', None)
-    if data['day'] and not capabilities(user)['can_operate']:
+    if data['day'] and not capabilities_view['can_operate']:
         for p in data['day']['persons']:
             tokens = p.pop('confirmationTokens', {})
-            if p['pid'] == user.employee.employee_no and 'resolve_exception' in tokens:
+            if p['pid'] == member_identity['employee_no'] and 'resolve_exception' in tokens:
                 p['confirmationTokens'] = {'resolve_exception': tokens['resolve_exception']}
-    return data
+    return JSONResponse(data)
 
 
 @router.get('/contacts')
@@ -226,26 +202,30 @@ def update_rotation_contacts(payload: contacts.ContactOrder, db: Session = Depen
 
 
 @router.get('/me')
-def me(attraction_id: int | None = None, db: Session = Depends(formal_db), user: V2User = Depends(staff)):
-    from app.rotation.participation import pending_formal_steps, personal_scope
+def me(request: Request, attraction_id: int | None = None, db: Session = Depends(formal_db)):
+    from app.rotation.participation import personal_scope
+    user = staff(current_user(request, db), db)
     member_no = user.employee.employee_no
+    home = user.employee.attraction_id
     member_identity = identity(user)
     member_capabilities = capabilities(user, db)
     db.rollback()
+    version = runtime_for(db).version
     # SQLite's legacy driver does not begin a transaction on SELECT. Pin a
     # committed read snapshot so a batch cannot split the state and notices.
     db.connection().exec_driver_sql("BEGIN")
     try:
         aid, choices = personal_scope(db, user, attraction_id)
-        data = call(S.committed_member_payload, db, aid, member_no)
-        data['rotation_todo_count'] = pending_formal_steps(db, member_no, user.employee.attraction_id,
-                                                          attraction_ids=[choice['id'] for choice in choices])
+        scopes = {choice['id'] for choice in choices}
+        if home:
+            scopes.add(home)
+        data = call(S.committed_member_payload, db, aid, member_no, todo_scopes=scopes)
     finally:
         db.rollback()
     member_identity['attraction_name'] = next(c['name'] for c in choices if c['id'] == aid)
-    data.update(capabilities=member_capabilities, identity=member_identity,
+    data.update(version=version, capabilities=member_capabilities, identity=member_identity,
                 attraction_id=aid, rotation_circles=choices)
-    return data
+    return JSONResponse(data)
 
 
 @router.get('/todo-count')
@@ -256,8 +236,9 @@ def todo_count(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
 
 
 @router.post('/me/act')
-def me_act(payload: dict, request: Request, db: Session = Depends(formal_db), user: V2User = Depends(staff)):
+def me_act(payload: dict, request: Request, db: Session = Depends(formal_db)):
     from app.rotation.participation import personal_scope
+    user = staff(current_user(request, db), db)
     if payload.get('group_confirm'):
         raise HTTPException(403,'个人待办只能确认本人到位，不能整组代确认')
     if employee_number(payload.get('pid',user.employee.employee_no)) != user.employee.employee_no:
@@ -290,7 +271,8 @@ def post_transfer_preview(payload: dict, db: Session = Depends(formal_db), user:
 
 
 @router.post('/act')
-def act(payload: dict, db: Session = Depends(formal_db), user: V2User = Depends(operator)):
+def act(payload: dict, request: Request, db: Session = Depends(formal_db)):
+    user = operator(staff(current_user(request, db), db))
     if not capabilities(user)['can_manage'] and payload.get('action') in ('set_close',):
         raise HTTPException(403, '此操作需要主管或经理权限')
     action = payload.get('action')
@@ -568,6 +550,12 @@ def roster(date: str, db: Session = Depends(formal_db), user: V2User = Depends(m
     return S.roster_summary(db,board_attraction_id(db,user),parse_iso_date(date).isoformat())
 
 
+@router.get('/roster/uploads')
+def roster_uploads(before_id: int | None = Query(None, gt=0), limit: int = Query(5, ge=1, le=50),
+                   db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    return S.roster_upload_history(db, board_attraction_id(db, user), before_id, limit)
+
+
 @router.post('/roster/upload')
 async def upload(file: UploadFile = File(...), scope: str = Form('week'), date: str = Form(''),
                  preview: bool = Form(False), expected_digest: str = Form(''),
@@ -576,7 +564,8 @@ async def upload(file: UploadFile = File(...), scope: str = Form('week'), date: 
     if not (file.filename or '').lower().endswith('.xlsx'): raise HTTPException(400,'请上传xlsx班表')
     content=await file.read(10*1024*1024+1)
     if not content or len(content)>10*1024*1024: raise HTTPException(400,'班表不能为空且不能超过10MB')
-    try: parsed=parse_any(BytesIO(content))
+    from starlette.concurrency import run_in_threadpool
+    try: parsed=await run_in_threadpool(parse_any, BytesIO(content))
     except (ValueError,KeyError,StopIteration,zipfile.BadZipFile) as exc: raise HTTPException(400,'班表无法识别') from exc
     import json
     try:
@@ -584,7 +573,6 @@ async def upload(file: UploadFile = File(...), scope: str = Form('week'), date: 
         if not isinstance(skip,list) or any(not isinstance(no,str) for no in skip):raise ValueError()
     except (ValueError,TypeError):raise HTTPException(400,'跳过人员列表无效')
     skip=[employee_number(no) for no in skip]
-    from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(_save_uploaded_roster, parsed, scope, date, preview, expected_digest, file.filename, db, user, confirm_exceptions, skip)
 
 
@@ -705,8 +693,8 @@ def record_people(q: str, start: str, end: str, db: Session = Depends(formal_db)
 
 @router.get('/person-insights')
 def person_insights(employee_no: str, start: str, end: str, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
-    from app.rotation.person_insights import payload
-    return call(payload, db, board_attraction_id(db, user), employee_number(employee_no), start, end)
+    from app.rotation.person_insights import read_isolated
+    return call(read_isolated, db, board_attraction_id(db, user), employee_number(employee_no), start, end)
 
 
 @router.get('/stream')
@@ -720,12 +708,11 @@ async def stream(request: Request, personal: bool = False):
             if not can_enter(fresh,db): raise HTTPException(403,'没有轮岗权限')
             return fresh.id, fresh.employee.employee_no if personal else board_attraction_id(db, fresh)
 
-    async def checked_identity():
-        gate, readers = rotation_request_gates()
-        async with readers, gate:
+    async def checked_identity(scope=None):
+        async with rotation_slot('signal', scope):
             return await run_in_threadpool(check_access)
 
-    identity = await checked_identity()
+    identity = await checked_identity(getattr(request, 'scope', None))
     async def events():
         last = None
         idle = 0

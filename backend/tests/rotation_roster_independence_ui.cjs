@@ -15,14 +15,24 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));let server,browser;
   const no=String(9740300+index),missing=String(9740310+index);
   assert((await context.request.post(base+'/api/login',{data:{employee_no:'9730020',password:'rotation-temp-fixture'}})).ok());
   await page.goto(base+'/rotation-board');await page.locator('[data-tab=roster]').click();
+  const history=page.getByRole('region',{name:'上传记录'});
+  if(index===0)await history.getByText('暂无上传记录。').waitFor();
   const file=await context.request.get(base+'/__fixture/roster?index='+index);
-  await page.locator('#rosterForm [type=file]').setInputFiles({name:'mixed-synthetic.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:await file.body()});
+  const fileName=`${name}-mixed-synthetic-roster-with-a-long-name.xlsx`;
+  await page.locator('#rosterForm [type=file]').setInputFiles({name:fileName,mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:await file.body()});
   await page.locator('#rosterForm [type=submit]').click();await page.locator('[data-include-exceptions]').waitFor();
+  assert.equal(await history.getByText(fileName,{exact:true}).count(),0);
   assert.match(await page.locator('#rtModal').innerText(),/账号停用/);assert.match(await page.locator('#rtModal').innerText(),/无登录账号/);
   await page.locator(`[data-exception-no="${missing}"]`).uncheck();
   for(const width of [320,390,430,768,1440]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,name+' exception modal overflow '+width);}
   const response=page.waitForResponse(async r=>r.url().endsWith('/api/rotation-board/roster/upload')&&!(await r.json()).preview);
   await page.locator('[data-include-exceptions]').click();const uploaded=await response;assert(uploaded.ok(),await uploaded.text());const result=await uploaded.json();assert.equal(result.entry_count,4);assert.deepEqual(result.skipped,[missing]);await page.locator('[data-include-exceptions]').waitFor({state:'detached'});
+  const record=history.locator('tbody tr').first();
+  await record.getByText(fileName,{exact:true}).waitFor();
+  const cells=await record.getByRole('cell').allTextContents();
+  assert.equal(cells[0],'合成员工9730020');assert.match(cells[1],/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.equal(cells[3],result.start_date);
+  for(const width of [320,390,768,1440]){await page.setViewportSize({width,height:900});assert.equal(await history.evaluate(el=>el.scrollWidth>el.clientWidth+1),false,name+' upload history overflow '+width);}
   const remark=page.locator('.rt-roster-name-remark').filter({hasText:'新人评估'});
   await remark.waitFor();
   assert(await remark.evaluate(el=>{

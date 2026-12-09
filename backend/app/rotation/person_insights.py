@@ -3,9 +3,14 @@ import base64
 from datetime import date, timedelta
 import json
 import math
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 import zlib
 
-from sqlalchemy import case, func, or_, select, true
+from sqlalchemy import case, create_engine, func, or_, select, true
+from sqlalchemy.orm import Session
 from app.employee_numbers import employee_number
 from app.rotation.namespace import tables_for
 from app.rotation.engine import ActionError
@@ -217,12 +222,14 @@ def summary(days):
                             + sum(r['minutes'] for d in days for r in d['fallback']))}
 
 
-def payload(db, aid, pid, start, end):
+def payload(db, aid, pid, start, end, *, as_of=None):
     from app.rotation import service as S
     a, b, previous = bounds(start, end)
     T = tables_for(db)
-    cfg = db.query(T.RotationConfig).filter_by(attraction_id=aid).first()
-    clock_day, now = S.clock_now(cfg) if cfg else (date.today().isoformat(), 0)
+    if as_of is None:
+        cfg = db.query(T.RotationConfig).filter_by(attraction_id=aid).first()
+        as_of = S.clock_now(cfg) if cfg else (date.today().isoformat(), 0)
+    clock_day, now = as_of
     observations, names, damaged = {}, {}, set()
     records = (db.query(T.RotationSnapshot.work_date, T.RotationSnapshot.minute, T.RotationSnapshot.payload)
                .filter(T.RotationSnapshot.attraction_id == aid, T.RotationSnapshot.work_date.between(previous.isoformat(), end))
@@ -295,3 +302,42 @@ def payload(db, aid, pid, start, end):
             'start': start, 'end': end, 'previous': [previous.isoformat(), (a - timedelta(days=1)).isoformat()],
             'summary': summary(selected), 'priorSummary': summary(prior),
             'lines': sorted(lines.values(), key=lambda l: l['line']), 'days': selected}
+
+
+def read_isolated(db, aid, pid, start, end):
+    """Run the snapshot scan outside the process that serves live rotation."""
+    from app.rotation import service as S
+
+    bounds(start, end)
+    bind = db.get_bind()
+    database = bind.url.database
+    if bind.dialect.name != 'sqlite' or not database or database == ':memory:' or bind.url.query.get('uri'):
+        return payload(db, aid, pid, start, end)
+    table = tables_for(db).RotationConfig
+    cfg = db.query(table).filter_by(attraction_id=aid).first()
+    as_of = S.clock_now(cfg) if cfg else (date.today().isoformat(), 0)
+    db.rollback()  # The auth session does not hold a connection during the scan.
+    request = [str(Path(database).resolve()), aid, pid, start, end, as_of, bool(db.info.get('rotation_formal'))]
+    output = subprocess.run(
+        [sys.executable, '-m', 'app.rotation.person_insights'],
+        cwd=Path(__file__).resolve().parents[2], input=json.dumps(request),
+        capture_output=True, encoding='utf-8', check=True,
+        creationflags=getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    return json.loads(output.stdout)
+
+
+def _serve_read():
+    database, aid, pid, start, end, as_of, formal = json.load(sys.stdin)
+    uri = Path(database).as_uri() + '?mode=ro'
+    engine = create_engine('sqlite://', creator=lambda: sqlite3.connect(uri, uri=True))
+    try:
+        with Session(engine, info={'rotation_formal': formal}) as db:
+            db.connection().exec_driver_sql('BEGIN')
+            json.dump(payload(db, aid, pid, start, end, as_of=as_of), sys.stdout)
+    finally:
+        engine.dispose()
+
+
+if __name__ == '__main__':
+    _serve_read()

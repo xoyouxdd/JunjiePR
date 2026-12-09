@@ -169,12 +169,16 @@ function workflow101Menu(key) {
   const people=day.persons.filter(person=>!fixedPeople.has(person.pid)&&!person.postHold&&['onpost','rest','ready','pending'].includes(person.state));
   const phonePlacement=forecastPhoneBoard()&&post.occ&&post.mode101.phase==='fixed'&&line.active&&post.open&&!post.hold;
   const title=post.mode101.phase==='fixed'?'101 岗位':'101 岗位待恢复';
+  const person=personOf(post.occ);
+  let savingMealMark=false;
   openModal(`<h3>${title}</h3><p>${esc(line.id)} · ${esc(post.name)}</p><div class="rt-actions">
+    ${forecastMealMarkButton(person,day)}
     ${post.occ?'<button type="button" class="secondary" data-mode101-goal>调整应到岗位</button>':''}
     ${phonePlacement?'<button type="button" class="secondary" data-mode101-swap>交换人员</button><button type="button" class="secondary" data-mode101-place>安排到岗位</button>':
       post.mode101.phase==='fixed'&&line.active&&post.open&&people.length&&!post.hold?'<button type="button" class="secondary" data-mode101-swap>更换人员</button>':''}
     ${post.manualHold&&post.occ?'<button type="button" class="secondary" data-mode101-release-hold>取消持续定岗</button>':''}
     <button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
+    bindForecastMealMark(host,person,day,value=>{savingMealMark=value;});
     const target=host.querySelector('[data-mode101-goal]');
     if(target)target.onclick=()=>formBox('调整应到岗位',
       `<label>应到岗位<select name="target">${targetOptions}<option value="" ${post.mode101.target===null?'selected':''}>待下线</option></select></label>
@@ -190,7 +194,7 @@ function workflow101Menu(key) {
     const hold=host.querySelector('[data-mode101-release-hold]');
     if(hold)hold.onclick=()=>confirmBox('取消持续定岗',`<p>${esc(post.name)}</p>`,'确认',
       ()=>forecastRun({action:'post_hold',line:line.id,i:index,pid:post.occ,on:false,expected_snapshot:snapshot}));
-  });
+  },()=>{if(!savingMealMark)closeModal();});
 }
 document.addEventListener('DOMContentLoaded',()=>{
   const host=document.getElementById('rtApp');if(!host)return;

@@ -34,7 +34,7 @@ def shift_counts(eng):
     return eng._forecast_shift_counts
 
 def default_late_shifts(counts):
-    return sorted(counts, reverse=True)[:2]
+    return sorted(start for start, count in counts.items() if count >= 2)[-3:]
 
 def late_shift(eng, p):
     selected = eng.S.get('lateShiftsByDay', {}).get(eng.d['date'])

@@ -14,7 +14,7 @@ from app.rotation.models import RotationDay, RotationRosterEntry, RotationSnapsh
 def capture_snapshot(db,attraction_id,state,settings,minute):
     RotationSnapshot = tables_for(db).RotationSnapshot
     if state.get('status') not in ('live','ended'):return
-    clean={k:v for k,v in state.items() if k not in ('initialDraft','initialSettings','confirmations','lastTick','dailyOpening','push7History','weeklyPlanSnapshotId')}
+    clean={k:v for k,v in state.items() if k not in ('initialDraft','initialSettings','confirmations','lastTick','dailyOpening','push7History','weeklyPlanSnapshotId','personNameMarks')}
     encoded=json.dumps({'state':clean,'settings':settings},ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
     digest=hashlib.sha256(encoded).hexdigest()
     db.flush()

@@ -109,10 +109,12 @@ async function ok(response){response=await response;assert(response.ok(),respons
   await ok(b.request.post(base+'/api/rotation-board/act',{data:{action:'break_time',pid,remaining:0}}));
   board=await ok(b.request.get(base+'/api/rotation-board/board'));
   const ready=board.day.persons.find(person=>person.pid===pid),task=ready.task;assert(ready.canDepart);
-  const body={action:'depart',pid,confirmation_token:ready.confirmationTokens.depart,expected_line:task.line,
+  const body={action:'depart',pid,confirmation_token:ready.confirmationTokens.depart,accept_latest_route:true,expected_line:task.line,
     expected_push7:task.push7Route??null,expected_opening:task.openingRoute??null,expected_kind:task.kind,expected_route:task.routeSignature};
   const confirmations=await Promise.all([ok(b.request.post(base+'/api/rotation-board/act',{data:body})),ok(s.request.post(base+'/api/rotation-screen/act',{data:body}))]);
   assert.equal(confirmations.filter(result=>result.duplicate).length,1);
+  assert.deepEqual(confirmations[0].result,confirmations[1].result);
+  assert(confirmations[0].result.task.routes.length);
   board=await ok(b.request.get(base+'/api/rotation-board/board'));
   assert.equal(board.day.lines.flatMap(line=>line.posts).filter(post=>post.occ===pid).length,1);
   await ps.waitForFunction(pid=>RT.data.day.persons.find(person=>person.pid===pid)?.state==='onpost',pid);

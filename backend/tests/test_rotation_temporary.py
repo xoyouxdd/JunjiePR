@@ -68,6 +68,40 @@ def register_temp(c,no='9730100',name='合成临时成员',day=None):
     return result
 
 
+def test_roster_upload_history_lists_committed_batches_in_board_scope():
+    path = '/api/rotation-board/roster/uploads'
+    first = (date.today() + timedelta(days=42)).isoformat()
+    last = (date.today() + timedelta(days=48)).isoformat()
+    rows = [['9730000', '合成员工9730000', day, '07:15-16:15', ''] for day in (first, last)]
+    content = book(rows)
+    with TestClient(app) as c:
+        ok(login(c))
+        before = ok(c.get(path))
+        week = {'file': ('合成周班表.xlsx', content)}
+        ok(c.post('/api/rotation-board/roster/upload', files=week, data={'scope': 'week', 'preview': 'true'}))
+        assert ok(c.get(path)) == before
+        ok(c.post('/api/rotation-board/roster/upload', files=week, data={'scope': 'week'}))
+        ok(c.post('/api/rotation-board/roster/upload', files={'file': ('合成单日班表.xlsx', content)},
+                  data={'scope': 'day', 'date': last}))
+        with SessionLocal() as db:
+            db.info['rotation_formal'] = True
+            foreign_board = db.query(Attraction.id).filter_by(name='矮人迷宫').scalar()
+            db.add(F.RotationRosterUpload(attraction_id=foreign_board, scope='day', start_date=last,
+                                          end_date=last, file_name='异圈.xlsx', uploaded_by_name='合成异圈'))
+            saved = db.query(F.RotationRosterUpload).filter_by(file_name='合成单日班表.xlsx').one()
+            uploaded_at = saved.created_at.isoformat(timespec='seconds')
+            db.commit()
+        latest = ok(c.get(path, params={'limit': 1}))
+        assert latest['items'] == [{'uploaded_by_name': '合成员工9730020', 'uploaded_at': uploaded_at,
+                                    'file_name': '合成单日班表.xlsx', 'start_date': last, 'end_date': last}]
+        older = ok(c.get(path, params={'before_id': latest['next_before_id']}))['items'][0]
+        assert (older['file_name'], older['start_date'], older['end_date']) == ('合成周班表.xlsx', first, last)
+        assert ok(c.get('/api/rotation-board/roster', params={'date': last}))['file_name'] == '合成单日班表.xlsx'
+        ok(c.post('/api/logout'))
+        ok(login(c, '9730000'))
+        assert c.get(path).status_code == 403
+
+
 def test_leading_zero_roster_and_login_reuse_the_same_temporary_identity():
     with TestClient(app) as manager:
         ok(login(manager,'09730020'))
@@ -326,9 +360,9 @@ def test_excel_formal_registration_takes_over_without_overwriting_rotation_data(
             assert m.adopted_employee_id==db.query(Employee).filter_by(employee_no='9730106').one().id
 
 
-def test_adoption_between_authentication_and_action_is_rejected():
+def test_adoption_between_authentication_and_action_is_rejected(monkeypatch):
     from app.rotation.temporary import current,adopt
-    from app.routers.rotation_board import me_act
+    from app.routers import rotation_board
     from starlette.requests import Request
     from fastapi import HTTPException
     with TestClient(app) as manager,TestClient(app) as c:
@@ -338,6 +372,7 @@ def test_adoption_between_authentication_and_action_is_rejected():
             'headers':[(b'cookie',(COOKIE+'='+c.cookies.get(COOKIE)).encode())]})
         with SessionLocal() as db:
             stale=current(db,request)
+        monkeypatch.setattr(rotation_board,'current_user',lambda request,db:stale)
         with SessionLocal() as db:
             m=db.query(T).filter_by(employee_no='9730107').one()
             e=Employee(employee_no=m.employee_no,name=m.name,attraction_id=m.attraction_id,is_active=True)
@@ -345,7 +380,7 @@ def test_adoption_between_authentication_and_action_is_rejected():
         with SessionLocal() as db:
             db.info['rotation_formal']=True
             with pytest.raises(HTTPException) as exc:
-                me_act({'action':'depart','confirmation_token':'0'*64},request,db,stale)
+                rotation_board.me_act({'action':'depart','confirmation_token':'0'*64},request,db)
             assert exc.value.status_code==401
 
 

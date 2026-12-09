@@ -7,7 +7,7 @@ import pytest
 from app.rotation import forecast as F, forecast_service as API, service as S
 from app.rotation import policies
 from app.rotation.models import RotationEvent, RotationNotice, RotationSegment
-from test_rotation_forecast import add_later_shifts, fixture, occupants
+from test_rotation_forecast import fixture, occupants
 from test_rotation_forecast_api import act, board, current, person, rotation, DAY
 
 
@@ -159,7 +159,7 @@ def test_batch_skips_protected_workers_and_rests_overflow(counts, expected):
 ])
 def test_batch_handoff_follows_original_worker_at_each_final_post(off, arrivals, headings):
     eng = batch_fixture((5,), len(arrivals))
-    add_later_shifts(eng.P, (900,))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: [810 * 60]}
     names = ('塔台', '上客一', '上协一', '下协一', '大出口')
     for post, name in zip(eng.line('A')['posts'], names):
         post['name'] = name
@@ -167,11 +167,13 @@ def test_batch_handoff_follows_original_worker_at_each_final_post(off, arrivals,
         eng.P[f'A{i}']['end'] = 809
     F.tick(eng, 809, advance_batches=True)
     notices = API.notices(eng, 809)
+    line_pushes = max(int(task[:-1]) for task in headings if task.endswith('推'))
     for i, (person, task) in enumerate(zip(reversed(arrivals), headings)):
         pid = f'late{arrivals.index(person):02}'
         result = API.batch_result_view(eng.P[pid]['batchResult'])
         title = f'A线 · {names[i]}' + (f' · {task}' if task else '')
         assert result['heading'] == title
+        assert result['linePushes'] == line_pushes
         assert result['instruction'].startswith(f'通知原{names[i]}的A{i}')
         assert notices[(pid, 'batch')][2] == f"{title}。{result['instruction']}"
         first_instruction = result['instruction'].split('。', 1)[0]
@@ -182,10 +184,17 @@ def test_batch_handoff_follows_original_worker_at_each_final_post(off, arrivals,
         else:
             assert first_instruction.endswith(f"去{names[i + int(task[0])]}")
 
+    for pid in (f'late{i:02}' for i in range(len(arrivals))):
+        eng.P[pid]['batchResult'].pop('linePushes')
+    for pid in (f'late{i:02}' for i in range(len(arrivals))):
+        old = eng.P[pid]['batchResult']
+        assert API.person_view(eng, eng.P[pid], 809, personal=True)['batchResult']['linePushes'] == line_pushes
+        assert 'linePushes' not in old
+
 
 def test_batch_handoffs_keep_personal_instructions_and_share_the_lines_shift_end_marker():
     eng = batch_fixture((5,), 2)
-    add_later_shifts(eng.P, (945, 975))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: []}
     names = ('塔台', '上客一', '上协一', '下协一', '大出口')
     for post, name in zip(eng.line('A')['posts'], names):
         post['name'] = name
@@ -270,7 +279,7 @@ def test_early_batch_leaves_direct_exit_on_post_until_shift_start():
 
 def test_batch_never_enters_a_deferred_closing_head():
     eng = batch_fixture((3,), 1)
-    add_later_shifts(eng.P, (945, 975))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: []}
     line = eng.line('A')
     line['posts'][0]['closeAt'] = '13:29'
     eng.P['A2']['end'] = 812
@@ -284,7 +293,7 @@ def test_batch_never_enters_a_deferred_closing_head():
 @pytest.mark.parametrize('early_batch', [False, True])
 def test_deferred_head_after_skipped_101_post_cannot_receive_newcomer(early_batch):
     eng = batch_fixture((4,), int(early_batch))
-    add_later_shifts(eng.P, (945, 975))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: []}
     line = eng.line('A')
     line['posts'][0]['mode101'] = {'phase': 'return', 'target': line['posts'][3]['key']}
     line['posts'][1]['closeAt'] = '13:29'
@@ -306,7 +315,7 @@ def test_deferred_head_after_skipped_101_post_cannot_receive_newcomer(early_batc
 ])
 def test_deferred_close_finishing_after_start_refreshes_the_batch_once(dispatch_at, scheduled_close, legacy_batch):
     eng = batch_fixture((5,), 1)
-    add_later_shifts(eng.P, (945, 975))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: []}
     line = eng.line('A')
     closing, opening = line['posts'][2], line['posts'][4]
     closing.update(closeAt='13:30')
@@ -398,7 +407,7 @@ def test_scheduled_withdrawal_updates_personal_batch_chain_without_redispatch(mo
 
 def test_batch_shift_end_marker_stays_on_the_affected_line():
     eng = batch_fixture((5, 5), 4)
-    add_later_shifts(eng.P, (945, 975))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: []}
     eng.P['A2']['end'] = 809
     F.tick(eng, 809, advance_batches=True)
 
@@ -423,7 +432,7 @@ def test_older_direct_shift_end_results_keep_the_shift_end_label():
 @pytest.mark.parametrize(('ready_at', 'delay_seconds'), [(809.5, 0), (809, 0), (809, 5)])
 def test_batch_uses_resting_workers_first_and_keeps_their_ready_time_for_standing(ready_at, delay_seconds):
     eng = batch_fixture((2, 3), 1)
-    add_later_shifts(eng.P, (900,))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: [810 * 60]}
     eng.P['resting'] = dict(eng.P['late00'], pid='resting', name='resting', state='rest',
                            start=435, end=1200, readyAt=ready_at)
     eng.P['already_ready'] = dict(eng.P['resting'], pid='already_ready', readyAt=809 - 1/60)
@@ -479,22 +488,28 @@ def test_seven_people_over_three_lines_use_following_positions_after_the_batch()
     assert eng.line('B')['sortAt'] == eighth['lineStart'] == 810
 
 
-@pytest.mark.parametrize('last,second', [(1, 1), (2, 9), (3, 10)])
-def test_late_shifts_default_to_latest_two_regardless_of_headcount(last, second):
+@pytest.mark.parametrize('shifts,expected', [
+    ([(630, 7), (795, 27), (885, 7), (900, 1), (915, 6)], [795, 885, 915]),
+    ([(885, 2), (900, 1), (915, 5)], [885, 915]),
+    ([(900, 1), (915, 1)], []),
+])
+def test_late_shifts_default_to_latest_three_with_at_least_two_people(shifts, expected):
     eng = fixture()
     template = eng.P['new0']
-    for start, count in ((650, 20), (700, second), (750, last)):
+    for start, p in enumerate(eng.P.values(), start=435):
+        p['start'] = start
+    for start, count in shifts:
         for i in range(count):
             pid = f'{start}-{i}'
-            eng.P[pid] = dict(template, pid=pid, start=start, end=900, forecastOrder=pid)
-    assert not F.late_shift(eng, eng.P['650-0'])
-    assert all(F.late_shift(eng, eng.P[f'{start}-0']) for start in (750, 700))
+            eng.P[pid] = dict(template, pid=pid, start=start, end=1200, forecastOrder=pid)
+    assert F.default_late_shifts(policies.shift_counts(eng)) == [start * 60 for start in expected]
+    assert {p['start'] for p in eng.P.values() if F.late_shift(eng, p)} == set(expected)
 
 
 def test_late_shift_works_last_twenty_minutes_and_ordinary_exit_is_inclusive():
     eng = fixture()
-    for p in eng.P.values():
-        p.update(start=750 if p['state']=='onpost' else 430, end=900)
+    for start, p in enumerate(eng.P.values(), start=430):
+        p.update(start=750 if p['state']=='onpost' else start, end=900)
     for i in range(3):
         eng.P[f'new{i}'].update(start=750, readyAt=885 if i == 0 else 895)
     eng.P['new2']['start'] = 700
@@ -621,7 +636,7 @@ def test_late_tick_dispatches_after_opening_and_carries_the_entry_header_through
 
 def test_scheduled_close_inside_relief_path_waits_for_relief():
     eng = batch_fixture((3, 3), 1)
-    add_later_shifts(eng.P, (900,))
+    eng.S['lateShiftsByDay'] = {eng.d['date']: [810 * 60]}
     eng.P['A2']['end'] = 809
     eng.line('A')['posts'][1]['closeAt'] = '13:29'
     F.tick(eng, 809, advance_batches=True)

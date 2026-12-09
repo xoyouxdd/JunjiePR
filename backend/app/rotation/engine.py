@@ -743,6 +743,10 @@ class Engine:
     def meal_eligible(self, p):
         return p['end'] - p['start'] > max(MIN_MEAL_SHIFT_MINUTES, self.S['mealThreshold'])
 
+    def can_mark_unclaimed_meal(self, p):
+        return (p['state'] in ('onpost', 'pending', 'op', 'walkback', 'rest', 'ready', 'exception')
+                and not p.get('ate') and self.meal_eligible(p))
+
     def meal_deadline(self, p):
         return p['end']
 

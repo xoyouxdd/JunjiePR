@@ -32,13 +32,16 @@ def account_issues(db, employee):
     return issues,account
 
 
-def roster_metadata(db,aid,day,upload_id=None):
+def roster_metadata(db,aid,day,upload_id=None,*,employee_no=None):
     from app.rotation import service as S
     if not db.info.get('rotation_formal'): return {}
     upload=S.roster_upload_for(db,aid,day) if upload_id is None else None
     uid=upload_id or (upload.id if upload else None)
     if not uid:return {}
-    return {r.employee_no:json.loads(r.metadata_json) for r in db.query(RosterIdentity).filter_by(upload_id=uid)}
+    query=db.query(RosterIdentity).filter_by(upload_id=uid)
+    if employee_no is not None:
+        query=query.filter_by(employee_no=employee_no)
+    return {r.employee_no:json.loads(r.metadata_json) for r in query}
 
 
 @contextmanager
@@ -51,12 +54,12 @@ def formal_scope(db):
         else:db.info['rotation_formal']=previous
 
 
-def contexts(db,no,day=None):
+def contexts(db,no,day=None,*,include_metadata=True):
     with formal_scope(db):
-        return _contexts(db,no,day)
+        return _contexts(db,no,day,include_metadata=include_metadata)
 
 
-def _contexts(db,no,day=None):
+def _contexts(db,no,day=None,*,include_metadata=True):
     """Only the effective roster (day overrides week), or a currently running board."""
     from app.rotation import service as S
     from app.rotation.namespace import FORMAL_TABLES as F
@@ -64,7 +67,7 @@ def _contexts(db,no,day=None):
     aids={r[0] for r in db.query(F.RotationRosterEntry.attraction_id).filter_by(employee_no=no,work_date=day)}
     live={}
     for row in db.query(F.RotationDay).filter(F.RotationDay.work_date <= day, F.RotationDay.status == 'live'):
-        state=S.day_state(row)
+        state=json.loads(row.state_json)
         if row.work_date != day:
             if state.get('ruleVersion') != 2:
                 continue
@@ -75,32 +78,40 @@ def _contexts(db,no,day=None):
             aids.add(row.attraction_id);live[row.attraction_id]=state.get('rosterIdentities',{}).get(no)
     out=[]
     for aid in sorted(aids):
-        roster=S.roster_for(db,aid,day)
-        present=bool(roster and no in roster['days'][day])
-        if not present and aid not in live:continue
+        metadata={} if not include_metadata and aid in live else live.get(aid)
+        if metadata is None:
+            upload=S.roster_upload_for(db,aid,day)
+            entry=(db.query(F.RotationRosterEntry.id).filter_by(
+                upload_id=upload.id,work_date=day,employee_no=no).first() if upload else None)
+            if entry:
+                metadata=roster_metadata(db,aid,day,upload.id,employee_no=no).get(no,{}) if include_metadata else {}
+            elif aid not in live:
+                continue
         circle=db.get(Attraction,aid)
         if not circle or not circle.active or not circle.employee_circle:continue
-        metadata = live.get(aid)
-        if metadata is None:
-            metadata = roster_metadata(db, aid, day).get(no, {}) if present else {}
-        out.append({'id':aid,'name':circle.name,'metadata':metadata})
+        out.append({'id':aid,'name':circle.name,'metadata':metadata if metadata is not None else {}})
     return out
 
 
-def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=None):
+def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=None, current_day=None):
     """Count committed tasks using the same formal workday and clock as the personal board."""
     from app.rotation import forecast as F, service as S
+    from app.rotation.engine import Engine
     from app.rotation.namespace import FORMAL_TABLES
     with formal_scope(db):
-        aids = {choice['id'] for choice in _contexts(db, employee_no)} if attraction_ids is None else set(attraction_ids)
+        aids = ({choice['id'] for choice in _contexts(db, employee_no, include_metadata=False)}
+                if attraction_ids is None else set(attraction_ids))
         if home_attraction_id:
             aids.add(home_attraction_id)
         count = 0
         for aid in sorted(aids):
-            cfg = S.load_config(db, aid, read_only=True)
-            day, minute = S.clock_now(cfg)
-            row = db.query(FORMAL_TABLES.RotationDay).filter_by(attraction_id=aid, work_date=day, status='live').first()
-            if row is None:
+            if current_day is not None and aid == current_day[0]:
+                _, cfg, minute, row = current_day
+            else:
+                cfg = S.load_config(db, aid, read_only=True)
+                day, minute = S.clock_now(cfg)
+                row = db.query(FORMAL_TABLES.RotationDay).filter_by(attraction_id=aid, work_date=day, status='live').first()
+            if row is None or row.status != 'live':
                 continue
             state = json.loads(row.state_json)
             person = state.get('persons', {}).get(employee_no)
@@ -109,19 +120,15 @@ def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=
             if F.can_check_in_for_day(state, person, minute) and not F.attendance_recorded(person):
                 count += 1
                 continue
-            assignment = person.get('assign')
-            early = S.settings_of(cfg)['departEarly']
-            if F.can_reenter(person, minute) or person['state'] in ('walkback', 'pending') or (
-                person['state'] == 'ready' and assignment and minute >= max(
-                    person.get('readyAt') or minute, assignment.get('notBefore', 0), assignment.get('departAt', 1440) - early
-                )
-            ):
+            if F.can_reenter(person, minute) or person['state'] in ('walkback', 'pending'):
+                count += 1
+            elif person.get('assign') and F.can_depart(Engine(state, S.settings_of(cfg), None), person, minute):
                 count += 1
         return count
 
 
 def personal_scope(db,user,selected=None):
-    choices=contexts(db,user.employee.employee_no,getattr(user,'rotation_work_day',None))
+    choices=contexts(db,user.employee.employee_no,getattr(user,'rotation_work_day',None),include_metadata=False)
     home=user.employee.attraction_id
     if not choices and not user.rotation_temporary and home:
         circle=db.get(Attraction,home)
@@ -149,7 +156,7 @@ def record_identity(db,aid,day,no,state=None):
         from app.rotation import service as S
         row=S.day_row(db,aid,day)
         state=S.day_state(row) if row else {}
-    return state.get('rosterIdentities',{}).get(no) or roster_metadata(db,aid,day).get(no,{})
+    return state.get('rosterIdentities',{}).get(no) or roster_metadata(db,aid,day,employee_no=no).get(no,{})
 
 
 def labels(metadata):

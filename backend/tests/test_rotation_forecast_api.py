@@ -97,7 +97,7 @@ def test_early_0715_staff_waiting_for_rest_is_done_thirty_minutes_before_end(cur
         S.set_sim_clock(cfg, DAY, early, paused=True)
         state['lastTick'] = early
         state['persons']['5'].update(state='notyet', start=435, end=960, readyAt=None, assign=None)
-        add_later_shifts(state['persons'], (945, 975))
+        add_later_shifts(state['persons'], (945, 975, 990))
         S.save_day(db, row, state)
 
     act(current, {'action': 'place', 'pid': '5', 'line': 'A', 'i': 0, 'place_mode': 'swap',
@@ -143,7 +143,7 @@ def test_confirmed_break_still_gets_a_task_and_returns_preparing_to_leave(curren
         state['lastTick'] = break_start
         state['persons']['5'].update(state='pending' if break_start < cutoff else 'done',
                                      start=435, end=shift_end, readyAt=None, assign=None)
-        add_later_shifts(state['persons'], (945, 975))
+        add_later_shifts(state['persons'], (945, 975, 990))
         S.set_sim_clock(cfg, DAY, break_start, paused=True)
         S.save_day(db, row, state)
 

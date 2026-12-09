@@ -36,4 +36,16 @@ assert.equal(ui.movements({status:'executed',beforePosts:before,afterPosts:after
 const ending101=ui.render({...task,kind:'mode101_exit',beforePosts:before.map((p,i)=>({...p,mode101:i===0?{phase:'return',target:null}:null}))});
 assert(ending101.includes('101 待下线')&&ending101.includes('表头不变'));
 assert(!ending101.includes('置灰岗位按指定路线跳过'));
+const twoPush={
+  line:'D2',post:'单人截流',linePushes:2,handoff:{outcome:'away'},
+  beforePosts:[post('河马池','relay'),post('单人截流','leaving'),post('下客1','moving'),post('下客2','resting')],
+  afterPosts:[post('河马池','arriving','胡颂兰'),post('单人截流','self'),post('下客1','relay'),post('下客2','moving')],
+  departures:[{pid:'leaving',outcome:'away'},{pid:'resting',outcome:'pending'}],
+};
+const boarding=ui.boardingTask(twoPush,{pid:'self',post:twoPush.post,batch:true});
+assert.match(boarding,/D2 线 · 单人截流<\/strong><span> · 2推<\/span>/);
+assert.deepEqual([...boarding.matchAll(/data-movement-pid="([^"]*)"/g)].map(row=>row[1]),
+  ['arriving','self','relay','leaving','moving','resting']);
+assert.match(boarding,/rt-boarding-new" data-movement-pid="arriving"><strong>胡颂兰<\/strong><span class="rt-movement-from">出发/);
+assert.match(boarding,/rt-boarding-own" data-movement-pid="self"><strong>本人/);
 console.log('Task presentation: ordinary routes, batch tones, explicit rest/done/sick/away, stable post keys, 101, escaped text, missing data and immutable snapshots PASS');

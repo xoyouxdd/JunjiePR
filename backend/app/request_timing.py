@@ -35,9 +35,12 @@ class RequestTimingMiddleware:
             # Log slow headers, server errors and exceptions only; no per-poll log.
             if error or (status is not None and status >= 500) or (headers_ms is not None and headers_ms >= 1000):
                 route = getattr(scope.get('route'), 'path', None)
+                queue = scope.get('rotation_queue')
+                rotation = ({'rotation_lane': queue[0], 'rotation_queue_ms': round(queue[1], 2)} if queue else {})
                 logger.info('slow_api_request %s', json.dumps({
                     'at_utc': datetime.now(timezone.utc).isoformat(),
                     'method': scope.get('method'), 'route': route or '<unmatched>',
                     'status': status, 'response_headers_ms': round(headers_ms, 2) if headers_ms is not None else None,
                     'total_ms': round((perf_counter() - started) * 1000, 2), 'error_type': error,
+                    **rotation,
                 }, separators=(',', ':')))

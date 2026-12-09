@@ -37,8 +37,10 @@ async function main(){try{
     for(const view of [page,phone,screen])view.on('pageerror',e=>errors.push(e.message));
     await Promise.all([page.goto(base+'/rotation-board'),phone.goto(base+'/?view=actionCenter'),screen.goto(base+'/rotation/screen')]);
     const mealCandidate=(await own()).person;
-    const pendingCard=view=>view.locator('[data-f-pool=pending] .rt-chip').filter({hasText:mealCandidate.name});
-    for(const view of [page,screen])await pendingCard(view).getByText('未休饭',{exact:true}).waitFor();
+    const personCard=(view,pool)=>view.locator(`[data-f-pool="${pool}"] .rt-chip`).filter({
+      has:view===screen?view.getByTitle(mealCandidate.name,{exact:true}):view.locator(`[data-f-person="${pid}"]`),
+    });
+    for(const view of [page,screen])await personCard(view,'pending').getByText('未休饭',{exact:true}).waitFor();
     await phone.locator('[data-formal-rotation-todo]').getByText('未休饭',{exact:true}).waitFor();
     await page.locator('[data-tab=settings]').click();
     assert.equal(await page.locator('[name=mealReserveMinPeople]').inputValue(),'5');
@@ -76,7 +78,9 @@ async function main(){try{
     for(const view of [page,screen])await view.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='meal',pid);
     let person=(await own()).person;assert.equal(person.state,'meal');assert.equal(person.readyAt,645);assert(person.task&&person.assign);
     await phone.locator('[data-formal-rotation-todo]').getByText('未休饭',{exact:true}).waitFor({state:'detached'});
-    assert.equal(await screen.locator('[data-f-pool=meal] .rt-chip').filter({hasText:person.name}).getByText('未休饭',{exact:true}).count(),0);
+    const mealPerson=personCard(screen,'meal');
+    await mealPerson.waitFor();
+    assert.equal(await mealPerson.getByText('未休饭',{exact:true}).count(),0);
     const extra=reserves.at(-1);await post({action:'pool',pid:extra,pool:'pending'});
     await screen.locator('[data-f-arrive="'+extra+'"]').click();await screen.locator('[name=kind]').selectOption('rest');
     await screen.getByRole('button',{name:'确定',exact:true}).click();
@@ -85,7 +89,7 @@ async function main(){try{
     await clock({action:'set',date:'2026-11-05',time:'10:24:59'});
     assert.equal((await own()).person.state,'meal');
     await clock({action:'set',date:'2026-11-05',time:'10:25:00'});
-    const restCard=screen.locator('[data-f-pool=rest] .rt-chip').filter({hasText:person.name});
+    const restCard=personCard(screen,'rest');
     assert.match(await restCard.innerText(),/饭后休息/);
     assert(await restCard.getByRole('button',{name:'休息中 20分00s',exact:true}).isDisabled());
     assert.equal(await restCard.locator('[data-f-board]').count(),0);
@@ -98,7 +102,7 @@ async function main(){try{
     const a=(await own()).person.task,managerTask=(await board()).persons.find(p=>p.pid===pid).task;
     assert.deepEqual(a.routes,managerTask.routes);
     await phone.locator('[data-rotation-task=depart]').click();
-    await phone.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor();
+    await phone.locator('[data-formal-rotation-todo]').getByText('已手动确认，请出发',{exact:true}).waitFor();
     for(const view of [page,screen])await view.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',pid);
     person=(await own()).person;const final=await board();assert.equal(final.lines.find(l=>l.id===person.line).posts[0].occ,pid);assert.equal(final.lines.find(l=>l.id===person.line).sortAt,645);
     for(const id of reserves.slice(0,4))assert.equal(final.persons.find(p=>p.pid===id).state,'exception');

@@ -28,10 +28,10 @@
     }
     return rows;
   }
-  function specials(task,rows){
-    const notices=rows.filter(r=>['done','sick','away','unknown'].includes(r.outcome)||r.kind==='push7').map(r=>`${r.name} · ${r.to}${r.kind==='push7'?'（接替7点班）':''}`);
+  function specials(task,rows,{compact=false}={}){
+    const notices=rows.filter(r=>(compact?['sick','away','unknown']:['done','sick','away','unknown']).includes(r.outcome)||r.kind==='push7').map(r=>`${r.name} · ${r.to}${r.kind==='push7'?'（接替7点班）':''}`);
     const openings=task.openingPosts||(task.opening?[task.opening]:[]);
-    for(const post of openings)notices.push(`加岗 · ${post.name}`);
+    if(!compact)for(const post of openings)notices.push(`加岗 · ${post.name}`);
     for(const post of task.beforePosts||[]){
       const after=(task.afterPosts||[]).find(p=>p.key===post.key);
       if(!after||post.open&&after.open===false)notices.push(`撤岗 · ${post.name}`);
@@ -41,7 +41,7 @@
     else if((task.beforePosts||[]).some(p=>p.mode101?.phase==='fixed'))notices.push('101 模式 · 置灰岗位按指定路线跳过');
     else if((task.beforePosts||[]).some(p=>p.mode101))notices.push('101 待恢复 · 按指定路线接替');
     // Preserve any special instructions not covered by a known movement type.
-    if(!notices.length)for(const part of task.instructionParts||[])if(part.emphasis)notices.push(part.text);
+    if(!notices.length&&!compact)for(const part of task.instructionParts||[])if(part.emphasis)notices.push(part.text);
     return notices.length?`<aside class="rt-task-special" role="note"><strong>特别注意</strong>${[...new Set(notices)].map(text=>`<div>${esc(text)}</div>`).join('')}</aside>`:'';
   }
   function render(task,{batch=false,group='',entryTime=()=>''}={}){
@@ -58,6 +58,58 @@
       return `<div class="rt-task-slot ${style}${changed?' changed':''}${after&&row?.newWorker?' new-worker':''}${opening?' opening-row':''}"><span>${esc(post.name)}${opening?`<small>${after?'加岗':'待加岗'}</small>`:''}</span><div class="rt-task-person"><strong>${esc(post.occName||(post.open===false?'未开岗':'空岗'))}</strong>${entryTime(post)}${badge(post)}</div></div>`;
     }).join('')}</div>`;
     return `<section class="rt-task-comparison${batch?' rt-batch-comparison':' rt-route-comparison'}"><h4>${batch?'整批排岗前后':`${esc(task.line)}线 · 顺推路线`}</h4>${specials(task,rows)}${batch?`${legend}<div class="rt-task-columns"><div><p>执行前 · 原站位</p>${table(task.beforePosts,false)}</div><div><p>执行后 · 最终站位</p>${table(task.afterPosts,true)}</div></div>${rows.some(r=>r.outcome!=='post')?'<h4>下岗去向</h4>'+moving(rows.filter(r=>r.outcome!=='post')):''}`:`<p class="rt-task-route-hint">按顺序接替 · 去休息的人员回休息室确认</p>${moving(rows)}`}</section>`;
+  }
+  function departureReceipt(receipt){
+    const task=receipt?.task;
+    if(receipt?.action!=='depart'||receipt.status!=='executed'||!task)return '';
+    const adjustment=receipt.route_adjustment;
+    let notice='';
+    if(adjustment){
+      const previous=adjustment.previous_line;
+      const message=previous&&previous!==receipt.line?`预计 ${previous}，已调整至 ${receipt.line}。`:'接替路线已更新。';
+      notice=`<p class="rt-route-change" role="status">${esc(message)}</p>`;
+    }
+    const exits=new Map((task.departures||[]).map(step=>[step.pid,step.outcome]));
+    const destinations={done:'下班',sick:'病假',away:'出圈',rest:'回休息室确认休息／吃饭',pending:'回休息室确认休息／吃饭'};
+    const order=(task.routes||[]).map(step=>`<li>${esc(step.name)} · ${esc(step.from)} → ${esc(destinations[exits.get(step.pid)]||step.to)}</li>`).join('');
+    return `<section data-departure-receipt>${notice}<p><strong>${esc(receipt.line)}线 · ${esc(receipt.post||task.entryPost)}</strong></p>${order?`${specials(task,movements(task))}<h4>接替顺序</h4><ol>${order}</ol>`:render(task)}</section>`;
+  }
+  function boardingTask(task,{pid,line=task.line,post=task.entryPost,when='',label='本次上岗任务',adjustment,control='',batch=false,receipt=false}={}){
+    const projected=movements(task);
+    const exits=new Map((task.departures||[]).map(step=>[step.pid,step.outcome]));
+    const destinations={done:'下班',sick:'病假',away:'出圈',rest:'回休息室确认休息／吃饭',pending:'回休息室确认休息／吃饭'};
+    const rows=task.routes?.length?task.routes.map(step=>({
+      ...step,to:destinations[exits.get(step.pid)]||step.to,
+      outcome:exits.get(step.pid)||(step.to==='下班'?'done':null),
+    })):projected.filter(row=>row.pid===pid||row.from!==row.to);
+    const own=rows.find(row=>row.pid===pid);
+    const originalOrder=new Map((batch?task.beforePosts||[]:[]).map((position,index)=>[position.occ,index]));
+    // Incoming workers follow final post order. The handoffs and departures
+    // below them follow the original posts, including workers leaving the line.
+    const route=batch?rows.sort((a,b)=>(originalOrder.get(a.pid)??-1)-(originalOrder.get(b.pid)??-1)):
+      own?[own,...rows.filter(row=>row!==own)]:rows;
+    const endings=route.filter(row=>row.outcome==='done').map(row=>row.name);
+    const openings=task.ownOpeningPosts?.length?task.ownOpeningPosts:task.openingPosts||(task.opening?[task.opening]:[]);
+    const pushes=batch?(task.linePushes??(task.handoff?.outcome==='post'?task.handoff.steps:task.pushes)):task.pushes;
+    const tags=[
+      ...[...new Set(endings)].map(name=>`<span class="rt-batch-shift-end">推下班 · ${esc(name)}</span>`),
+      ...openings.map(opening=>`<span class="rt-task-opening">加岗 · ${esc(opening.name)}</span>`),
+    ];
+    const previous=adjustment?.previous_line;
+    const notice=adjustment?`<p class="rt-route-change" role="status">${previous&&previous!==line?`线路已调整 · 确认前 ${esc(previous)} → 实际 ${esc(line)}`:'接替路线已更新'}</p>`:'';
+    const steps=route.map(row=>{
+      const isOwn=row.pid===pid;
+      const incoming=batch&&(row.newWorker||row.from==='待上岗');
+      const tone=isOwn?' rt-boarding-own':incoming?' rt-boarding-new':'';
+      const from=incoming||isOwn&&['待上岗','休息室'].includes(row.from)?'出发':row.from;
+      return `<li class="rt-movement-row${tone}${row.outcome==='done'?' rt-boarding-exit':''}" data-movement-pid="${esc(row.pid)}"><strong>${isOwn?'本人':esc(row.name)}</strong><span class="rt-movement-from">${esc(from)}</span><span aria-hidden="true">→</span><b>${esc(row.to)}</b></li>`;
+    }).join('');
+    const instruction=task.instructionParts?.length?task.instructionParts.map(part=>part.emphasis?`<strong>${esc(part.text)}</strong>`:esc(part.text)).join(''):esc(task.instruction);
+    return `<section class="rt-boarding-task"${receipt?' data-departure-receipt':''}><div class="rt-boarding-meta"><h3>${esc(label)}</h3>${when?`<span>${esc(when)}</span>`:''}</div>
+      <p class="rt-boarding-destination"><strong>${esc(line)} 线 · ${esc(post)}</strong>${pushes?`<span> · ${esc(pushes)}推</span>`:''}</p>
+      ${tags.length?`<div class="rt-boarding-tags">${tags.join('')}</div>`:''}${notice}${control}
+      ${steps?`<section class="rt-boarding-route"><h4>${label.startsWith('待出发')?'预计接替路线':'本次接替路线'}</h4><ol class="rt-movement-list">${steps}</ol></section>`:instruction?`<p>${instruction}</p>`:''}
+      ${specials(task,projected,{compact:!!steps})}</section>`;
   }
   // Keep the native editor outside the frequently replaced task markup. Reusing
   // the node also preserves the caret, IME composition and a pending pointer click.
@@ -106,5 +158,5 @@
     if(seconds===null)return '';
     return boarding?`${seconds}s`:`${Math.floor(seconds/60)}分${String(seconds%60).padStart(2,'0')}s`;
   }
-  globalThis.RotationTaskPresentation={render,movements,legend,syncExceptionEditor,awayTime,sessionMarker,boardingCountdown};
+  globalThis.RotationTaskPresentation={render,departureReceipt,boardingTask,movements,legend,syncExceptionEditor,awayTime,sessionMarker,boardingCountdown};
 })();

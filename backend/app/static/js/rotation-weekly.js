@@ -1,6 +1,7 @@
 'use strict';
 const weekUI={catalog:[],doc:null,token:'',edits:new Map(),person:'',day:'',query:'',timer:null,busy:false,load:0,sort:'default',descending:false,sortDay:'',summary:false,end:null};
 const weekApi='/api/rotation-board/weeks';
+let weekScratch='';
 const boardNotes={workDay:'',day:'',open:false,data:null,request:0,error:''};
 function boardDayNotes(day){
   if(boardNotes.workDay!==day)Object.assign(boardNotes,{workDay:day,day,open:false,data:null,error:'',request:boardNotes.request+1});
@@ -213,8 +214,19 @@ async function weeklyOpen(anchor){
 function weekRender(){
   const s=weekUI,w=s.doc,dates=weekDates();
   $app.innerHTML=`<section class="panel wk-head"><div><h2>周班表维护</h2><select id="wk-range" aria-label="选择周" ${s.token?'disabled':''}>${s.catalog.map(x=>`<option value="${x.anchor}" ${x.anchor===w.anchor?'selected':''}>${x.anchor} — ${x.end}</option>`).join('')}</select></div><div class="rt-row"><button id="wk-versions">版本记录 · V${w.revision}</button>${s.token?'<button id="wk-exit">退出维护</button><button class="primary" id="wk-save">核对并保存</button>':`<button class="primary" id="wk-lock">开始维护</button>`}</div></section><div class="wk-owner">${s.token?'你正在维护本周':w.owner?esc(w.owner)+' 正在维护本周 · 只读':'查看模式'} · 已保存 V${w.revision}</div>
-    <div class="wk-layout"><section class="panel"><div class="wk-head"><label for="wk-search"><strong>搜索人员</strong></label><input id="wk-search" placeholder="输入部分姓名或工号" value="${esc(s.query)}"><label>排序 <select id="wk-sort">${[['default','默认 · TR 优先，OFF 靠后'],['name','姓名'],['pid','工号'],['type','Type'],['shift','所选日期班次']].map(([v,t])=>`<option value="${v}" ${s.sort===v?'selected':''}>${t}</option>`).join('')}</select></label>${s.sort!=='default'?`<button type="button" id="wk-direction" aria-label="切换排序方向">${s.descending?'降序 ↓':'升序 ↑'}</button>`:''}</div><small class="field-hint">支持姓名、工号模糊查询。点击日期查看人数；按住 Shift 点选区域，可复制或粘贴 Excel 班次。黄色姓名表示本周排班 6 天，黄色班次可查看改班记录。</small><div class="wk-scroll"><table class="wk-grid"><thead><tr><th>姓名 / 工号</th><th>Type</th>${dates.map(day=>`<th><button data-wday="${day}" aria-pressed="${day===s.sortDay}">${weekDay(day)}</button></th>`).join('')}</tr></thead><tbody>${weekRows().map(([pid,p])=>`<tr data-wperson="${esc(pid)}"><th><button class="wk-name" data-whistory="${esc(pid)}">${esc(p.name)}<small>${esc(pid)}</small></button></th><td class="wk-type">${esc(p.type||'—')}</td>${dates.map(day=>{const c=weekCell(pid,day);return `<td>${c?`<button data-wcell="${esc(weekKey(pid,day))}">${weekText(c)}</button>`:'—'}</td>`}).join('')}</tr>`).join('')}</tbody></table></div></section><aside class="panel wk-side"></aside></div>`;
+    <div class="wk-layout"><section class="panel"><div class="wk-head"><label for="wk-search"><strong>搜索人员</strong></label><input id="wk-search" placeholder="输入部分姓名或工号" value="${esc(s.query)}"><label>排序 <select id="wk-sort">${[['default','默认 · TR 优先，OFF 靠后'],['name','姓名'],['pid','工号'],['type','Type'],['shift','所选日期班次']].map(([v,t])=>`<option value="${v}" ${s.sort===v?'selected':''}>${t}</option>`).join('')}</select></label>${s.sort!=='default'?`<button type="button" id="wk-direction" aria-label="切换排序方向">${s.descending?'降序 ↓':'升序 ↑'}</button>`:''}</div><small class="field-hint">支持姓名、工号模糊查询。点击日期查看人数；按住 Shift 点选区域，可复制或粘贴 Excel 班次。黄色姓名表示本周排班 6 天，黄色班次可查看改班记录。</small><div class="wk-scroll"><table class="wk-grid"><thead><tr><th>姓名 / 工号</th><th>Type</th>${dates.map(day=>`<th><button data-wday="${day}" aria-pressed="${day===s.sortDay}">${weekDay(day)}</button></th>`).join('')}</tr></thead><tbody>${weekRows().map(([pid,p])=>`<tr data-wperson="${esc(pid)}"><th><button class="wk-name" data-whistory="${esc(pid)}">${esc(p.name)}<small>${esc(pid)}</small></button></th><td class="wk-type">${esc(p.type||'—')}</td>${dates.map(day=>{const c=weekCell(pid,day);return `<td>${c?`<button data-wcell="${esc(weekKey(pid,day))}">${weekText(c)}</button>`:'—'}</td>`}).join('')}</tr>`).join('')}</tbody></table></div></section>
+      <div class="wk-sidebar">
+        <aside class="panel wk-side"></aside>
+        <section class="panel wk-scratch">
+          <label for="wk-scratch">临时粘贴区</label>
+          <textarea id="wk-scratch" rows="7"></textarea>
+        </section>
+      </div>
+    </div>`;
   const $=id=>$app.querySelector('#wk-'+id);
+  const scratch=$('scratch');
+  scratch.value=weekScratch;
+  scratch.oninput=()=>{weekScratch=scratch.value};
   if($('lock'))$('lock').disabled=!!w.owner;
   $('range').onchange=e=>weeklyOpen(e.target.value);$('search').oninput=e=>{s.query=e.target.value;weekFilter()};
   $('sort').onchange=e=>{s.sort=e.target.value;s.descending=false;s.end=null;weekRender()};

@@ -79,20 +79,20 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
   assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1));
   assert.equal(await other.locator('.rt-shift-group[open]').count(),0);
   await end.click();
-  assert(await other.getByText('已下班测试',{exact:true}).isVisible());
+  assert(await other.getByText('已下班测',{exact:true}).isVisible());
   await oncoming.locator('summary').click();
   await end.focus();
   const changedOther=persons.map(p=>p.pid==='done'?{...p,name:'更新后的已下班人员'}:p);
   screen.updateDay({...day,lines:refreshed,persons:[...changedOther,{pid:'new-timeout',name:'上岗超时测试',state:'exception',start:420,end:1080,flags:[],tags:[],exception:{assignment:{line:'A1'},allowedAt:473,at:476,deadlineAt:476}}]});
   await page.evaluate(()=>RT.load());
-  await page.locator('[data-f-pool="exception"]').getByText('上岗超时测试',{exact:true}).waitFor();
+  await page.locator('[data-f-pool="exception"]').getByText('上岗超时',{exact:true}).waitFor();
   assert.equal(await page.locator('[data-screen-count="exception"]').innerText(),'1');
   assert.equal(await pending.locator(':scope > .rt-chips [data-f-arrive]:visible').count(),20);
   assert.equal(await pending.locator('details').count(),0);
   assert.equal(await other.locator('.rt-shift-group[open]').count(),2,'server refresh must keep the open shifts expanded');
   assert(await end.evaluate(el=>el===document.activeElement),'server refresh must preserve disclosure focus');
-  assert(await other.getByText('更新后的已下班人员',{exact:true}).isVisible());
-  assert(await other.getByText('待到班测试',{exact:true}).isVisible());
+  assert(await other.locator('[title="更新后的已下班人员"]').isVisible());
+  assert(await other.getByText('待到班测',{exact:true}).isVisible());
   assert.equal(await other.locator('[draggable=true]').count(),0);
   await end.click();
   assert.equal(await ended.evaluate(el=>el.open),false);
@@ -113,35 +113,36 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
    const rest=page.locator('[data-f-pool="rest"]');
    const button=rest.locator('[data-f-board="ready-0"]');
    const card=rest.locator('.rt-chip').filter({has:page.locator('[data-f-board="ready-0"]')});
-   assert.equal(await button.innerText(),'上岗 30s');
+   const timerText=async locator=>(await locator.innerText()).replace(/\s+/g,' ');
+   assert.equal(await timerText(button),'上岗 30s');
    assert(await button.isEnabled());
    await button.focus();
    await page.evaluate(()=>{RT.data.clock.minute=480+1/60;RT.render();});
-   assert.equal(await button.innerText(),'上岗 29s');
+   assert.equal(await timerText(button),'上岗 29s');
    assert(await button.evaluate(el=>el===document.activeElement),'countdown must preserve the focused action');
    const changed=persons.map(p=>p.pid==='ready-0'?{...p,name:'更新后的待上岗人员'}:p);
    screen.updateDay({...day,rotationEnd:1090,lines:refreshed,persons:changed});
    await page.evaluate(()=>RT.load());
-   await card.getByText('更新后的待上岗人员',{exact:true}).waitFor();
+   await card.locator('[title="更新后的待上岗人员"]').waitFor();
    assert(await button.evaluate(el=>el===document.activeElement),'server refresh must preserve focus on a remaining action');
    const exceptionsBefore=await page.locator('[data-screen-count="exception"]').innerText();
    await page.evaluate(()=>{RT.data.clock.minute=480.5;RT.render();});
-   assert.equal(await button.innerText(),'上岗 0s');
+   assert.equal(await timerText(button),'上岗 0s');
    assert(await button.isDisabled());
    assert.equal(await page.locator('[data-screen-count="exception"]').innerText(),exceptionsBefore,'the browser clock cannot create a server exception');
    const expired=changed.map(p=>p.pid==='ready-0'?{...p,state:'exception',canDepart:false,task:null,exception:{at:480.5}}:p);
    screen.updateDay({...day,lines:refreshed,persons:expired});
    await page.evaluate(()=>RT.load());
-   await page.locator('[data-f-pool="exception"]').getByText('更新后的待上岗人员',{exact:true}).waitFor();
+   await page.locator('[data-f-pool="exception"] [title="更新后的待上岗人员"]').waitFor();
    assert.equal(await page.locator('[data-screen-count="exception"]').innerText(),'1');
    assert.equal(await page.locator('[data-screen-count="ready"]').innerText(),'19');
-   const future=rest.locator('.rt-chip').filter({hasText:'定时加岗前休息测试'});
+   const future=rest.locator('.rt-chip').filter({has:page.locator('[title="定时加岗前休息测试"]')});
    const futureButton=future.locator('[data-screen-board-button]');
-   assert.equal(await futureButton.innerText(),'休息中 1分30s');
+   assert.equal(await timerText(futureButton),'休息中 1分30s');
    assert(await futureButton.isDisabled());
    assert.equal(await future.getByText('预计路线',{exact:true}).count(),0);
    await page.evaluate(()=>{RT.data.clock.minute=481;RT.render();});
-   assert.equal(await futureButton.innerText(),'休息中 0分30s');
+   assert.equal(await timerText(futureButton),'休息中 0分30s');
    assert(await futureButton.isDisabled(),'rest ends before the scheduled post opens');
    const refreshes=await page.evaluate(()=>{
     const refresh=scheduleLoad;
@@ -155,7 +156,7 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
     }finally{scheduleLoad=refresh;}
    });
    assert.equal(refreshes,1,'reaching zero from a sub-minute countdown refreshes the board once');
-   assert.equal(await futureButton.innerText(),'休息中 0分00s');
+   assert.equal(await timerText(futureButton),'休息中 0分00s');
    assert(await futureButton.isDisabled());
    await page.evaluate(()=>{
     RT.data.clock.minute=481.5;
@@ -163,7 +164,7 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
     RT.render();
    });
    assert(await futureButton.isEnabled());
-   assert.equal(await futureButton.innerText(),'上岗 60s');
+   assert.equal(await timerText(futureButton),'上岗 60s');
   }
   if(width===390){
    const operationRequests=[];

@@ -47,6 +47,7 @@ async function main(){try{
     assert(await page.locator('[data-f-board="'+seated+'"]').locator('..').evaluate(el=>el.classList.contains('rt-can-board')));
     await page.locator('[data-f-board="'+seated+'"]').click();
     await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.locator('[data-departure-receipt]').waitFor();await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',seated);
     assert.equal((await board()).persons.find(p=>p.pid===seated).state,'onpost');
     const head=page.locator('[data-f-head=A]');
@@ -107,20 +108,16 @@ async function main(){try{
     ]);
     await ok(placed);
     await page.waitForFunction(pid=>RT.data.day.lines[0].posts[0].occ===pid,dragPid);
-    // An open confirmation may be rerouted repeatedly, never executed on the
-    // old line, and must name the immediately preceding route each time.
+    // Updating the headers while the preview is open changes the committed route.
     const reviewPid=person.pid;
     await post({action:'break_time',pid:reviewPid,remaining:0});await page.evaluate(()=>RT.load());
     const before=(await board()).persons.find(p=>p.pid===reviewPid),original=before.assign.line,other=original==='A'?'B':'A';
     await page.locator('[data-f-board="'+reviewPid+'"]').click();
     await post({action:'sort_time',line:original,time:'23:59:00'});await post({action:'sort_time',line:other,time:'00:00:00'});
     await page.getByRole('button',{name:'确认上岗',exact:true}).click();
-    await page.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
-    assert.equal((await board()).persons.find(p=>p.pid===reviewPid).state,'rest');
-    await post({action:'sort_time',line:other,time:'23:59:00'});await post({action:'sort_time',line:original,time:'00:00:00'});
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
-    await page.waitForFunction(previous=>document.getElementById('rtModal').textContent.includes('原预计 '+previous),other);
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    const receipt=page.locator('[data-departure-receipt]');await receipt.waitFor();
+    assert.match(await receipt.innerText(),new RegExp(`预计 ${original}，已调整至 ${other}。`));
+    await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',reviewPid);
     // Expiration while the modal is open closes the stale confirmation rather
     // than leaving an executable-looking dialog above the exception pool.
@@ -141,6 +138,7 @@ async function main(){try{
     const liveMinute=await page.evaluate(()=>{const paused=RT.data.clock.paused,fetched=RT.fetchedAt;RT.data.clock.paused=false;RT.fetchedAt=Date.now()-1000;const value=nowMin();RT.data.clock.paused=paused;RT.fetchedAt=fetched;return value;});
     assert(liveMinute>=1445&&liveMinute<1446,'overnight live clock '+liveMinute);
     await page.locator('[data-f-board="'+reviewPid+'"]').click();await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.locator('[data-departure-receipt]').waitFor();await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',reviewPid);
     await page.locator('[data-f-add]').first().click();
     assert.equal(await page.locator('[name=start_day_offset]').inputValue(),'1');
@@ -201,6 +199,7 @@ async function main(){try{
     await confirmPoolMove.waitFor({state:'hidden'});
     assert.equal(await sickTotal.innerText(),'1');
     await page.locator('[data-f-pool=away] [data-f-person="9100009"]').click();
+    await page.getByRole('dialog').getByRole('button',{name:'移动到人员池',exact:true}).click();
     await page.getByLabel('目标池').selectOption('meal');
     await page.locator('[name=start]').fill('07:30');
     await page.locator('[name=end]').fill('16:30');
@@ -271,6 +270,7 @@ async function main(){try{
         await boardShift.locator('summary').click();
         await screenShift.locator('summary').click();
         assert.equal(await screenShift.locator('[draggable=true]').count(),0);
+        await screenShift.getByTitle('折叠拖拽测试',{exact:true}).waitFor();
 
         await page.setViewportSize({width:1440,height:2100});
         const moving=(await board()).persons.find(p=>p.name==='折叠拖拽测试');
@@ -290,7 +290,7 @@ async function main(){try{
           await page.waitForFunction(()=>RT.dragging);
           // A committed roster change actually reaches both displays while the mouse holds the card.
           await addShiftPerson('刷新时加入同班');
-          await screenShift.getByText('刷新时加入同班',{exact:true}).waitFor();
+          await screenShift.getByTitle('刷新时加入同班',{exact:true}).waitFor();
           await page.waitForFunction(()=>RT.data.day.persons.some(p=>p.name==='刷新时加入同班'));
           assert(await page.evaluate(()=>window.heldShiftDrag.isConnected),'refresh detached the dragged card');
           assert.equal(await boardShift.evaluate(el=>el.open),true);
@@ -304,7 +304,7 @@ async function main(){try{
         await confirmPoolMove.click();
         await page.waitForFunction(pid=>personOf(pid)?.state==='pending',moving.pid);
         await boardShift.getByText('刷新时加入同班',{exact:true}).waitFor();
-        await screenShift.getByText('折叠拖拽测试',{exact:true}).waitFor({state:'detached'});
+        await screenShift.getByTitle('折叠拖拽测试',{exact:true}).waitFor({state:'detached'});
         assert.equal(await boardShift.evaluate(el=>el.open),true);
         assert.equal(await screenShift.evaluate(el=>el.open),true);
       }

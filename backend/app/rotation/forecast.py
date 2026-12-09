@@ -393,14 +393,32 @@ def route_view(eng, moves):
     ]
 
 
+def _task_route(eng, assignment, at):
+    try:
+        return route(eng, assignment, at)
+    except ActionError:
+        return None
+
+
+def can_depart(eng, p, now, *, has_task=None):
+    """Whether this committed assignment offers an actionable departure."""
+    a = p.get('assign')
+    if eng.d['status'] != 'live' or not a or 'kind' not in a or not eligible(eng, p, now):
+        return False
+    not_before = a.get('notBefore', 0)
+    ready = max(readiness(p), not_before)
+    if now + EPS < ready or now >= deadline(eng, p, now, not_before):
+        return False
+    return has_task if has_task is not None else bool(_task_route(eng, a, max(now, ready)))
+
+
 def task_view(eng, p, now):
     a = p.get('assign')
     if not a or 'kind' not in a:
         return None
     at = max(now, readiness(p), a.get('notBefore', 0))
-    try:
-        moves = route(eng, a, at)
-    except ActionError:
+    moves = _task_route(eng, a, at)
+    if not moves:
         return None
     line = eng.line(a['line'])
     before = post_comparison(eng, line, now)
@@ -448,6 +466,8 @@ def remove(eng, p, now):
     p.pop('batchOnPost', None)
     p.pop('directShiftEntry', None)
     p.pop('openingReliefTarget', None)
+    p.pop('requestedAway', None)
+    p.pop('requestedSickId', None)
 
 
 def restore(p, now):
@@ -458,6 +478,8 @@ def restore(p, now):
     p.pop('initialPool', None)
     p.pop('initialPoolRemaining', None)
     p.pop('requestedExit', None)
+    p.pop('requestedAway', None)
+    p.pop('requestedSickId', None)
 
 
 def cancel_active_absences(eng, p, now, actor):
@@ -504,7 +526,8 @@ def rest_to_meal_source(p, now):
             and p['start'] <= now < p['end'] and not p.get('manualPaused') and not p.get('exception'))
 
 
-def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False, *, scheduled_absence=None):
+def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False, *,
+         scheduled_absence=None, manual_away=None):
     if destination not in POOLS:
         raise ActionError('人员池不正确')
     p = eng.person(pid)
@@ -565,7 +588,8 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
         if destination == 'meal':
             p['ate'] = True
     elif destination == 'away':
-        p['away'] = fixed_away(scheduled_absence) if scheduled_absence is not None else {'reason': '出圈', 'until': None}
+        p['away'] = (fixed_away(scheduled_absence) if scheduled_absence is not None
+                     else manual_away or {'reason': '出圈', 'until': None})
     elif destination == 'other':
         p['manualPaused'] = True
     detail = {'pool': destination, 'remaining': remaining}
@@ -573,6 +597,8 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
         detail['away'] = deepcopy(p['away'])
     else:
         detail['endedException'] = old_exception
+        if manual_away and manual_away['manual']['reason']:
+            detail['reason'] = manual_away['manual']['reason']
     if start_with_shift:
         detail['scheduledAt'] = p['start']
     if credited_rest is not None:
@@ -642,7 +668,8 @@ def confirmation_plan(eng, pid, now):
 
 
 def execute(eng, pid, now, actor, expected_line, expected_push7=UNSPECIFIED_ROUTE, *,
-            expected_kind=None, expected_opening=UNSPECIFIED_ROUTE, expected_route=UNSPECIFIED_ROUTE):
+            expected_kind=None, expected_opening=UNSPECIFIED_ROUTE, expected_route=UNSPECIFIED_ROUTE,
+            accept_latest_route=False):
     p = eng.person(pid)
     if p.get('exception') or p['state'] == 'exception':
         raise ActionError('已超时，请由大屏、主管、TR或经理拖拽安排')
@@ -659,7 +686,8 @@ def execute(eng, pid, now, actor, expected_line, expected_push7=UNSPECIFIED_ROUT
                      or expected_push7 is not UNSPECIFIED_ROUTE and expected_push7 != task['push7Route'])
     opening_changed = (expected_kind not in (None, a['kind']) and 'opening' in (expected_kind, a['kind'])
                        or expected_opening is not UNSPECIFIED_ROUTE and expected_opening != task['openingRoute'])
-    if expected_line != a['line'] or route_changed or opening_changed:
+    changed = expected_line != a['line'] or route_changed or opening_changed
+    if changed and not accept_latest_route:
         waiting = []
         if predicted_line == expected_line and expected_line != a['line']:
             for previous in candidates(eng, now):
@@ -674,7 +702,10 @@ def execute(eng, pid, now, actor, expected_line, expected_push7=UNSPECIFIED_ROUT
     finish_deferred_closures(eng, now)
     plan(eng, now)
     task.update(status='executed', afterPosts=post_comparison(eng, eng.line(a['line']), now))
-    return {'ok': True, 'line_changed': False, 'executed': True, 'task': task}
+    result = {'ok': True, 'line_changed': False, 'executed': True, 'task': task}
+    if changed:
+        result['route_adjustment'] = {'previous_line': expected_line}
+    return result
 
 
 def expire_closed_line_opening(line, post, now):
@@ -839,6 +870,13 @@ def batch_handoffs(eng, before_posts, after_posts, post_key, participating, push
     return handoffs
 
 
+def batch_handoff_pushes(result):
+    handoff = result.get('handoff')
+    chain = result.get('handoffChain') or ([handoff] if handoff else [])
+    return max((step.get('steps') or 0 for step in chain if step['outcome'] == 'post'),
+               default=result.get('pushes') or 0)
+
+
 def handoff_instruction(chain, opening_keys=()):
     parts = []
     previous = None
@@ -990,16 +1028,22 @@ def record_batch_line(eng, line, now, start, members, before, participating, fil
     departed = [post for post in before if post['occ'] and post['occ'] not in final]
     shift_end = [post['key'] for post in departed if eng.P[post['occ']]['state'] == 'done']
     departures = [{'pid': post['occ'], 'outcome': eng.P[post['occ']]['state']} for post in departed]
+    receipts = []
     for person in members:
         post = final.get(person['pid'])
         if not post or person['state'] != 'onpost' or person.get('batchOnPost') != start:
             continue
         chain = batch_handoffs(eng, before, after, post['key'], participating, push7_targets)
         first = {k: v for k, v in chain[0].items() if k not in ('postKey', 'destinationKey', 'kind')} if chain else None
-        person['batchResult'] = {'start': start, 'line': line['id'], 'post': post['name'], 'postKey': post['key'],
-                                 'handoff': first, 'handoffChain': chain, 'shiftEndPosts': shift_end,
-                                 'openingPosts': opening_posts, 'departures': departures,
-                                 'beforePosts': before, 'afterPosts': after}
+        receipts.append((person, {
+            'start': start, 'line': line['id'], 'post': post['name'], 'postKey': post['key'],
+            'handoff': first, 'handoffChain': chain, 'shiftEndPosts': shift_end,
+            'openingPosts': opening_posts, 'departures': departures,
+            'beforePosts': before, 'afterPosts': after,
+        }))
+    line_pushes = max((batch_handoff_pushes(result) for _, result in receipts), default=0)
+    for person, result in receipts:
+        person['batchResult'] = {**result, 'linePushes': line_pushes}
 
 
 def capture_batch_updates(eng, line, scheduled_at, updates):
@@ -1222,7 +1266,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
     return initialized or before != json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
 
 
-def closure_plan(eng, line, i, now, mode):
+def closure_plan(eng, line, i, now, mode, *, for_preview=False):
     """Plan a same-line push from the seat being removed, using current occupancy."""
     posts = line['posts']
     source = posts[i]
@@ -1234,7 +1278,8 @@ def closure_plan(eng, line, i, now, mode):
     opening = None
     kind = 'push'
     moves = []
-    if worker and worker['state'] == 'onpost':
+    occupied = worker is not None and worker['state'] == 'onpost'
+    if occupied:
         if mode == 'push_off':
             candidates = []
             for j in downstream:
@@ -1254,6 +1299,10 @@ def closure_plan(eng, line, i, now, mode):
         elif mode == 'push_open':
             opening = next((j for j in downstream
                             if posts[j].get('openRequest') and not posts[j].get('occ')), None)
+    opening_key = posts[opening]['key'] if opening is not None else None
+    if for_preview and ((mode == 'push_sick' and not target) or (mode == 'push_open' and not opening_key)):
+        return None
+    if occupied:
         if downstream:
             assignment = {'owner': worker['pid'], 'line': line['id'],
                           'kind': kind, 'target': target}
@@ -1264,7 +1313,6 @@ def closure_plan(eng, line, i, now, mode):
     exit_move = moves[-1] if moves and not moves[-1]['to'] else None
     outcome = exit_outcome(eng, eng.P[exit_move['pid']], exit_move, now) if exit_move else None
     update_sort = sort_time_advances(line, {'kind': kind, 'target': target}, moves, now, closing=True)
-    opening_key = posts[opening]['key'] if opening is not None else None
     return {'moves': moves, 'target': target, 'opening': opening_key, 'exit': exit_move, 'outcome': outcome,
             'updateSortTime': update_sort,
             'signature': route_signature([source['key'], moves, opening_key, outcome, update_sort])}
@@ -1279,11 +1327,11 @@ def closure_previews(eng, now):
                 continue
             variants = {}
             for mode in WITHDRAWAL_PUSH_MODES:
-                plan = closure_plan(eng, line, i, now, mode)
-                exit_move = plan['exit']
-                if (mode == 'push_sick' and not plan['target']) or (mode == 'push_open' and not plan['opening']):
+                plan = closure_plan(eng, line, i, now, mode, for_preview=True)
+                if plan is None:
                     variants[mode] = None
                     continue
+                exit_move = plan['exit']
                 variants[mode] = {'signature': plan['signature'], 'target': plan['target'],
                                   'exitName': eng.P[exit_move['pid']]['name'] if exit_move else None,
                                   'exitPost': next((p['name'] for p in line['posts']

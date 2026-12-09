@@ -6,7 +6,7 @@ const EVENT_NAME = {
   manual_swap:'人员换岗',manual_forecast_complete:'现场安排上岗',pool_move:'移入人员池',shift_edit:'调整班次',
   timeout_case_open:'异常个案开启',timeout_case_resolved:'异常个案处理完成',
   sort_time:'调整表头时间',mode101_start:'开启 101',mode101_end:'结束 101',mode101_swap:'101 换人',mode101_target:'调整 101 接替岗',
-  request_out:'申请出圈',request_sick:'申请病假',cancel_fixed_absence:'取消固定出圈',post_schedule:'设置加撤岗时间',line_change:'调整线路状态',
+  request_out:'申请出圈',request_sick:'申请病假',cancel_pending_away:'取消等待接替出圈',cancel_pending_sick:'取消等待接替休病假',cancel_fixed_absence:'取消固定出圈',post_schedule:'设置加撤岗时间',line_change:'调整线路状态',
   plan_place:'安排预排岗位',draft_person:'调整预排人员',draft_swap_people:'预排人员换岗',draft_swap_posts:'预排岗位互换',
   draft_set:'调整预排站位',draft_role:'修改预排角色',draft_post:'调整预排岗位',draft_rename_post:'预排岗位改名',
   post_transfer:'跨线移岗',post_create:'新建岗位',post_delete:'删除岗位',draft_post_create:'预排新建岗位',draft_post_delete:'预排删除岗位',

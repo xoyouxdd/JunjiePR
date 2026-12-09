@@ -35,25 +35,25 @@ async function main(){try{
     const first=ordered[0];
     const later=day.persons.find(p=>p.canDepart&&p.assign?.line==='B');
     assert(first&&later,'Both independent forecast lines must exist');
-    const before=day.lines.map(l=>l.posts.map(p=>p.occ));
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(base+'/rotation-board');await page.locator('[data-f-board="'+later.pid+'"]').click();
     assert.match(await page.getByRole('dialog').innerText(),/预计 B线.*表头 07:16:00/);
     await page.getByRole('button',{name:'确认上岗',exact:true}).click();
-    await page.getByRole('heading',{name:'线路已改变，请重新确认',exact:true}).waitFor();
-    assert.match(await page.getByRole('dialog').innerText(),/预计 A线.*表头 07:15:00.*3个参与岗位/);
-    day=await board();assert.deepEqual(day.lines.map(l=>l.posts.map(p=>p.occ)),before);
-    assert.equal(day.persons.find(p=>p.pid===later.pid).state,'rest');
+    await page.getByRole('heading',{name:'已确认上岗',exact:true}).waitFor();
+    const receipt=page.locator('[data-departure-receipt]');
+    assert.match(await receipt.innerText(),/预计 B，已调整至 A。/);
+    assert.match(await receipt.innerText(),/A线.*接替顺序/s);
+    assert(!((await receipt.innerText()).includes(first.name)));
     await page.screenshot({path:path.join(report,'confirm-'+engine+'.png')});
-    await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.lines.find(l=>l.id==='A').posts[0].occ===pid,later.pid);
     day=await board();assert.equal(day.lines.find(l=>l.id==='A').sortAt,450);
     assert.equal(day.persons.find(p=>p.pid===first.pid).state,'rest');
     assert.equal(day.persons.find(p=>p.pid===first.pid).assign.line,'B');
     const retry=await post({action:'depart',pid:later.pid,confirmation_token:later.confirmationTokens.depart,expected_line:'A'});
-    assert(retry.duplicate);
+    assert(retry.duplicate);assert.equal(retry.result.route_adjustment.previous_line,'B');
     assert.deepEqual(errors,[]);await context.close();await browser.close();browser=null;
-    console.log(engine+': later person confirms first -> actual oldest header, reroute without moving, second confirmation, refresh and duplicate protection PASS');
+    console.log(engine+': later person confirms once -> actual oldest header, final receipt, refresh and duplicate protection PASS');
   }
 }finally{if(browser)await browser.close();if(server&&server.exitCode===null){server.kill();await new Promise(r=>server.once('exit',r));}fs.writeFileSync(path.join(report,'confirmation-ui-server.log'),log);}}
 main().catch(error=>{console.error(error);console.error(log.slice(-3000));process.exitCode=1;});

@@ -6,7 +6,7 @@ from datetime import datetime
 from time import monotonic
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -25,13 +25,14 @@ from app.rotation.access import (
 )
 from app.rotation.models import RotationAccount, RotationAccountSession
 from app.rotation.namespace import runtime_for
+from app.rotation.request_lanes import RotationRoute, rotation_slot
 from app.services.audit import write_audit
 from app.services.organization import managed_attraction_ids
 from app.v2_auth import V2User, current_user
 from app.v2_crypto import hash_password
 
 
-router = APIRouter(prefix="/rotation-screen", tags=["rotation-screen"])
+router = APIRouter(prefix="/rotation-screen", tags=["rotation-screen"], route_class=RotationRoute)
 
 
 def _action_error(exc: service.ActionError) -> HTTPException:
@@ -46,15 +47,17 @@ def me(db: Session = Depends(get_db), actor: RotationActor = Depends(require_scr
 
 
 @router.get("/state")
-def state(db: Session = Depends(get_db), actor: RotationActor = Depends(require_screen_device)):
+def state(request: Request, db: Session = Depends(get_db)):
+    actor = require_screen_device(request, db)
     attraction_id = rotation_attraction_id(db)
-    db.rollback()
-    return {**service.screen_payload(db, attraction_id, committed_only=True), "formal": True,
-            "device_id": actor.actor_id, "attraction_id": attraction_id}
+    device_id = actor.actor_id
+    payload = service.committed_display_payload(db, attraction_id, screen=True)
+    payload.update(formal=True, device_id=device_id, attraction_id=attraction_id)
+    return JSONResponse(payload)
 
 
 _ACTION_FIELDS = frozenset({
-    "action", "pid", "confirmation_token", "meal_choice", "expected_line", "use_current_route",
+    "action", "pid", "confirmation_token", "meal_choice", "expected_line", "use_current_route", "accept_latest_route",
     "expected_push7", "expected_opening", "expected_kind", "expected_route", "expected_arrival_outcome",
 })
 
@@ -97,7 +100,11 @@ async def stream(request: Request):
             actor = require_screen_device(request, db)
             return actor.actor_id
 
-    identity = await run_in_threadpool(check_access)
+    async def checked_identity(scope=None):
+        async with rotation_slot('signal', scope):
+            return await run_in_threadpool(check_access)
+
+    identity = await checked_identity(getattr(request, 'scope', None))
     runtime = runtime_for(formal=True)
 
     async def events():
@@ -106,7 +113,7 @@ async def stream(request: Request):
         while not await request.is_disconnected():
             if monotonic() >= next_check:
                 try:
-                    if await run_in_threadpool(check_access) != identity:
+                    if await checked_identity() != identity:
                         break
                 except HTTPException:
                     break

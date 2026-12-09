@@ -53,7 +53,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
     // Keep fixture work and transport in the end-to-end time, not just the client refresh.
     const started=performance.now();
     const committed=await context.request.post(base+'/__fixture/trigger-batch').then(async r=>{assert(r.ok(),await r.text());return r.json();});
-    await Promise.all(pages.map(p=>p.waitForFunction(()=>document.querySelector('[data-formal-rotation-todo]')?.textContent.includes('批量上岗'),{},{timeout:12000})));
+    await Promise.all(pages.map(p=>p.waitForFunction(()=>/已自动排岗|批量上岗/.test(document.querySelector('[data-formal-rotation-todo]')?.textContent),{},{timeout:12000})));
     const cardMs=performance.now()-started;
     const after=await context.request.get(base+'/api/action-center').then(r=>r.json());
     if(!process.env.FZ_ROTATION_BASELINE_WEB){

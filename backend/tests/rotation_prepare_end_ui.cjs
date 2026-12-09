@@ -19,11 +19,19 @@ async function main(){try{
     await ok(await request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'rotation-local-2026'}}));
     const clock=async data=>ok(await request.post(base+'/__local/rotation-clock',{data}));
     const reset=await clock({action:'restart-preview'});await clock({action:'restart',confirm_date:reset.date,restart_token:reset.restart_token});
+    const configPath=base+'/api/rotation-board/config';
+    const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));await page.goto(base+'/rotation-board');
+    await page.locator('[data-tab=settings]').click();
+    const lateShifts=page.locator('#lateShiftForm select[name=lateShift]');
+    await lateShifts.last().waitFor();
+    assert.deepEqual(await lateShifts.evaluateAll(fields=>fields.map(field=>field.value)), ['26100','57600','68400','']);
+    // Keep the 07:15 and overnight 19:00 batches ordinary for these reminder checks.
+    await ok(await request.put(configPath,{data:{work_date:'2026-11-05',late_shifts:[16*3600]}}));
     await clock({action:'set',date:'2026-11-05',time:'15:49:59'});
     const board=async()=>(await ok(await request.get(base+'/api/rotation-board/board'))).day;
     const post=async data=>ok(await request.post(base+'/api/rotation-board/act',{data}));
     const row=(page,pid)=>page.locator('[data-f-slot]').filter({has:page.locator('.rt-who-name').filter({hasText:'模拟伙伴'+String(Number(pid)-9720000).padStart(2,'0')})});
-    const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));await page.goto(base+'/rotation-board');
+    await page.locator('[data-tab=board]').click();
     let day=await board();const pid=day.persons.find(p=>p.state==='onpost'&&p.end===975).pid;
     await row(page,pid).waitFor();assert.equal(await row(page,pid).getByText('准备下班',{exact:true}).count(),0);
     const mobile=await browser.newContext({viewport:{width:390,height:844}});
@@ -47,11 +55,6 @@ async function main(){try{
     await screen.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).preparing===null,pid);
     await phone.locator('[data-formal-rotation-todo]').getByText('准备下班',{exact:true}).waitFor({state:'detached'});
     await mobile.close();
-    // Treat the overnight 19:00 shift as ordinary for this reminder check.
-    const configPath=base+'/api/rotation-board/config';
-    const config=await ok(await request.get(configPath));
-    assert(config.late_shifts.defaults.includes(19*3600));
-    await ok(await request.put(configPath,{data:{work_date:'2026-11-05',late_shifts:[16*3600]}}));
     // The next day's 01:35 is still this workday, 25 minutes before 02:00.
     await clock({action:'set',date:'2026-11-06',time:'01:34:59'});
     day=await board();const late=day.persons.find(p=>p.end===1560),line=day.lines.find(l=>l.id==='A');

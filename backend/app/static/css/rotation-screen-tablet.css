@@ -1,13 +1,73 @@
-.rt-screen-live .rt-seven-name {
-  display: inline-flex;
-  gap: 2px;
+.rotation-screen .rt-screen-live .rt-chip {
+  container-type: inline-size;
+  --screen-person-size: clamp(16px, 1.25vw, 24px);
+  --screen-person-line: clamp(18.4px, 1.4375vw, 27.6px);
+}
+
+.rt-screen-live .rt-chip .rt-screen-person-row {
+  --screen-time-size: clamp(8px, 16cqi, 12px);
+  --screen-time-width: calc(3 * var(--screen-time-size));
+  --screen-name-width: calc(100cqi - var(--screen-time-width) - 3px);
+  grid-template-columns: minmax(0, 1fr) var(--screen-time-width);
   align-items: center;
 }
-.rt-screen-live .rt-seven-name .p7 {
-  margin: 0;
+.rt-screen-live .rt-chip .rt-screen-person-row.no-end {
+  --screen-name-width: 100cqi;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rt-screen-live .rt-chip .rt-screen-person-row .rt-screen-person-name {
+  font-size: min(var(--screen-person-size), calc(var(--screen-name-width) / 3));
+  line-height: var(--screen-person-line);
+  text-overflow: clip;
+}
+.rt-screen-live .rt-chip .rt-screen-person-row .rt-screen-person-name.is-four {
+  font-size: min(calc(var(--screen-person-size) * .83), calc(var(--screen-name-width) / 4));
+}
+.rt-screen-live .rt-chip .rt-screen-person-row .rt-screen-person-end {
+  font-size: var(--screen-time-size);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  text-overflow: clip;
+}
+.rt-screen-live .rt-chip .rt-screen-person-row .rt-screen-person-note { grid-column: 1 / -1; }
+
+.rt-screen-live .rt-chip .rt-screen-assignment {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2px;
+}
+.rt-screen-live .rt-chip .rt-screen-assignment .rt-go {
+  flex: none;
+  font-size: min(var(--fs-base), 13cqi);
+  text-overflow: clip;
+}
+.rt-screen-live .rt-screen-task-badge {
+  flex: none;
   padding-inline: 2px;
-  font-size: 10px;
-  line-height: 1.1;
+  border-radius: var(--radius-xs);
+  background: var(--info-bg-strong);
+  color: var(--info-text);
+  font-size: min(var(--fs-xs), 13cqi);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.rt-screen-live .rt-screen-task-badge.warn { background: #ffe3b7; color: var(--warn-text-strong); }
+.rt-screen-live .rt-screen-task-badge.ok { background: #d4f2e2; color: var(--ok-text); }
+.rt-screen-live .rt-screen-task-badge.danger { background: var(--danger-bg); color: var(--danger-strong); }
+
+.rt-screen-live .rt-screen-person-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px 3px;
+}
+.rt-screen-live .rt-screen-person-status :is(.rt-badge, .rt-forecast-overdue) {
+  margin: 0;
+  padding-inline: 3px;
+  font-size: var(--fs-xs);
+  line-height: 1.2;
 }
 .rt-screen-live .rt-chip .rt-screen-ready-at {
   word-break: keep-all;
@@ -292,10 +352,11 @@
   .rotation-screen .rt-screen-live .rt-pool .rt-chips:not(.empty) {
     gap: 3px;
   }
-  .rotation-screen .rt-screen-live .rt-chip { gap: 1px; padding-block: 3px; }
-  .rotation-screen .rt-screen-live [data-f-pool="rest"] .rt-chip:has(.rt-seven-name) {
-    padding-inline: 2px;
-    border-inline-start-width: 2px;
+  .rotation-screen .rt-screen-live .rt-chip {
+    --screen-person-size: clamp(14px, 1vw, 18px);
+    --screen-person-line: clamp(16.1px, 1.15vw, 20.7px);
+    gap: 1px;
+    padding-block: 3px;
   }
   .rotation-screen .rt-screen-live .rt-pool .rt-chip > button.primary {
     min-height: 29px;
@@ -306,8 +367,30 @@
   .rt-screen-live .rt-name-row small { font-size: clamp(11px, .85vw, 14px); white-space: nowrap; }
   .rt-screen-live .rt-name-row strong { font-size: clamp(14px, 1vw, 18px); }
   .rotation-screen .rt-screen-live .rt-chip :is(.rt-sub,.rt-go) { font-size: 12px; line-height: 1.25; }
+  .rt-screen-live .rt-chip .rt-screen-assignment { min-block-size: 15px; }
+  .rotation-screen .rt-screen-live .rt-chip .rt-screen-assignment .rt-go { font-size: min(12px, 13cqi); }
   .rotation-screen .rt-screen-live :is([data-f-pool="meal"], [data-f-pool="rest"]) .rt-chip .rt-sub {
     font-size: clamp(11px, .9vw, 13px);
+  }
+}
+
+.rotation-screen .rt-screen-live .rt-pool .rt-chip > button.rt-screen-board-button {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 0;
+  padding-block: 0;
+  font-size: min(var(--fs-base), 22cqi);
+  line-height: 1;
+}
+
+@media (orientation: landscape) and (min-width: 900px) {
+  @container (max-width: 80px) {
+    /* Preserve the height used by wrapped countdowns in narrow landscape cards. */
+    .rotation-screen .rt-screen-live .rt-pool .rt-chip > button.rt-screen-board-button:not([data-f-board]) {
+      min-block-size: 31.6px;
+    }
   }
 }
 

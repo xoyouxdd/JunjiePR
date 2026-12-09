@@ -348,12 +348,14 @@ def test_withdrawal_to_relieve_a_sick_worker_in_the_middle_keeps_tail_and_clock(
     assert line['sortAt'] == 435
 
 
-def add_later_shifts(people, starts=(480, 510)):
+def add_later_shifts(people, starts=(480, 495, 510)):
+    # Give the roster three qualifying batches when the earlier workers must remain ordinary.
     template = next(iter(people.values()))
     for start in starts:
-        pid = str(980000 + start)
-        people[pid] = dict(template, pid=pid, name=pid, start=start, end=1200,
-                           state='other', assign=None, line=None, lineStart=None, readyAt=None)
+        for index in range(2):
+            pid = str(980000 + start * 2 + index)
+            people[pid] = dict(template, pid=pid, name=pid, start=start, end=1200,
+                               state='other', assign=None, line=None, lineStart=None, readyAt=None)
 
 
 def test_sequential_forecasts_use_head_time_then_active_count_without_mutating_positions():
@@ -439,6 +441,7 @@ def test_push7_replaces_actual_post_and_updates_sort_time_only_at_tail(index, ex
 
 def test_priority_sick_then_push7_then_earliest_shift_and_later_post():
     e = fixture((4, 4))
+    e.S['lateShiftsByDay'] = {e.d['date']: []}
     e.P['A0']['requestedExit'] = 'sick'
     e.P['A1'].update(start=420, flags=['7点岗'])
     e.P['A2'].update(start=415, end=620)
@@ -843,7 +846,7 @@ def test_early_manual_placement_obeys_inclusive_shift_end_on_push(legacy):
     relief.update(start=600, readyAt=930)
     for pid in ('new2', 'new3'):
         eng.P[pid].update(state='other')
-    add_later_shifts(eng.P, (945, 975))
+    add_later_shifts(eng.P, (945, 975, 990))
 
     F.manual_place(eng, person['pid'], 'A', 0, 'swap', early, 'test')
     assert person['manualRestored'] and occupants(eng) == [person['pid']]
@@ -859,7 +862,7 @@ def test_early_manual_placement_obeys_inclusive_shift_end_on_push(legacy):
 
 def test_early_manual_placement_keeps_late_shift_in_rotation_in_last_twenty_minutes():
     eng = fixture((1,), now=944)
-    add_later_shifts(eng.P, (810, 975))
+    add_later_shifts(eng.P, (810, 945, 975))
     person = eng.P['new0']
     person.update(state='notyet', start=945, end=1275, readyAt=None)
     for pid in ('new1', 'new2', 'new3'):

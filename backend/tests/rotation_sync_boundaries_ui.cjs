@@ -22,6 +22,24 @@ let server,browser,log='';
   async function context(){
     const c=await browser.newContext({viewport:{width:390,height:844}});await c.addCookies(await seed.cookies());return c;
   }
+  {
+    await seed.request.post(base+'/__fixture/prepare-batch');
+    const c=await context(),page=await c.newPage();
+    let release;
+    const waiting=new Promise(resolve=>{release=resolve;});
+    await c.route(url=>url.pathname==='/api/action-center',async route=>{await waiting;await route.continue();});
+    try{
+      await page.goto(base+'/?view=actionCenter');
+      await page.locator('.rt-personal-identity').waitFor({timeout:5000});
+      assert(await page.getByRole('button',{name:'刷新轮岗',exact:true}).isEnabled());
+      assert.equal(await page.locator('.workbench-updated[hidden]').count(),1);
+      const card=await page.locator('[data-formal-rotation-todo]').elementHandle();
+      release();
+      await page.locator('.workbench-updated:not([hidden])').waitFor({state:'attached'});
+      assert(await card.evaluate(node=>node.isConnected),'Finishing other todos must preserve the live rotation card');
+      results.otherTodosDidNotBlockRotation=true;
+    }finally{release();await c.close();}
+  }
   for(const mode of ['unsupported','disconnected']){
     await seed.request.post(base+'/__fixture/prepare-batch');
     const c=await context(),page=await c.newPage(),errors=[],calls=[];let fullTodoReads=0;
@@ -40,7 +58,7 @@ let server,browser,log='';
     assert.equal(offsets.length,2,`${mode}: expected only the personal 5-second timer, got ${offsets}`);
     // Versions are unavailable, so both the task and badge must still recover by polling.
     await seed.request.post(base+'/__fixture/trigger-batch');
-    await page.waitForFunction(()=>document.querySelector('[data-formal-rotation-todo]')?.textContent.includes('批量上岗'),{},{timeout:9000});
+    await page.locator('[data-formal-rotation-todo]').getByText('已自动排岗，直接出发',{exact:true}).waitFor({timeout:9000});
     await seed.request.post(base+'/__fixture/push-to-rest');
     await page.locator('[data-rotation-task=arrive]').waitFor({timeout:9000});
     await page.waitForFunction(()=>Number(document.querySelector('[data-action-center-todo-count]')?.textContent)===1,{},{timeout:9000});
@@ -73,10 +91,10 @@ let server,browser,log='';
   assert.equal(counts.get(owner),1,'Paused owner must not create another stream');
   assert.equal(counts.get(follower),1,'Follower must take over');
   await seed.request.post(base+'/__fixture/trigger-batch');
-  await follower.waitForFunction(()=>document.querySelector('[data-formal-rotation-todo]')?.textContent.includes('批量上岗'),{},{timeout:5000});
+  await follower.locator('[data-formal-rotation-todo]').getByText('已自动排岗，直接出发',{exact:true}).waitFor({timeout:5000});
   const resumed=performance.now();
   await owner.evaluate(()=>{window.testHidden=false;dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));});
-  await owner.waitForFunction(()=>document.querySelector('[data-formal-rotation-todo]')?.textContent.includes('批量上岗'),{},{timeout:5000});
+  await owner.locator('[data-formal-rotation-todo]').getByText('已自动排岗，直接出发',{exact:true}).waitFor({timeout:5000});
   const restoredTaskMs=performance.now()-resumed;
   await pause(1200);assert.equal(counts.get(owner),1,'Restored follower must not steal the stream');
   results.lifecycle={pausedOwnerStreams:counts.get(owner),followerStreams:counts.get(follower),restoredTaskMs};

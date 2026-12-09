@@ -30,6 +30,7 @@ def update_live_person(eng, pid, incoming, minute, actor):
                                              or old.get('weeklyExitRequested'))
     if old.pop('weeklyExitRequested', False):
         old.pop('requestedExit', None)
+        old.pop('requestedAway', None)
     if incoming:
         old_absences = old.get('absences', [])
         for absence in incoming['absences']:
@@ -50,6 +51,8 @@ def update_live_person(eng, pid, incoming, minute, actor):
     if old['state'] == 'onpost':
         if unavailable or outside_shift or old['role'] == 'excluded':
             old.update(requestedExit='out', weeklyExitRequested=True)
+            old.pop('requestedAway', None)
+            old.pop('requestedSickId', None)
             until=old['start'] if minute<old['start'] else old['end']
             if until>minute:
                 old['absences'].insert(0,{'start':minute,'end':until,'label':old.get('weeklyMark') or '班次调整'})

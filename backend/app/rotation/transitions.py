@@ -81,7 +81,8 @@ def transfer_moves(eng, line, moves, now, stamp, *, task_at=None):
         if not move['to']:
             finish_continuous(q, stamp)
             outcome = exit_outcome(eng, q, move, task_at)
-            away = {'reason': '出圈', 'until': None} if outcome == 'away' else None
+            requested_away = q.pop('requestedAway', None)
+            away = (requested_away or {'reason': '出圈', 'until': None}) if outcome == 'away' else None
             if outcome == 'away' and q.get('requestedExit') != 'out':
                 absence = eng.scheduled_exit(q, task_at)
                 if absence:
@@ -97,6 +98,7 @@ def transfer_moves(eng, line, moves, now, stamp, *, task_at=None):
                 elif q['end']<=now:
                     q.update(state='done', away=None)
             q.pop('requestedExit', None)
+            q.pop('requestedSickId', None)
             q.pop('batchOnPost', None)
     apply_occupancy({key: value[2] for key, value in locations.items()}, moves, stamp=stamp)
     for move in moves:
