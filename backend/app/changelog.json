@@ -1,6 +1,6 @@
 [
   {"version": "2026.12.10.1", "date": "2026-12-10", "status": "candidate", "items": [
-    {"summary": "轮岗现场标记、晚班与上岗确认", "detail": "看板和大屏同步显示当天的未休饭与出圈标记。晚班按当日班次核定。上岗确认与管理查询使用独立的并发额度。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+    {"summary": "轮岗现场标记、晚班与上岗确认", "detail": "看板和大屏同步显示当天的未休饭与出圈标记。晚班按当日班次核定。上岗确认与管理查询使用独立的并发额度。修复从轮岗待办退出时登录页可能被重复刷新的问题。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
   ]},
   {"version": "2026.12.09.1", "date": "2026-12-09", "status": "candidate", "items": [
     {"summary": "轮岗批量排岗与移线调整", "detail": "普通班次改为班前 1 分钟截止签到并批量排岗。带岗移线时按目标线路状态处理人员和计划，大屏更新平板布局。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
