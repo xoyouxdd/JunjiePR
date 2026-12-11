@@ -4,6 +4,13 @@
 const $app = document.getElementById('rtApp');
 const $tabs = document.getElementById('rtTabs');
 const boardTotals = document.getElementById('rtBoardTotals');
+const boardAlerts = document.getElementById('rtBoardAlerts');
+boardAlerts?.addEventListener('click', event => {
+  const key = event.target.closest('[data-pool-alert]')?.dataset.poolAlert;
+  if (!key) return;
+  const target = key === 'ready' ? $app.querySelector('[data-f-board]') : null;
+  (target || $app.querySelector(`[data-f-pool="${key === 'ready' ? 'rest' : key}"]`))?.scrollIntoView({block:'center'});
+});
 const TABS = [['board', '看板'], ['week', '周班表'], ['draft', '每日班表'], ['roster', '名单'], ['records', '记录'], ['settings', '设置']];
 let me = null;
 let tab = 'board';
@@ -55,7 +62,10 @@ function openTab() {
   if(tab==='draft')void loadDaily(daily.date||RT.data.clock.date,daily.time);
   if(tab!=='records'&&typeof leaveRotationRecords==='function')leaveRotationRecords();
   if (tab === 'roster' && !view.roster) loadRoster(view.rosterDate || RT.data.clock.date);
-  if (tab === 'settings') loadSettings();
+  if (tab === 'settings' && !$app.querySelector('#settingsForm')) {
+    view.config = null;
+    void loadSettings();
+  }
   RT.render();
   if (tab === 'roster') void loadRosterUploadHistory();
 }
@@ -707,12 +717,21 @@ const SETTING_LABELS = [
   ['opReleaseAt', 'OP 转待定时间'], ['parkClose', '默认闭园时间'], ['closeStopPush', '轮岗结束前多少分钟停止普通派发'], ['lostCount', '每天送失物人数'],
 ];
 
+let settingsRequest = 0;
+
 async function loadSettings() {
+  const request = ++settingsRequest;
+  let config, accounts = null;
   try {
-    view.config = await rtApi('/api/rotation-board/config');
-    view.accounts = me.capabilities?.screen_account_admin ? (await rtApi(`${rotationScreenApi}/accounts`)).items : null;
-  } catch (error) { toast(error.message, true); }
-  RT.render();
+    config = await rtApi('/api/rotation-board/config');
+    if (me.capabilities?.screen_account_admin) accounts = (await rtApi(`${rotationScreenApi}/accounts`)).items;
+  } catch (error) {
+    if (request === settingsRequest && tab === 'settings') toast(error.message, true);
+  }
+  if (request !== settingsRequest || tab !== 'settings' || !config) return;
+  view.config = config;
+  view.accounts = accounts;
+  RT.render(false, false, { refreshSettings: true });
 }
 
 function lateShiftSettings(config) {
@@ -773,10 +792,22 @@ function bindSettings() {
     };
     lateForm.querySelector('[data-late-default]').onclick = () => void save(null);
   }
+  const saveParameters = sform.querySelector('button[type="submit"]');
   sform.onsubmit = async event => {
     event.preventDefault();
+    if (saveParameters.disabled) return;
     const values = Object.fromEntries(new FormData(sform).entries());
-    try { await rtApi('/api/rotation-board/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: values }) }); toast('参数已保存'); view.config = null; await loadSettings(); } catch (error) { toast(error.message, true); }
+    const controls = Array.from(sform.elements);
+    controls.forEach(control => { control.disabled = true; });
+    try {
+      await rtApi('/api/rotation-board/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: values }) });
+      toast('参数已保存');
+      if (sform.isConnected) await loadSettings();
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+    }
   };
   document.getElementById('linesForm').onsubmit = async event => {
     event.preventDefault();
@@ -841,7 +872,7 @@ function memberView() {
 // ---------------------------------------------------------------- 渲染与加载
 
 let memberBody,memberEditor;
-RT.render = (fromTicker,forceDaily=false) => {
+RT.render = (fromTicker,forceDaily=false,{refreshSettings=false}={}) => {
   if (!RT.data || !me || RT.dragging) return;
   RT.mode101StatusAllowed = isManager() && !personalRotation;
   renderClock();
@@ -858,8 +889,26 @@ RT.render = (fromTicker,forceDaily=false) => {
     [...memberBody.querySelectorAll('details')].forEach((el, i) => { el.open = expanded[i] || false; });
     return;
   }
-  renderRotationTotals(boardTotals, RT.data.day, nowMin());
   const boardDay=RT.data.day;
+  const liveBoard = isManager() && tab === 'board' && boardDay?.ruleVersion === 2 &&
+    !boardDay.readOnly && boardDay.status !== 'ended';
+  document.body.classList.toggle('rt-manager-live', liveBoard);
+  const pools = liveBoard ? forecastPoolData(boardDay) : null;
+  renderRotationTotals(boardTotals, boardDay, nowMin(), pools);
+  if (boardAlerts) {
+    boardAlerts.hidden = !liveBoard;
+    if (liveBoard) {
+      const byKey = Object.fromEntries(pools.map(([key,,people]) => [key,people]));
+      const ready = new Set([...byKey.rest,...byKey.meal].filter(p => p.canDepart).map(p => p.pid));
+      const counts = {pending:byKey.pending.length, ready:ready.size, exception:byKey.exception.length};
+      for (const button of boardAlerts.querySelectorAll('[data-pool-alert]')) {
+        const count = counts[button.dataset.poolAlert];
+        button.classList.toggle('has-items', count > 0);
+        const value = button.querySelector('strong');
+        if (value.textContent !== String(count)) value.textContent = String(count);
+      }
+    }
+  }
   const weeklyChanged=daily.data?.frozen&&!daily.time&&daily.date===boardDay?.date&&
     daily.data.roster?.weekly_sync!==RT.data.roster?.weekly_sync;
   const newlyEnabled=daily.data&&!daily.time&&!daily.data.prestart_live&&!daily.data.frozen&&
@@ -891,6 +940,8 @@ RT.render = (fromTicker,forceDaily=false) => {
   }
   // Live-board SSE must not replace the calendar or a pending daily-plan selection.
   if(tab==='draft'&&!forceDaily&&$app.querySelector('.rt-daily'))return;
+  // Board updates still refresh the clock and totals above. Only a settings read can replace the form.
+  if (tab === 'settings' && !refreshSettings && $app.querySelector('#settingsForm')) return;
   if (editing()&&!(forceDaily&&tab==='draft')) return;
   const pageScroll=tab==='draft'?{x:window.scrollX,y:window.scrollY,parents:[]}:null;
   if(pageScroll)for(let el=$app.parentElement;el;el=el.parentElement)pageScroll.parents.push([el,el.scrollLeft,el.scrollTop]);
@@ -900,12 +951,14 @@ RT.render = (fromTicker,forceDaily=false) => {
   const expanded = tab==='draft'?[...$app.querySelectorAll(draftDetails)].map(el=>el.open):[];
   const scroll = [...$app.querySelectorAll('.rt-chips, .rt-scroll')].map(el => el.scrollTop);
   const restoreShiftFocus = globalThis.preserveWorkflowShiftFocus?.($app);
+  const focusedLineToggle = document.activeElement?.dataset.fToggleLine;
   $app.innerHTML = html;
   if(tab!=='draft')$app.removeAttribute('aria-busy');
   [...$app.querySelectorAll('.rt-chips, .rt-scroll')].forEach((el, i) => { el.scrollTop = scroll[i] || 0; });
   if(!isManager()&&!personalRotation)$app.querySelectorAll('[data-pid],[data-post],[data-line],[draggable]').forEach(el=>{el.removeAttribute('tabindex');el.draggable=false;if(el.tagName==='BUTTON')el.disabled=true;});
   if (tab === 'draft'){[...$app.querySelectorAll(draftDetails)].forEach((el,i)=>{el.open=expanded[i]||false;});bindDraft();dailyPendingUI();}
   restoreShiftFocus?.();
+  if (focusedLineToggle) $app.querySelector(`[data-f-toggle-line="${CSS.escape(focusedLineToggle)}"]`)?.focus({preventScroll:true});
   if(pageScroll){for(const [el,x,y] of pageScroll.parents){el.scrollLeft=x;el.scrollTop=y;}window.scrollTo({left:pageScroll.x,top:pageScroll.y,behavior:'instant'});}
   if (tab === 'roster') bindRoster();
   if (tab === 'settings') bindSettings();

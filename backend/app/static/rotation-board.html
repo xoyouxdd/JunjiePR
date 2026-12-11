@@ -19,7 +19,12 @@
     <div class="rt-clock" id="rtClock" aria-live="off"></div>
     <span class="rt-sync" id="rtSync" role="status">正在连接</span>
     <button type="button" class="ghost rt-switch" id="rtSwitch">返回工作台</button>
-    <div class="rt-rotation-totals rt-board-totals" id="rtBoardTotals" hidden></div>
+    <nav id="rtBoardAlerts" class="rt-board-alerts" aria-label="轮岗待处理人数" hidden>
+      <button type="button" data-pool-alert="pending">待确认休息 <strong>0</strong></button>
+      <button type="button" data-pool-alert="ready">待上岗 <strong>0</strong></button>
+      <button type="button" data-pool-alert="exception"><span data-duty-icon="exception"></span>异常区 <strong>0</strong></button>
+    </nav>
+    <div class="rt-rotation-totals rt-board-totals" id="rtBoardTotals" data-pool-totals hidden></div>
     <section id="rtContacts" class="rt-contacts" aria-labelledby="rtContactsTitle" hidden>
       <header>
         <div><h2 id="rtContactsTitle">轮岗联络人</h2><p>热力追踪 · 培训师 TR</p></div>

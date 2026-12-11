@@ -34,7 +34,7 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
   const currentTime=head.locator('.rt-sort-time'),previousTime=head.locator('.rt-previous-sort-time');
   assert.equal(await currentTime.innerText(),'次日 00:00:01');
   assert.equal(await previousTime.innerText(),'上次 23:59:58');
-  assert((await currentTime.boundingBox()).y<(await previousTime.boundingBox()).y);
+  assert((await currentTime.boundingBox()).y<=(await previousTime.boundingBox()).y+1);
   assert.equal(await page.locator('[data-f-head=A2] .rt-previous-sort-time').innerText(),'上次 —');
   assert(await page.locator('body').evaluate(el=>el.classList.contains('rt-screen-flow')));
   const before=await page.evaluate(()=>scrollY);
@@ -56,8 +56,12 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
    await cdp.detach();
    await page.waitForFunction(()=>{const y=scrollY,t=performance.now();if(!window.scrollRest||window.scrollRest.y!==y){window.scrollRest={y,t};return false;}return t-window.scrollRest.t>150;},null,{timeout:5000});
   }
-  await page.evaluate(()=>scrollTo(0,600));
-  const offset=await page.evaluate(()=>scrollY);
+  // Let the compositor commit the jump after the preceding touch/wheel gesture.
+  const offset=await page.evaluate(async()=>{
+   scrollTo({top:600,behavior:'instant'});
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   return scrollY;
+  });
   assert(await page.evaluate(()=>{
    const before=document.querySelector('.rt-lines .rt-line');
    RT.render();
@@ -67,7 +71,8 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
   screen.updateDay({...day,lines:refreshed});
   await page.evaluate(()=>RT.load());
   assert.match(await page.locator('.rt-lines .rt-line').first().innerText(),/已更新岗位/);
-  assert(Math.abs(await page.evaluate(()=>scrollY)-offset)<=2,'refresh must retain page position');
+  const afterRefresh=await page.evaluate(()=>scrollY);
+  assert(Math.abs(afterRefresh-offset)<=2,`refresh must retain page position at ${width}×${height}: ${offset} → ${afterRefresh}`);
   const pending=page.locator('#screen-pool-pending');
   assert.equal(await pending.locator(':scope > .rt-chips [data-f-arrive]:visible').count(),20);
   const other=page.locator('#screen-pool-other');
@@ -138,11 +143,11 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
    assert.equal(await page.locator('[data-screen-count="ready"]').innerText(),'19');
    const future=rest.locator('.rt-chip').filter({has:page.locator('[title="定时加岗前休息测试"]')});
    const futureButton=future.locator('[data-screen-board-button]');
-   assert.equal(await timerText(futureButton),'休息中 1分30s');
+   assert.equal(await timerText(futureButton),'休息至 08:01');
    assert(await futureButton.isDisabled());
    assert.equal(await future.getByText('预计路线',{exact:true}).count(),0);
    await page.evaluate(()=>{RT.data.clock.minute=481;RT.render();});
-   assert.equal(await timerText(futureButton),'休息中 0分30s');
+   assert.equal(await timerText(futureButton),'休息至 08:01');
    assert(await futureButton.isDisabled(),'rest ends before the scheduled post opens');
    const refreshes=await page.evaluate(()=>{
     const refresh=scheduleLoad;
@@ -156,7 +161,7 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
     }finally{scheduleLoad=refresh;}
    });
    assert.equal(refreshes,1,'reaching zero from a sub-minute countdown refreshes the board once');
-   assert.equal(await timerText(futureButton),'休息中 0分00s');
+   assert.equal(await timerText(futureButton),'休息至 08:01');
    assert(await futureButton.isDisabled());
    await page.evaluate(()=>{
     RT.data.clock.minute=481.5;

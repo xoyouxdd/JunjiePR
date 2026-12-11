@@ -1001,6 +1001,9 @@ body[data-runtime-environment] .material-pdf-overlay { top: 32px; --material-pdf
 #app .member-records-page .member-score-wrap .member-score-table thead th:last-child { background: var(--warn-bg); color: var(--warn-text-strong); }
 .member-score-table tbody :is(th,td) { vertical-align: middle; }
 .member-score-table tbody td:not([colspan]) { padding: 0 3px; text-align: center; }
+#app .member-score-wrap .member-recognition-table thead th:nth-child(2){width:22%}
+#app .member-records-page .member-score-wrap .member-recognition-table thead th:last-child{width:auto;background:inherit;color:inherit;text-align:left}
+#app .member-score-wrap .member-recognition-table tbody td:last-child{white-space:normal;text-align:left;padding:6px 10px}
 .member-score-row th { background: transparent; white-space: normal; }
 .member-score-person { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; gap: 8px; line-height: 1.3; overflow-wrap: anywhere; }
 .member-score-avatar { line-height: 0; }

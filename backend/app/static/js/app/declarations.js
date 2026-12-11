@@ -8,6 +8,7 @@ import { bindFilePreviews } from './files.js';
 import { openOriginalUpgrade } from './deduction-event.js';
 import { deductionDateAction, openDeductionDateCorrection } from './deduction-dates.js';
 import { declarationMaterialUploader, deductionLevelLabel, esc, fmt, monthNow, portalPath } from './format.js';
+import { refreshActionBadge } from './navigation.js';
 import { app, has, state } from './state.js';
 
 const declarationLevelTones={STATEMENT:0,MEMO:1,WARNING_1:2,WARNING_2:3};
@@ -34,6 +35,7 @@ function declarationAssociationButtons(link,rowId){
 
 function declarationRecordCard(row,levels=[],types=[],readOnly=false){
   const original=row.original_upgrade;
+  const escalation=row.warning_escalation;
   const originalHistory=original?`<details class="declaration-original-upgrade-log">
     <summary>原单升级记录</summary>
     <div class="declaration-original-upgrade-detail">
@@ -49,7 +51,7 @@ function declarationRecordCard(row,levels=[],types=[],readOnly=false){
     </div>
   </details>`:'';
   const material=row=>row.document_url?`<button type="button" class="secondary declaration-material" data-file-preview="${esc(row.document_url)}" data-file-kind="pdf" data-file-title="${esc(row.employee_name)}的处分材料">查看材料</button> <a class="secondary declaration-material" href="${esc(portalPath(row.document_url))}" download>下载材料</a>`:'<span class="field-hint">暂无可查看材料</span>';
-  const standalone=row=>!row.upgrade_request_id&&!row.upgrade_role&&!row.upgrade_links?.length;
+  const standalone=row=>!row.upgrade_request_id&&!row.upgrade_role&&!row.upgrade_links?.length&&!row.used_as_prior_warning;
   const admin=()=>!readOnly&&has('SYSTEM_ADMIN');
   const editable=row=>admin()&&standalone(row)&&['active','pending_material','material_failed'].includes(row.raw_status);
   const type=row=>admin()&&standalone(row)&&['active','pending_material','material_failed','void'].includes(row.raw_status)?`<select class="declaration-type-select" aria-label="修改${esc(row.employee_name)}的处分类型" data-correct-type="${row.id}">${types.filter(x=>x.active!==false||x.id===row.type_id).map(x=>`<option value="${x.id}" ${x.id===row.type_id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:esc(row.type_name);
@@ -66,7 +68,12 @@ function declarationRecordCard(row,levels=[],types=[],readOnly=false){
   const uploader=declarationMaterialUploader(row);
   return `<article class="declaration-record ${row.upgrade_role==='result'?'declaration-upgrade-result':''}" data-declaration-record="${row.id}"><header class="declaration-record-heading"><div class="declaration-card-identity"><strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small><span class="field-hint">${esc(row.level_name)} #${row.id}</span>${declarationStatusBadge(row.business_status)}${original?'<span class="badge ok">已原单升级</span>':''}</div></header>
     <div class="declaration-record-context"><time>${row.incident_on?'生效日':'事件日期'} ${esc(row.occurred_on)}</time>${row.deduction_month?`<span>绩效月份 ${esc(row.deduction_month)}</span>`:''}</div>${classification(row)}
-    <p class="declaration-description">${esc(row.description)}</p>
+    <p class="declaration-description">${esc(row.description)}</p>${row.handling_status?`<p class="field-hint">${esc(row.handling_status)}</p>`:''}
+    ${escalation?`<p class="declaration-description"><strong>二级警告升级备注</strong> ${esc(escalation.reason)}
+      <br><small class="field-hint">历史一级警告 #${esc(escalation.prior_record_id)} · ${esc(escalation.operator_name)} · ${esc(escalation.confirmed_at)}</small></p>`:''}
+    ${(row.warning_withdrawals||[]).map(entry=>`<p class="declaration-description"><strong>二级警告撤回备注</strong> ${esc(entry.reason)}
+      <br><small class="field-hint">历史一级警告 #${esc(entry.prior_record_id)} · ${esc(entry.operator_name)} · ${esc(entry.withdrawn_at)}</small>
+      <br><small class="field-hint">原升级备注 ${esc(entry.escalation_reason)}</small></p>`).join('')}
     <section class="declaration-score${row.original_month_history?' declaration-original-month-score':''}" aria-label="本条记录计分说明">
       ${row.original_month_history?`<div class="declaration-score-summary"><strong>${esc(original.original_month)} 本月不计分</strong><small>原单与材料留档 · 生效月 ${esc(row.deduction_month)}</small></div>`:`<span class="declaration-score-status">${esc(row.score_status||row.business_status)}</span>`}
       <span class="declaration-performance-score">实际扣分 <strong>${points}</strong> 分</span>
@@ -90,9 +97,11 @@ function declarationRecordDetails(row,levels,types,related,group){
   const left=member('source_first')||row;
   const result=member('result');
   const correctMonth=has('ARCHIVED_SCORE_CORRECT')&&work?.status==='approved'&&work.confirmed_month&&
-    result?.raw_status==='active'&&result.deduction_month!==work.confirmed_month;
+    result?.raw_status==='active'&&!result.warning_escalation&&!result.used_as_prior_warning&&result.deduction_month!==work.confirmed_month;
   const right=work?`<header class="declaration-upgrade-heading"><strong>工单 #${work.request_id}</strong><span class="badge warn">${esc(declarationWorkLabel(work))}</span></header>
     ${correctMonth?`<button type="button" class="secondary" data-correct-work-month="${work.request_id}">更正计分月份</button>`:''}
+    ${has('SYSTEM_ADMIN')&&result?.can_escalate_warning?`<button type="button" class="secondary" data-escalate-warning="${work.request_id}">升级为二级警告</button>`:''}
+    ${has('SYSTEM_ADMIN')&&result?.can_withdraw_warning?`<button type="button" class="secondary" data-withdraw-warning="${work.request_id}">撤回二级警告</button>`:''}
     <div class="declaration-upgrade-records" data-declaration-upgrade-records>${['source_second','result'].map(role=>{
       const record=member(role);
       if(!record||record.id===left.id)return '';
@@ -213,6 +222,37 @@ async function renderDeclarationStatistics(){
           if(!item.open||content.hasChildNodes())return;
           content.innerHTML=declarationRecordDetails(rows[index],data.levels,data.types,related,group);
           bindFilePreviews(content);bindLevelCorrections(content,data);bindRelations(content);
+          const warningButton=content.querySelector('[data-escalate-warning],[data-withdraw-warning]');
+          if(warningButton)warningButton.onclick=async()=>{
+            const withdrawal=warningButton.dataset.withdrawWarning;
+            const workId=withdrawal||warningButton.dataset.escalateWarning;
+            const url='/api/archived-scores/upgrades/'+workId+'/warning-escalation'+(withdrawal?'/withdrawal':'');
+            const title=withdrawal?'撤回二级警告':'升级为二级警告', label=withdrawal?'撤回备注':'升级备注';
+            try{
+              const p=await api(url);
+              if(!isCurrent())return;
+              const effect=withdrawal
+                ?`<p>原工单恢复为一级警告，${esc(p.month)} 的登记扣分由 ${fmt(p.old_points)} 分改为 ${fmt(p.new_points)} 分。</p>
+                  ${p.new_actual_points!==p.new_points?`<p>本月实际扣分 ${fmt(p.new_actual_points)} 分。</p>`:''}
+                  <p>历史一级警告 #${p.prior_record_id} 的扣分保留，撤回后可供后续新一级警告匹配。</p>`
+                :`<p>历史一级警告 #${p.prior_record_id} · ${esc(p.prior_effective_on)} · ${esc(p.prior_type_name)}，保留扣分 ${fmt(p.prior_points)} 分。</p>
+                  <p>本条在 ${esc(p.month)} 的扣分由 ${fmt(p.old_points)} 分改为 ${fmt(p.new_points)} 分，两条警告合计扣 ${fmt(p.total_points)} 分。</p>`;
+              const saved=await formModal(title,`工单 #${p.work_id} · ${esc(p.employee_name)} · 警告 #${p.record_id}`,
+                `${effect}<label>${label}<textarea name="reason" maxlength="500" required></textarea></label>`,
+                withdrawal?'确认撤回':'确认升级',{lockWhileSubmitting:true,onSubmit:async modal=>{
+                  ensureCurrentEdit();
+                  const reason=modal.elements.reason.value.trim();
+                  if(!reason)throw new Error('请填写'+label);
+                  await api(url,json('POST',{reason,confirmation:p.confirmation}));
+                }});
+              if(saved&&isCurrent()){
+                if(form.elements.level_id.value&&form.elements.level_id.value!==String(p.target_level_id))form.elements.level_id.value='';
+                toast(withdrawal?'已撤回二级警告，原工单恢复为一级警告':'已在原工单升级为二级警告');
+                void refreshActionBadge();
+                await load(rows[index].id);
+              }
+            }catch(error){if(isCurrent())toast(error.message,true);}
+          };
           const monthButton=content.querySelector('[data-correct-work-month]');
           if(monthButton)monthButton.onclick=async()=>{
             const url='/api/archived-scores/upgrades/'+monthButton.dataset.correctWorkMonth+'/month';
@@ -242,7 +282,7 @@ async function renderDeclarationStatistics(){
         });
       });
     };
-    const cards=`<div class="declaration-kpis"><div class="trend-card declaration-total"><span class="trend-card-label">总记录数</span><strong>${data.total_records}</strong></div><div class="trend-card declaration-total"><span class="trend-card-label">涉及人数</span><strong>${data.employee_count}</strong></div>${data.levels.map(row=>`<div class="trend-card declaration-kpi tone-${declarationLevelTone(row.code)}"><span class="trend-card-label">${esc(row.name)}</span><strong>${row.count}</strong></div>`).join('')}</div>`;
+    const cards=`<div class="declaration-kpis"><div class="trend-card declaration-total"><span class="trend-card-label">总记录数</span><strong>${data.total_records}</strong></div><div class="trend-card declaration-total"><span class="trend-card-label">涉及人数</span><strong>${data.employee_count}</strong></div>${data.levels.filter(row=>!data.protected_counts||row.code==='STATEMENT').map(row=>`<div class="trend-card declaration-kpi tone-${declarationLevelTone(row.code)}"><span class="trend-card-label">${esc(row.name)}</span><strong>${row.count}</strong></div>`).join('')}</div>`;
     const statuses=`<div class="declaration-statuses">${Object.entries(data.statuses).map(([name,count])=>`<span class="declaration-status-count">${declarationStatusBadge(name)}<strong>${count} 条</strong></span>`).join('')}</div>`;
     const displayCircles=[...data.circles];
     for(const row of details)if(!displayCircles.some(c=>c.attraction_id===row.attraction_id))displayCircles.push({attraction_id:row.attraction_id,attraction_name:row.attraction_name,record_count:0,employee_count:0,levels:[]});
@@ -252,7 +292,9 @@ async function renderDeclarationStatistics(){
       const displayLevels=data.levels.filter(level=>rows.some(row=>(row.group_level_id??row.level_id)===level.id)).map(level=>({...level,count:circle.levels.find(item=>item.id===level.id)?.count||0,details:rows.filter(row=>(row.group_level_id??row.level_id)===level.id).length}));
       return `<section class="declaration-circle"><button type="button" class="declaration-circle-toggle" data-declaration-circle="${esc(key)}" aria-expanded="false"><strong>${esc(circle.attraction_name)}</strong><span>${circle.record_count} 条计入汇总 · ${rows.length} 条明细</span><span aria-hidden="true">⌄</span></button><div class="declaration-inline" data-declaration-circle-detail="${esc(key)}" hidden></div><div class="declaration-levels">${displayLevels.map(level=>`<div class="declaration-level-item"><button type="button" class="declaration-level-toggle tone-${declarationLevelTone(level.code)}" data-declaration-level="${esc(key)}:${level.id}" aria-expanded="false"><span>${esc(level.name)}</span><strong>${level.count} 条计入汇总 · ${level.details} 条明细</strong><span aria-hidden="true">⌄</span></button><div class="declaration-inline" data-declaration-level-detail="${esc(key)}:${level.id}" hidden></div></div>`).join('')}</div></section>`;
     }).join('')||'<div class="empty">当前筛选范围暂无声明登记记录</div>';
-    host.innerHTML=`<section class="panel"><h2>月度汇总</h2><p class="statistics-scope">${esc(data.month)} · ${data.total_records} 条记录；展开景点圈或处分等级查看列表，点击单条查看内容。</p>${cards}${statuses}<div class="declaration-circle-list">${circles}</div></section>`;
+    const protectedCounts=data.protected_counts;
+    const protectedSummary=protectedCounts?`<section class="panel"><h2>当月处分数量</h2><p class="statistics-scope">按所选月份和景点圈汇总</p><div class="declaration-statuses">${data.levels.filter(level=>['MEMO','WARNING_1','WARNING_2'].includes(level.code)).map(level=>`<span>${esc(level.name)} <strong>${Number(protectedCounts[level.code]||0)} 份</strong></span>`).join('')}</div></section>`:'';
+    host.innerHTML=`${protectedSummary}<section class="panel"><h2>${protectedCounts?'普通声明汇总':'月度汇总'}</h2><p class="statistics-scope">${esc(data.month)} · ${data.total_records} 条记录；展开景点圈或处分等级查看列表，点击单条查看内容。</p>${cards}${statuses}<div class="declaration-circle-list">${circles}</div></section>`;
     host.querySelectorAll('[data-declaration-circle]').forEach(button=>button.onclick=()=>{const key=button.dataset.declarationCircle,detail=host.querySelector(`[data-declaration-circle-detail="${key}"]`),open=detail.hidden;detail.hidden=!open;button.setAttribute('aria-expanded',String(open));if(open)openDetails(detail,details.filter(row=>(row.attraction_id===null?'none':String(row.attraction_id))===key));else detail.replaceChildren();});
     host.querySelectorAll('[data-declaration-level]').forEach(button=>button.onclick=()=>{const key=button.dataset.declarationLevel,[circleId,levelId]=key.split(':'),detail=host.querySelector(`[data-declaration-level-detail="${key}"]`),open=detail.hidden;detail.hidden=!open;button.setAttribute('aria-expanded',String(open));if(open)openDetails(detail,details.filter(row=>(row.attraction_id===null?'none':String(row.attraction_id))===circleId&&String(row.group_level_id??row.level_id)===levelId));else detail.replaceChildren();});
     const focused=details.find(row=>row.id===focusId);

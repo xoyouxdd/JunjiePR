@@ -3,6 +3,7 @@ import { esc } from './format.js';
 import { beginViewRequest } from './context.js';
 import { app, has, state } from './state.js';
 import { gotoTab } from './navigation.js';
+import { personalEntry, pushPersonal, updatePersonal } from './personal-history.js';
 import { confirmModal } from './dialogs.js';
 import { bindEmployeeSearches, employeePicker, requireEmployeeSelection } from './employee-picker.js';
 import { clearSubmissionKey, newSubmissionKey, withSubmitLock } from './submission.js';
@@ -83,7 +84,8 @@ export function renderActivityPointsGrant(){
 
 export async function mountActivityPoints(host,request){
   let sequence=0;
-  async function load(page=1){
+  const saved=personalEntry();
+  async function load(page=1, restoreOpen){
     const current=++sequence;
     host.innerHTML='<section class="panel activity-points-card" aria-busy="true">正在查询活动积点…</section>';
     try{
@@ -106,20 +108,29 @@ export async function mountActivityPoints(host,request){
         <button type="button" class="points-center-link" data-points-destination="all">去活动中心 ›</button>
         </div></section>`;
       const details=host.querySelector('details');
-      if(page>1)details.open=true;
+      host.dataset.page=String(page);
+      details.open=restoreOpen ?? page>1;
+      if(state.tab==='home'){
+        updatePersonal('home',{pointsPage:page,pointsOpen:details.open});
+        details.ontoggle=()=>{
+          if(request.isCurrent() && details.isConnected)updatePersonal('home',{pointsPage:page,pointsOpen:details.open});
+        };
+      }
       host.querySelector('[data-points-prev]')?.addEventListener('click',()=>load(page-1));
       host.querySelector('[data-points-next]')?.addEventListener('click',()=>load(page+1));
       host.querySelectorAll('[data-points-destination]').forEach(button=>button.onclick=()=>{
         const destination=button.dataset.pointsDestination;
         state.activityDestination={from:state.tab, filter:destination==='pending'?'pending':'all',
           eventId:Number(destination)||null};
+        if(state.tab==='home')pushPersonal(Number(destination)?'activityDetail':'activities',state.activityDestination);
         gotoTab('activities');
       });
     }catch(error){
       if(!request.isCurrent()||current!==sequence||!host.isConnected)return;
       host.innerHTML=`<section class="panel activity-points-card"><h2>我的积点卡</h2><p class="error" role="alert">${esc(error.message)}</p><button type="button" class="secondary" data-points-retry>重新查询</button></section>`;
-      host.querySelector('[data-points-retry]').onclick=()=>load(page);
+      host.querySelector('[data-points-retry]').onclick=()=>load(page,restoreOpen);
     }
   }
-  await load();
+  if(state.tab==='home' && saved?.screen==='home')await load(saved.pointsPage || 1,saved.pointsOpen);
+  else await load();
 }

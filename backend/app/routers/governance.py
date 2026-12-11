@@ -16,6 +16,8 @@ from app.month_closure import month_close_period_policy, month_close_work_querie
 from app.services.identity import roles_at
 from app.services.monthly_ranks import capture_month_ranks, prepare_rank_attendance
 from app.services.review_followup import PendingReview, REVIEW_REMINDER_AGE, pending_reviews_for_management, shared_review_label
+from app.services.warning_escalation import can_escalate_warning, warning_escalation_reminders
+from app.deduction_policy import lead_statement_filter
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, LEADER_CODES
 from app.services.organization import (
     current_group_for_employee,
@@ -170,6 +172,13 @@ def action_center_recognition_details(
 def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     """A read-only queue built from existing workflow records and role scopes."""
     items: list[dict] = []
+    if can_escalate_warning(user):
+        warning_reminders = warning_escalation_reminders(db)
+        if warning_reminders:
+            items.append(action_center_item(
+                "warning_escalation", "二级警告待核对", len(warning_reminders), "declarationStatistics", "warning",
+                "新一级警告匹配到可用的历史警告，请打开原工单核对。",
+            ))
     from app.services import attendance_medals as medal_service
     from app.attendance_medals_models import MedalLeaveMonth, MedalNotice
     if medal_service.can_manage(user):
@@ -239,7 +248,10 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
     if role_code in MATERIAL_COLLABORATOR_CODES:
         pending_materials = db.query(DeductionRecord).filter(
             DeductionRecord.status.in_({"pending_material", "material_failed"}),
-        ).count()
+        )
+        if role_code in LEADER_CODES:
+            pending_materials = pending_materials.filter(lead_statement_filter())
+        pending_materials = pending_materials.count()
         if pending_materials:
             items.append(action_center_item("deduction_material", "待补充声明材料", pending_materials, "entries", "warning", "TA主管、主管、TA GSM和GSM均可协作补充；材料处理成功后该扣分才会正式生效。"))
 
@@ -396,6 +408,10 @@ def action_center_details(
     """Expose only the concrete records behind a visible action-center item."""
     now = datetime.now()
     role_code = user.role.code
+    if item_type == "warning_escalation":
+        if not can_escalate_warning(user):
+            raise HTTPException(403, "仅最高管理员可以查看二级警告待办")
+        return {"type": item_type, "title": "二级警告待核对", "items": warning_escalation_reminders(db)}
     if item_type == "deduction_follow_up":
         query = pending_follow_ups_for_user(db, user)
         total = query.count()

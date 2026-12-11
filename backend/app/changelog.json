@@ -1,4 +1,8 @@
 [
+  {"version": "2026.12.11.1", "date": "2026-12-11", "status": "candidate", "items": [
+    {"summary": "个人中心返回导航优化", "detail": "优化个人中心与记录详情之间的返回路径，保留进入详情前的页面位置。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
+    {"summary": "警告升级与撤回", "detail": "最高管理员可在原工单中核对前次警告并办理符合条件的升级或撤回。", "audiences": ["SYSTEM_ADMIN"], "permissions": ["SYSTEM_ADMIN", "ARCHIVED_SCORE_CORRECT"]}
+  ]},
   {"version": "2026.12.10.1", "date": "2026-12-10", "status": "candidate", "items": [
     {"summary": "轮岗现场标记、晚班与上岗确认", "detail": "看板和大屏同步显示当天的未休饭与出圈标记。晚班按当日班次核定。上岗确认与管理查询使用独立的并发额度。修复从轮岗待办退出时登录页可能被重复刷新的问题。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
   ]},

@@ -15,7 +15,7 @@ from app.services.attendance import loa_excludes_month
 from app.services.original_deduction_upgrade import can_upgrade_original
 from app.v2_auth import can_correct_archived_scores
 from app.v2_models import (
-    AuditLog, DeductionLevel, DeductionOriginalUpgrade, DeductionUpgradeRequest, Employee,
+    AuditLog, DeductionLevel, DeductionOriginalUpgrade, DeductionUpgradeRequest, DeductionWarningEscalation, Employee,
     EmployeeMonthOrganizationSnapshot, MonthClosure, SickLeaveRecord,
 )
 
@@ -61,6 +61,8 @@ def _linked_ids(db, ids):
     )).all()
     linked = {i for pair in pairs for i in pair if i in ids}
     linked.update(i for (i,) in db.query(DeductionOriginalUpgrade.record_id).filter(DeductionOriginalUpgrade.record_id.in_(ids)))
+    linked.update(i for (i,) in db.query(DeductionWarningEscalation.prior_record_id)
+                  .filter(DeductionWarningEscalation.prior_record_id.in_(ids)))
     linked.update(i for (i,) in db.query(SickLeaveRecord.violation_deduction_id).filter(SickLeaveRecord.violation_deduction_id.in_(ids)))
     return linked
 

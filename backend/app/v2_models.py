@@ -1266,6 +1266,32 @@ class DeductionUpgradeRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
 
 
+class DeductionWarningEscalation(Base):
+    """Confirmation that an approved warning was escalated using a prior warning."""
+
+    __tablename__ = "deduction_warning_escalations"
+
+    work_id: Mapped[int] = mapped_column(ForeignKey("deduction_upgrade_requests.id"), primary_key=True)
+    prior_record_id: Mapped[int] = mapped_column(ForeignKey("deduction_records.id"), unique=True)
+    operator_id: Mapped[int] = mapped_column(ForeignKey("employees.id"))
+    operator_name: Mapped[str] = mapped_column(String(100))
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    reason: Mapped[str] = mapped_column(Text)
+
+
+class DeductionWarningWithdrawal(Base):
+    __tablename__ = "deduction_warning_withdrawals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    work_id: Mapped[int] = mapped_column(ForeignKey("deduction_upgrade_requests.id"), index=True)
+    prior_record_id: Mapped[int] = mapped_column(ForeignKey("deduction_records.id"), index=True)
+    escalation_reason: Mapped[str] = mapped_column(Text)
+    operator_id: Mapped[int] = mapped_column(ForeignKey("employees.id"))
+    operator_name: Mapped[str] = mapped_column(String(100))
+    withdrawn_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    reason: Mapped[str] = mapped_column(Text)
+
+
 class DeductionUpgradeNoticeDismissal(Base):
     __tablename__ = "deduction_upgrade_notice_dismissals"
 

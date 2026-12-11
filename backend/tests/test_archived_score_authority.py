@@ -1,5 +1,6 @@
 """Run the historical work-order shape only in a new, disposable SQLite database."""
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from io import BytesIO
 
 import pytest
@@ -12,9 +13,11 @@ from sqlalchemy.orm import sessionmaker
 from app.database.connection import Base, get_db
 from app.database.reference_data import seed_reference_data
 from app.routers.v2 import router
+from app.services.warning_escalation import find_prior_warning
 from app.v2_crypto import hash_password
 from app.v2_models import (
     Attraction, AuditLog, DeductionLevel, DeductionRecord, DeductionType, DeductionUpgradeRequest,
+    DeductionWarningEscalation, DeductionWarningWithdrawal,
     Employee, EmployeeRoleAssignment, MonthClosure, RecognitionRecord, RecognitionType, Role,
     SickLeaveRecord, StoredFile, UserAccount,
 )
@@ -41,7 +44,8 @@ def archive(tmp_path):
         password = hash_password("local-test-only")
         ids = {}
         for label, code in (("ADMINA", "SYSTEM_ADMIN"), ("ADMINB", "SYSTEM_ADMIN"),
-                            ("MANAGER", "GSM"), ("ACTING", "TA_GSM"), ("WORKER", "CM")):
+                            ("MANAGER", "GSM"), ("ACTING", "TA_GSM"), ("HR", "HR_ADMIN"),
+                            ("CIRCLEHR", "HR_CIRCLE"), ("WORKER", "CM")):
             person = Employee(employee_no=label, name=label, hired_on="2020-01-01",
                               attraction_id=circle if label == "WORKER" else second_circle)
             db.add(person)
@@ -137,6 +141,213 @@ def test_work_order_four(archive, operator):
         assert len({r.document_file_id for r in rows}) == db.query(StoredFile).count() == 1
         audit = db.query(AuditLog).filter_by(action="更正升级工单计分月份").one()
         assert audit.operator_id == ids[operator] and audit.reason == body["reason"]
+
+
+WARNING_URL = "/api/archived-scores/upgrades/4/warning-escalation"
+
+
+@pytest.fixture
+def warning_case(archive):
+    _, sessions, ids, _ = archive
+    with sessions() as db:
+        result = db.get(DeductionRecord, 161)
+        work = db.get(DeductionUpgradeRequest, 4)
+        level = db.query(DeductionLevel).filter_by(code="WARNING_1").one()
+        work.result_level_id = result.deduction_level_id = level.id
+        result.deduction_level_name, result.points = level.name, 5
+        work.resolved_at = datetime(2026, 10, 7, 15, 1)
+        kind = db.query(DeductionType).filter(DeductionType.id != result.deduction_type_id).first()
+        for rid, day, status, person in (
+            (280, "2025-10-06", "active", "WORKER"),
+            (281, "2025-10-07", "active", "WORKER"),
+            (282, "2026-08-01", "void", "WORKER"),
+            (283, "2026-09-01", "active", "MANAGER"),
+            (284, "2026-10-07", "active", "WORKER"),
+        ):
+            db.add(DeductionRecord(
+                id=rid, employee_id=ids[person], employee_no=person, employee_name=person,
+                employee_role_snapshot="CM", attraction_id_snapshot=db.get(Employee, ids["MANAGER"]).attraction_id,
+                deduction_type_id=kind.id, deduction_type_name=kind.name, deduction_level_id=level.id,
+                deduction_level_name=level.name, occurred_on=day, deduction_month=day[:7],
+                points=5, status=status, description="历史警告", document_file_id=result.document_file_id,
+                submitter_id=ids["MANAGER"], submitter_name="测试登记人",
+                submitter_role_snapshot="GSM", permission_scope_snapshot="test",
+            ))
+        db.commit()
+    return archive
+
+
+def test_warning_escalation_retains_original_work_order_and_counts_fifteen(warning_case, monkeypatch):
+    client, sessions, ids, circle = warning_case
+    for denied in ("MANAGER", "ACTING", "HR", "CIRCLEHR"):
+        login(client, denied)
+        assert client.get(WARNING_URL).status_code == 403
+        assert client.post(WARNING_URL, json={"reason":"测试", "confirmation":"a"*64}).status_code == 403
+        row = client.get("/api/declaration-statistics", params={"month":"2026-10", "keyword":"#161"}).json()["records"][0]
+        assert not row["can_escalate_warning"]
+    login(client, "ADMINA")
+    with sessions() as db:
+        db.add(MonthClosure(closure_month="2025-10", status="closed", closed_by=ids["ADMINA"]))
+        db.add(MonthClosure(closure_month="2026-10", attraction_id=circle, status="closed", closed_by=ids["ADMINA"]))
+        db.commit()
+    assert client.get(WARNING_URL).status_code == 423
+    with sessions() as db:
+        db.query(MonthClosure).filter_by(closure_month="2026-10").one().status = "open"
+        db.commit()
+    params = {"month":"2026-10", "keyword":"#161"}
+    row = client.get("/api/declaration-statistics", params=params).json()["records"][0]
+    assert row["can_escalate_warning"] and row["actual_points"] == 5
+    response = client.get(WARNING_URL)
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert (plan["prior_record_id"], plan["prior_points"], plan["new_points"], plan["total_points"]) == (281,5,10,15)
+    body = {"reason":"已开具二级警告", "confirmation":plan["confirmation"]}
+    assert client.post(WARNING_URL, json={**body, "reason":" "}).status_code == 422
+    assert client.post(WARNING_URL, json={**body, "confirmation":"0"*64}).status_code == 409
+    def fail_audit(*args, **kwargs):
+        raise RuntimeError("test audit failure")
+    with monkeypatch.context() as patch:
+        patch.setattr("app.routers.archived_scores.write_audit", fail_audit)
+        with pytest.raises(RuntimeError, match="test audit failure"):
+            client.post(WARNING_URL, json=body)
+    assert client.get(WARNING_URL).json()["confirmation"] == plan["confirmation"]
+    response = client.post(WARNING_URL, json=body)
+    assert response.status_code == 200, response.text
+    assert client.post(WARNING_URL, json=body).status_code == 409
+    row = client.get("/api/declaration-statistics", params=params).json()["records"][0]
+    assert (row["id"], row["level_code"], row["actual_points"], row["deduction_month"]) == (161,"WARNING_2",10,"2026-10")
+    assert row["upgrade_links"][0]["request_id"] == 4 and not row["can_escalate_warning"]
+    assert row["warning_escalation"]["prior_record_id"] == 281 and row["warning_escalation"]["reason"] == body["reason"]
+    prior = client.get("/api/declaration-statistics", params={"month":"2025-10", "keyword":"#281"}).json()["records"][0]
+    assert prior["actual_points"] + row["actual_points"] == 15
+    total = 0
+    for month, record_id in (("2025-10", 281), ("2026-10", 161)):
+        details = client.get("/api/statistics/details", params={"month":month, "employee_ids":ids["WORKER"]})
+        assert details.status_code == 200, details.text
+        records = details.json()["details"][str(ids["WORKER"])]["all_records"]
+        total += next(record["score"] for record in records
+                      if record["record_type"] == "deduction" and record["record_id"] == record_id)
+    assert total == -15
+    assert prior["used_as_prior_warning"]
+    assert client.post("/api/deductions/281/void", json={"reason":"测试阻止改单"}).status_code == 409
+    assert client.get("/api/deductions/281/effective-date").status_code == 409
+    with sessions() as db:
+        work = db.get(DeductionUpgradeRequest, 4)
+        result = db.get(DeductionRecord, 161)
+        assert (work.first_deduction_id, work.second_deduction_id, work.result_deduction_id) == (141,160,161)
+        assert work.resolved_by == ids["MANAGER"] and work.result_level_id == result.deduction_level_id
+        assert result.description == "合成测试材料" and result.occurred_on == "2026-10-07"
+        assert find_prior_warning(db, db.get(DeductionRecord, 284)) is None
+        assert db.query(DeductionWarningEscalation).one().operator_id == ids["ADMINA"]
+        assert db.query(AuditLog).filter_by(action="原工单升级二级警告").one().reason == body["reason"]
+
+
+def test_warning_escalation_rechecks_prior_and_serializes_two_admins(warning_case):
+    client, sessions, ids, _ = warning_case
+    login(client, "ADMINA")
+    stale = client.get(WARNING_URL).json()["confirmation"]
+    with sessions() as db:
+        newer = db.get(DeductionRecord, 282)
+        newer.status = "active"
+        db.commit()
+    assert client.post(WARNING_URL, json={"reason":"候选已变化", "confirmation":stale}).status_code == 409
+    with TestClient(client.app) as second:
+        login(second, "ADMINB")
+        plans = [(c, c.get(WARNING_URL).json()) for c in (client, second)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            writes = [pool.submit(c.post, WARNING_URL, json={"reason":"并发复核", "confirmation":p["confirmation"]})
+                      for c, p in plans]
+            assert sorted(f.result().status_code for f in writes) == [200, 409]
+    with sessions() as db:
+        assert db.query(DeductionWarningEscalation).one().prior_record_id == 282
+        assert db.query(AuditLog).filter_by(action="原工单升级二级警告").count() == 1
+
+
+def test_warning_withdrawal_frees_prior_and_only_reminds_for_new_approved_warning(warning_case, monkeypatch):
+    client, sessions, ids, circle = warning_case
+    withdraw_url = WARNING_URL + "/withdrawal"
+    reminders_url = "/api/action-center/warning_escalation/details"
+    login(client, "ADMINA")
+    assert client.get(withdraw_url).status_code == 409
+    original_confirmation = client.get(WARNING_URL).json()["confirmation"]
+    assert client.post(WARNING_URL, json={"reason":"原升级备注", "confirmation":original_confirmation}).status_code == 200
+    assert client.get(reminders_url).json()["items"] == []
+    for denied in ("MANAGER", "ACTING", "HR", "CIRCLEHR"):
+        login(client, denied)
+        assert client.get(withdraw_url).status_code == 403
+        assert client.post(withdraw_url, json={"reason":"测试", "confirmation":"a"*64}).status_code == 403
+        assert client.get(reminders_url).status_code == 403
+    login(client, "ADMINB")
+    response = client.get(withdraw_url)
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert (plan["prior_record_id"], plan["old_actual_points"], plan["new_actual_points"]) == (281, 10, 5)
+    body = {"reason":"撤回测试备注", "confirmation":plan["confirmation"]}
+    with sessions() as db:
+        db.add(MonthClosure(closure_month="2025-10", status="closed", closed_by=ids["ADMINB"]))
+        db.add(MonthClosure(closure_month="2026-10", attraction_id=circle, status="closed", closed_by=ids["ADMINB"]))
+        db.commit()
+    assert client.post(withdraw_url, json=body).status_code == 423
+    with sessions() as db:
+        db.query(MonthClosure).filter_by(closure_month="2026-10").one().status = "open"
+        db.commit()
+    assert client.post(withdraw_url, json={**body, "reason":" "}).status_code == 422
+    def fail_audit(*args, **kwargs):
+        raise RuntimeError("withdraw audit failure")
+    with monkeypatch.context() as patch:
+        patch.setattr("app.routers.archived_scores.write_audit", fail_audit)
+        with pytest.raises(RuntimeError, match="withdraw audit failure"):
+            client.post(withdraw_url, json=body)
+    assert client.get(withdraw_url).json()["confirmation"] == plan["confirmation"]
+    assert client.post(withdraw_url, json=body).status_code == 200
+    assert client.post(withdraw_url, json=body).status_code == 409
+    login(client, "ADMINA")
+    assert client.post(WARNING_URL, json={"reason":"旧预览", "confirmation":original_confirmation}).status_code == 409
+    row = client.get("/api/declaration-statistics", params={"month":"2026-10", "keyword":"#161"}).json()["records"][0]
+    assert (row["level_code"], row["actual_points"], row["warning_withdrawals"][0]["reason"]) == ("WARNING_1", 5, body["reason"])
+    assert row["warning_escalation"] is None and not row["can_withdraw_warning"]
+    prior = client.get("/api/declaration-statistics", params={"month":"2025-10", "keyword":"#281"}).json()["records"][0]
+    assert prior["actual_points"] == 5 and not prior["used_as_prior_warning"]
+    assert client.get(reminders_url).json()["items"] == []
+    with sessions() as db:
+        assert db.query(DeductionWarningEscalation).count() == 0
+        withdrawal = db.query(DeductionWarningWithdrawal).one()
+        assert withdrawal.operator_id == ids["ADMINB"] and withdrawal.escalation_reason == "原升级备注"
+        assert db.query(AuditLog).filter_by(action="撤回二级警告升级").one().reason == body["reason"]
+        existing = db.get(DeductionUpgradeRequest, 4)
+        assert (existing.first_deduction_id, existing.second_deduction_id, existing.result_deduction_id) == (141,160,161)
+        # Use an existing same-day warning result so only the older, released warning can match it.
+        newer = db.get(DeductionRecord, 284)
+        newer.deduction_type_id = existing.deduction_type_id
+        newer.upgrade_role = "result"
+        level = db.query(DeductionLevel).filter_by(code="STATEMENT").one()
+        extra_second = DeductionRecord(
+            employee_id=newer.employee_id, employee_no=newer.employee_no, employee_name=newer.employee_name,
+            employee_role_snapshot="CM", attraction_id_snapshot=circle, deduction_type_id=newer.deduction_type_id,
+            deduction_type_name=newer.deduction_type_name, deduction_level_id=level.id, deduction_level_name=level.name,
+            occurred_on="2026-10-07", deduction_month="2026-10", points=0, status="active", upgrade_role="source_second",
+            description="测试第二条声明", document_file_id=newer.document_file_id, submitter_id=ids["MANAGER"],
+            submitter_name="测试GSM", submitter_role_snapshot="GSM", permission_scope_snapshot="test",
+        )
+        db.add(extra_second)
+        db.flush()
+        extra_work = DeductionUpgradeRequest(
+            id=5, employee_id=newer.employee_id, deduction_type_id=newer.deduction_type_id, first_deduction_id=162,
+            second_deduction_id=extra_second.id, result_deduction_id=newer.id, result_level_id=newer.deduction_level_id,
+            reviewer_id=ids["MANAGER"], reviewer_name="测试GSM", submitted_by=ids["MANAGER"], submitted_by_name="测试GSM",
+            resolved_at=withdrawal.withdrawn_at + timedelta(seconds=1), status="approved", issued_confirmed=True,
+        )
+        db.add(extra_work)
+        db.commit()
+    detail = client.get(reminders_url)
+    assert detail.status_code == 200, detail.text
+    assert [(item["work_id"], item["prior_record_id"]) for item in detail.json()["items"]] == [(5, 281)]
+    monkeypatch.setattr("app.routers.governance.backup_health_payload", lambda: {"ok": True})
+    center = client.get("/api/action-center")
+    assert center.status_code == 200, center.text
+    assert next(i for i in center.json()["items"] if i["type"] == "warning_escalation")["count"] == 1
+    next_preview = client.get("/api/archived-scores/upgrades/5/warning-escalation").json()
+    assert next_preview["prior_record_id"] == 281
 
 
 def test_awards_and_attendance(archive):

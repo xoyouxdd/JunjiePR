@@ -2,6 +2,7 @@ import { api, json } from './api.js';
 import { beginViewRequest } from './context.js';
 import { esc } from './format.js';
 import { gotoTab, menuItems, mickeyHeadPath, navIcon, refreshActionBadge } from './navigation.js';
+import { backPersonal, personalEntry, pushPersonal, updatePersonal } from './personal-history.js';
 import { app, state } from './state.js';
 import { toast } from './toast.js';
 
@@ -43,6 +44,10 @@ export function guestPager(data, target) {
 }
 
 export function openGuestLetters(page = 'all', returnTab = '') {
+  if(returnTab==='home'){
+    const selected=Number(page)||null;
+    pushPersonal(selected?'guestLetter':'guestList',{pane:selected?'all':page,page:1,selected});
+  }
   nextPage = { page, returnTab };
   gotoTab('guestLetters');
 }
@@ -86,11 +91,11 @@ function rewardCard(reward, code) {
     ${actions ? `<div class="actions">${actions}</div>` : ''}</article>`;
 }
 
-export function mountGuestRewards(host, request, { includeCompleted = false, showEmpty = false } = {}) {
+export function mountGuestRewards(host, request, { includeCompleted = false, showEmpty = false, initialPage = 1, onPage } = {}) {
   if (!host || !state.me.guest_letter_access) return;
   const codes = new Map();
   let sequence = 0;
-  let page = 1;
+  let page = initialPage;
   let items = [];
   let pagination = {};
   const alive = () => request.isCurrent() && host.isConnected;
@@ -124,6 +129,7 @@ export function mountGuestRewards(host, request, { includeCompleted = false, sho
     if (!button || !host.contains(button)) return;
     if (button.dataset.guestRewardPage) {
       page = Number(button.dataset.guestRewardPage);
+      onPage?.(page);
       await load();
       return;
     }
@@ -257,11 +263,14 @@ function replayLetterOpening(detail) {
 
 export async function renderGuestLetters() {
   const request = beginViewRequest();
-  const launch = nextPage || { page: 'all', returnTab: '' };
+  const saved = personalEntry();
+  const tracked = saved?.screen==='guestList' || saved?.screen==='guestLetter';
+  const launch = nextPage || { page: 'all', returnTab: tracked?'home':'' };
   nextPage = null;
   let pane = ['all', 'saved', 'rewards', 'receipts'].includes(launch.page) ? launch.page : 'all';
   let selected = Number.isSafeInteger(Number(launch.page)) && Number(launch.page) > 0 ? Number(launch.page) : null;
-  let page = 1;
+  let page = tracked ? saved.page : 1;
+  if(tracked){pane=saved.pane;selected=saved.selected;}
   let sequence = 0;
   let activeItem = null;
 
@@ -275,7 +284,9 @@ export async function renderGuestLetters() {
   const host = app.querySelector('[data-guest-letter-content]');
   const localTrial = ['local', 'test'].includes(document.body.dataset.runtimeEnvironment);
   const alive = serial => request.isCurrent() && host.isConnected && serial === sequence;
-  app.querySelector('[data-guest-return]')?.addEventListener('click', () => gotoTab(launch.returnTab));
+  app.querySelector('[data-guest-return]')?.addEventListener('click', () => {
+    if(!tracked || !backPersonal('home'))gotoTab(launch.returnTab);
+  });
 
   async function load() {
     const serial = ++sequence;
@@ -290,7 +301,8 @@ export async function renderGuestLetters() {
     }
     try {
       if (pane === 'rewards') {
-        await mountGuestRewards(currentHost, request, { includeCompleted: true, showEmpty: true });
+        await mountGuestRewards(currentHost, request, { includeCompleted: true, showEmpty: true, initialPage:page,
+          onPage:value=>{page=value;updatePersonal('guestList',{page});} });
         return;
       }
       if (pane === 'receipts') {
@@ -330,7 +342,12 @@ export async function renderGuestLetters() {
   }
 
   app.querySelectorAll('[data-guest-letter-tab]').forEach(button => {
-    button.onclick = () => { pane = button.dataset.guestLetterTab; selected = null; page = 1; void load(); };
+    button.onclick = () => {
+      const previous=selected?'guestLetter':'guestList';
+      pane = button.dataset.guestLetterTab; selected = null; page = 1;
+      updatePersonal(previous,{screen:'guestList',pane,selected,page});
+      void load();
+    };
   });
   host.addEventListener('click', async event => {
     const button = event.target.closest('button');
@@ -340,10 +357,16 @@ export async function renderGuestLetters() {
       if (detail) replayLetterOpening(detail);
     } else if (button.dataset.guestLetterId) {
       selected = Number(button.dataset.guestLetterId);
+      if(tracked)pushPersonal('guestLetter',{pane,selected,page});
       await load();
     } else if ('guestLetterBack' in button.dataset || 'guestListRetry' in button.dataset || button.dataset.guestListPage) {
-      if ('guestLetterBack' in button.dataset) selected = null;
+      if ('guestLetterBack' in button.dataset) {
+        if(tracked && backPersonal('guestList'))return;
+        selected = null;
+        updatePersonal('guestLetter',{screen:'guestList',pane,page,selected});
+      }
       if (button.dataset.guestListPage) page = Number(button.dataset.guestListPage);
+      if(!selected)updatePersonal('guestList',{page});
       await load();
     } else if (activeItem && ('guestLike' in button.dataset || 'guestSave' in button.dataset)) {
       const flag = 'guestLike' in button.dataset ? 'like' : 'save';

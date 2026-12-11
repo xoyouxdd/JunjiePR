@@ -23,10 +23,15 @@ function memberScoreRow(row){
       </div>
     </th>
     <td>${button('recognition','加分','+'+fmt(row.recognition_score),row.recognition_score>0?'score-positive':'')}</td>
-    <td>${button('deduction','扣分',fmtDeduction(row.deduction_score),row.deduction_score>0?'score-negative':'')}</td>
+    ${row.notes?`<td>${memberNotes(row.notes)}</td>`:`<td>${button('deduction','扣分',fmtDeduction(row.deduction_score),row.deduction_score>0?'score-negative':'')}</td>
     <td>${button('attendance','全勤分',fmt(row.attendance_score))}</td>
-    <td>${button('all','综合分',fmt(row.total_score),'member-total-link')}</td>
+    <td>${button('all','综合分',fmt(row.total_score),'member-total-link')}</td>`}
   </tr>`;
+}
+
+function memberNotes(notes){
+  return [['sick_days','病假','天'],['MEMO','备忘录','份'],['WARNING_1','一级警告','份'],['WARNING_2','二级警告','份']]
+    .filter(([key])=>Number(notes[key])>0).map(([key,name,unit])=>`${name} ${Number(notes[key])} ${unit}`).join(' · ')||'—';
 }
 
 function memberAttachment(record){
@@ -44,6 +49,10 @@ function memberRecordCard(record){
 }
 
 function memberScoreDetailHtml(row,kind){
+  if(row.notes){
+    const records=row.recognitions.map(item=>`<article class="member-detail-card"><div class="member-detail-top"><strong>${esc(item.business_date)} · ${esc(item.title)}</strong><strong class="score-positive">+${fmt(item.score)}</strong></div><p>${esc(item.content)}</p></article>`).join('');
+    return `<section class="panel member-detail-panel"><div class="statistics-detail-heading"><div><h2>${esc(row.employee_name)} · 认可加分明细</h2><span>合计 +${fmt(row.recognition_score)}</span></div><button type="button" class="secondary" data-close-member-detail>关闭</button></div><div class="member-detail-list">${records||'<p class="empty">当月暂无已计分的认可记录</p>'}</div></section>`;
+  }
   const titles={recognition:'加分明细',deduction:'扣分明细',attendance:'全勤分明细',all:'全部记录'};
   const all=row.details.all_records||[];
   const records=kind==='all'?all:kind==='attendance'?all.filter(record=>['attendance','sick_leave'].includes(record.record_type)):all.filter(record=>record.record_type===kind);
@@ -57,7 +66,7 @@ function memberScoreDetailHtml(row,kind){
 function bindMemberScoreDetails(data){
   const host=document.getElementById('memberDetail'),rowMap=new Map(data.rows.map(row=>[String(row.employee_id),row]));let activeButton=null;
   const close=()=>{if(activeButton){activeButton.setAttribute('aria-expanded','false');activeButton.closest('tr').classList.remove('is-selected')}activeButton=null;host.innerHTML='';};
-  document.querySelectorAll('[data-member-detail]').forEach(button=>button.onclick=()=>{const wasActive=activeButton===button;close();if(wasActive)return;const row=rowMap.get(button.dataset.employeeId);if(!row)return;activeButton=button;button.setAttribute('aria-expanded','true');button.closest('tr').classList.add('is-selected');host.innerHTML=memberScoreDetailHtml(row,button.dataset.memberDetail);bindFilePreviews(host);const medalHost=document.createElement('div');host.querySelector('section').append(medalHost);mountMedalCollection(medalHost,row.employee_id,{isCurrent:()=>activeButton===button});host.querySelector('[data-close-member-detail]').onclick=close;host.scrollIntoView({behavior:prefersReducedMotion()?'auto':'smooth',block:'nearest'});});
+  document.querySelectorAll('[data-member-detail]').forEach(button=>button.onclick=()=>{const wasActive=activeButton===button;close();if(wasActive)return;const row=rowMap.get(button.dataset.employeeId);if(!row)return;activeButton=button;button.setAttribute('aria-expanded','true');button.closest('tr').classList.add('is-selected');host.innerHTML=memberScoreDetailHtml(row,button.dataset.memberDetail);bindFilePreviews(host);if(!data.recognition_only){const medalHost=document.createElement('div');host.querySelector('section').append(medalHost);mountMedalCollection(medalHost,row.employee_id,{isCurrent:()=>activeButton===button});}host.querySelector('[data-close-member-detail]').onclick=close;host.scrollIntoView({behavior:prefersReducedMotion()?'auto':'smooth',block:'nearest'});});
 }
 
 async function renderMembers(){
@@ -89,12 +98,12 @@ async function renderMembers(){
       updateIdentityMemberCount(data.member_count);
       results.innerHTML=`<div class="member-results-context">
         <span role="status">${data.rows.length} 名组员</span>
-        <span id="memberOverviewHint" title="点综合分查看当月全部记录">点分数看明细</span>
+        <span id="memberOverviewHint"${data.recognition_only?'':' title="点综合分查看当月全部记录"'}>${data.recognition_only?'点认可加分看明细':'点分数看明细'}</span>
       </div>
       <div class="table-wrap member-score-wrap">
-        <table class="member-score-table" aria-labelledby="memberOverviewTitle" aria-describedby="memberOverviewHint">
-          <thead><tr><th scope="col">员工</th><th scope="col">加分</th><th scope="col">扣分</th><th scope="col">全勤分</th><th scope="col" aria-sort="descending">综合分 <span aria-hidden="true">↓</span></th></tr></thead>
-          <tbody>${data.rows.map(memberScoreRow).join('')||'<tr><td colspan="5" class="empty">无直属CM/TR或无匹配员工</td></tr>'}</tbody>
+        <table class="member-score-table${data.recognition_only?' member-recognition-table':''}" aria-labelledby="memberOverviewTitle" aria-describedby="memberOverviewHint">
+          <thead><tr><th scope="col">员工</th>${data.recognition_only?'<th scope="col" aria-sort="descending">认可加分 ↓</th><th scope="col">备注</th>':`<th scope="col">加分</th><th scope="col">扣分</th><th scope="col">全勤分</th><th scope="col" aria-sort="descending">综合分 <span aria-hidden="true">↓</span></th>`}</tr></thead>
+          <tbody>${data.rows.map(memberScoreRow).join('')||`<tr><td colspan="${data.recognition_only?3:5}" class="empty">无直属CM/TR或无匹配员工</td></tr>`}</tbody>
         </table>
       </div>`;
       bindMemberScoreDetails(data);

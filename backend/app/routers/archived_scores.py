@@ -5,10 +5,12 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.data_cache import invalidate_data_caches
 from app.database.connection import get_db, write_transaction
+from app.deduction_policy import is_intern
 from app.http_utils import client_ip
 from app.json_digest import json_digest
 from app.month_closure import ensure_employee_score_months_open
@@ -19,8 +21,14 @@ from app.services.attendance import loa_excludes_month
 from app.services.audit import write_audit
 from app.services.original_deduction_upgrade import ensure_deduction_months_open
 from app.services.scoring_policies import number
-from app.v2_auth import V2User, archived_score_admin, revalidate_user
-from app.v2_models import DeductionRecord, DeductionUpgradeRequest, RecognitionRecord, RecognitionType
+from app.services.warning_escalation import (
+    PRIOR_WARNING_POINTS, SECOND_WARNING_POINTS, can_escalate_warning, find_prior_warning, used_as_prior_warning,
+)
+from app.v2_auth import V2User, archived_score_admin, current_user, revalidate_user
+from app.v2_models import (
+    DeductionLevel, DeductionRecord, DeductionUpgradeRequest, DeductionWarningEscalation, DeductionWarningWithdrawal,
+    RecognitionRecord, RecognitionType,
+)
 
 
 router = APIRouter(prefix="/archived-scores")
@@ -43,7 +51,7 @@ def confirmed(plan, user, command=None):
     return {**plan, "confirmation": token}
 
 
-def upgrade_month_plan(db, work_id):
+def approved_deduction_result(db, work_id):
     work = db.get(DeductionUpgradeRequest, work_id)
     if not work:
         raise HTTPException(404, "升级工单不存在")
@@ -56,6 +64,13 @@ def upgrade_month_plan(db, work_id):
             or result.deduction_level_id != work.result_level_id
             or result.deduction_type_id != work.deduction_type_id):
         raise HTTPException(409, "升级结果与原工单不一致，请核对原记录")
+    return work, result
+
+
+def upgrade_month_plan(db, work_id):
+    work, result = approved_deduction_result(db, work_id)
+    if db.get(DeductionWarningEscalation, work.id) or used_as_prior_warning(db, result.id):
+        raise HTTPException(409, "该警告已关联二级警告升级，不能单独更正计分月份")
     old, new = result.deduction_month, work.resolved_at.strftime("%Y-%m")
     if old == new:
         raise HTTPException(409, "已按原审核确认月计分，无需更正")
@@ -93,6 +108,122 @@ def correct_upgrade_month(work_id: int, command: Confirmation, request: Request,
         result.deduction_month = plan["new_month"]
         write_audit(db, user.employee, "更正升级工单计分月份", "deduction_upgrade", work_id,
                     before=before, after=plan, reason=command.reason, ip_address=client_ip(request))
+        db.commit()
+    invalidate_data_caches()
+    return plan
+
+
+def warning_escalation_admin(user: V2User = Depends(current_user)) -> V2User:
+    if not can_escalate_warning(user):
+        raise HTTPException(403, "仅最高管理员可确认或撤回二级警告升级")
+    return user
+
+
+def warning_escalation_plan(db, work_id):
+    work, result = approved_deduction_result(db, work_id)
+    if db.get(DeductionWarningEscalation, work.id):
+        raise HTTPException(409, "该工单已升级为二级警告")
+    level = db.get(DeductionLevel, result.deduction_level_id)
+    if not level or level.code != "WARNING_1" or is_intern(result.employee_type_snapshot):
+        raise HTTPException(409, "仅可升级两张声明合并生成的一级警告")
+    if used_as_prior_warning(db, result.id):
+        raise HTTPException(409, "该警告已作为其他二级警告的历史依据")
+    ensure_deduction_months_open(db, result, (result.deduction_month,), "升级原工单为二级警告")
+    if loa_excludes_month(db, result.employee_id, result.deduction_month):
+        raise HTTPException(409, "本条一级警告所属月份不计绩效扣分，不能按本流程升级")
+    target = db.query(DeductionLevel).filter_by(code="WARNING_2", active=True).first()
+    if not target:
+        raise HTTPException(409, "二级警告等级未启用")
+    prior = find_prior_warning(db, result)
+    if not prior:
+        raise HTTPException(409, "未找到过去12个月内已扣5分且未使用的历史一级警告")
+    last_withdrawal = db.query(DeductionWarningWithdrawal.id).filter(or_(
+        DeductionWarningWithdrawal.work_id == work.id, DeductionWarningWithdrawal.prior_record_id == prior.id,
+    )).order_by(DeductionWarningWithdrawal.id.desc()).first()
+    return work, result, target, {
+        "work_id": work.id, "record_id": result.id, "employee_name": result.employee_name,
+        "month": result.deduction_month, "effective_on": result.occurred_on,
+        "old_points": float(result.points), "new_points": float(SECOND_WARNING_POINTS),
+        "prior_record_id": prior.id, "prior_effective_on": prior.occurred_on, "prior_month": prior.deduction_month,
+        "prior_type_name": prior.deduction_type_name, "prior_points": float(PRIOR_WARNING_POINTS),
+        "total_points": float(PRIOR_WARNING_POINTS + SECOND_WARNING_POINTS), "target_level_id": target.id,
+        "last_withdrawal_id": last_withdrawal.id if last_withdrawal else None,
+    }
+
+
+@router.get("/upgrades/{work_id}/warning-escalation")
+def preview_warning_escalation(work_id: int, db: Session = Depends(get_db),
+                               user: V2User = Depends(warning_escalation_admin)):
+    *_, plan = warning_escalation_plan(db, work_id)
+    return confirmed(plan, user)
+
+
+@router.post("/upgrades/{work_id}/warning-escalation")
+def escalate_warning(work_id: int, command: Confirmation, request: Request, db: Session = Depends(get_db),
+                     user: V2User = Depends(warning_escalation_admin)):
+    with write_transaction(db):
+        user = warning_escalation_admin(revalidate_user(db, request))
+        work, result, target, plan = warning_escalation_plan(db, work_id)
+        confirmed(plan, user, command)
+        before = {"result_level_id": result.deduction_level_id, "points": plan["old_points"]}
+        work.result_level_id = result.deduction_level_id = target.id
+        result.deduction_level_name = target.name
+        result.points = SECOND_WARNING_POINTS
+        db.add(DeductionWarningEscalation(work_id=work.id, prior_record_id=plan["prior_record_id"],
+                                          operator_id=user.id, operator_name=user.name, reason=command.reason))
+        write_audit(db, user.employee, "原工单升级二级警告", "deduction_upgrade", work_id, before=before,
+                    after=plan, reason=command.reason, ip_address=client_ip(request))
+        db.commit()
+    invalidate_data_caches()
+    return plan
+
+
+def warning_withdrawal_plan(db, work_id):
+    work, result = approved_deduction_result(db, work_id)
+    escalation = db.get(DeductionWarningEscalation, work.id)
+    level = db.get(DeductionLevel, result.deduction_level_id)
+    if not escalation or not level or level.code != "WARNING_2":
+        raise HTTPException(409, "此工单没有可撤回的二级警告升级")
+    ensure_deduction_months_open(db, result, (result.deduction_month,), "撤回二级警告升级")
+    target = db.query(DeductionLevel).filter_by(code="WARNING_1").first()
+    if not target:
+        raise HTTPException(409, "缺少原一级警告等级，请核对等级配置")
+    excluded = loa_excludes_month(db, result.employee_id, result.deduction_month)
+    return work, result, target, escalation, {
+        "work_id": work.id, "record_id": result.id, "employee_name": result.employee_name,
+        "month": result.deduction_month, "effective_on": result.occurred_on,
+        "old_points": float(result.points), "new_points": float(PRIOR_WARNING_POINTS),
+        "old_actual_points": 0 if excluded else float(result.points),
+        "new_actual_points": 0 if excluded else float(PRIOR_WARNING_POINTS),
+        "prior_record_id": escalation.prior_record_id, "escalated_at": escalation.confirmed_at.isoformat(),
+        "target_level_id": target.id,
+    }
+
+
+@router.get("/upgrades/{work_id}/warning-escalation/withdrawal")
+def preview_warning_withdrawal(work_id: int, db: Session = Depends(get_db),
+                               user: V2User = Depends(warning_escalation_admin)):
+    *_, plan = warning_withdrawal_plan(db, work_id)
+    return confirmed(plan, user)
+
+
+@router.post("/upgrades/{work_id}/warning-escalation/withdrawal")
+def withdraw_warning_escalation(work_id: int, command: Confirmation, request: Request, db: Session = Depends(get_db),
+                                user: V2User = Depends(warning_escalation_admin)):
+    with write_transaction(db):
+        user = warning_escalation_admin(revalidate_user(db, request))
+        work, result, target, escalation, plan = warning_withdrawal_plan(db, work_id)
+        confirmed(plan, user, command)
+        before = {"result_level_id": result.deduction_level_id, "points": plan["old_points"]}
+        work.result_level_id = result.deduction_level_id = target.id
+        result.deduction_level_name = target.name
+        result.points = PRIOR_WARNING_POINTS
+        db.add(DeductionWarningWithdrawal(work_id=work.id, prior_record_id=escalation.prior_record_id,
+                                          escalation_reason=escalation.reason, operator_id=user.id,
+                                          operator_name=user.name, reason=command.reason))
+        db.delete(escalation)
+        write_audit(db, user.employee, "撤回二级警告升级", "deduction_upgrade", work_id, before=before,
+                    after=plan, reason=command.reason, ip_address=client_ip(request))
         db.commit()
     invalidate_data_caches()
     return plan

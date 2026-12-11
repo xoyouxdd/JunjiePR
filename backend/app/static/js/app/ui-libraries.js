@@ -1,5 +1,13 @@
 // Optional, same-origin UI assets. No CDN, API calls or eager downloads.
 const pendingLibraries=new Map();
+const libraries={
+  table:{global:'Tabulator',assets:[['link','tabulator-6.3.1/tabulator.min.css'],['script','tabulator-6.3.1/tabulator.min.js']]},
+  chart:{global:'echarts',assets:[['script','echarts-6.0.0/echarts.workbench.min.js']]},
+  activityGlass:{global:'activityCoverGlass',assets:[
+    ['link','liquid-glass/activity-cover.css'],
+    ['script','liquid-glass/activity-cover.min.js']
+  ]}
+};
 
 function libraryUrl(path){
   const url=new URL('../../vendor/'+path,import.meta.url);
@@ -22,11 +30,9 @@ function loadAsset(tag,path){
 
 function loadUiLibrary(name){
   if(pendingLibraries.has(name))return pendingLibraries.get(name);
-  const assets=name==='table'?
-    [['link','tabulator-6.3.1/tabulator.min.css'],['script','tabulator-6.3.1/tabulator.min.js']]:
-    [['script','echarts-6.0.0/echarts.workbench.min.js']];
+  const {assets,global}=libraries[name];
   const loading=Promise.all(assets.map(([tag,path])=>loadAsset(tag,path)))
-    .then(()=>name==='table'?window.Tabulator:window.echarts)
+    .then(()=>window[global])
     .catch(()=>{pendingLibraries.delete(name);return null;});
   pendingLibraries.set(name,loading);
   return loading;

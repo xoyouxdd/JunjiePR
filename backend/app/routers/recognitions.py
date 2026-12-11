@@ -1,6 +1,8 @@
 """Recognition entry and review endpoints."""
 from __future__ import annotations
 from app.database.connection import reserve_writer
+from app.deduction_policy import lead_statement_filter
+from app.record_payloads import lead_statement_payload
 from app.employee_numbers import employee_number, employee_number_aliases
 
 from datetime import date, datetime
@@ -10,13 +12,13 @@ import json
 from typing import Literal
 from urllib.parse import quote
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from sqlalchemy import func, or_, select, update, text
+from sqlalchemy import case, func, or_, select, update, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.v2_auth import V2User, current_user, load_user_identity, require_permissions
 from app.database.connection import FILE_DIR, get_db
 from app.database.reference_data import LEGACY_CIRCLE_BY_VENUE
-from app.v2_models import Attraction, DeductionFollowUp, DeductionRecord, Employee, EmployeeRoleAssignment, RecognitionRecord, RecognitionAttachment, RecognitionInboxItem, RecognitionMonthlyQuota, RecognitionReissue, RecognitionReview, RecognitionType, Role, SickLeaveRecord, UserAccount
+from app.v2_models import Attraction, DeductionFollowUp, DeductionOriginalUpgrade, DeductionRecord, Employee, EmployeeRoleAssignment, RecognitionRecord, RecognitionAttachment, RecognitionInboxItem, RecognitionMonthlyQuota, RecognitionReissue, RecognitionReview, RecognitionType, Role, SickLeaveRecord, UserAccount
 from app.services import scoring_policies as scoring_config
 from app.recognition_encouragement import encouragement_options
 from app.recognition_timing import identify, stage
@@ -1390,6 +1392,14 @@ def my_entries(
             items.append(payload)
     if record_type in {"all", "deduction"}:
         query = db.query(DeductionRecord)
+        business_date = DeductionRecord.occurred_on
+        business_month = DeductionRecord.deduction_month
+        if is_supervisor_entry_view:
+            query = query.outerjoin(DeductionOriginalUpgrade, DeductionOriginalUpgrade.record_id == DeductionRecord.id)
+            original_id = DeductionOriginalUpgrade.record_id
+            query = query.filter(or_(lead_statement_filter(), original_id.isnot(None))).add_entity(DeductionOriginalUpgrade)
+            business_date = case((original_id.isnot(None), DeductionRecord.incident_date), else_=business_date)
+            business_month = func.coalesce(DeductionOriginalUpgrade.original_month, business_month)
         if scope == "supervisors":
             if not supervisor_submitter_ids and not supervisor_role_names:
                 query = query.filter(DeductionRecord.id == -1)
@@ -1403,11 +1413,11 @@ def my_entries(
         else:
             query = query.filter(DeductionRecord.submitter_id == user.id)
         if start_date:
-            query = query.filter(DeductionRecord.occurred_on >= start_date)
+            query = query.filter(business_date >= start_date)
         if end_date:
-            query = query.filter(DeductionRecord.occurred_on <= end_date)
+            query = query.filter(business_date <= end_date)
         if month and not (start_date or end_date):
-            query = query.filter(DeductionRecord.deduction_month == month)
+            query = query.filter(business_month == month)
         if keyword:
             value = like_escaped_pattern(employee_number(keyword))
             query = query.filter(or_(DeductionRecord.employee_name.like(value, escape="\\"), DeductionRecord.employee_no.like(value, escape="\\")))
@@ -1415,13 +1425,22 @@ def my_entries(
             query = query.filter(DeductionRecord.status == status)
         elif status in RECOGNITION_FILTER_STATUSES or status in ATTENDANCE_FILTER_STATUSES:
             query = query.filter(DeductionRecord.id == -1)
-        for row in query.order_by(DeductionRecord.submitted_at.desc()).all():
+        for item in query.order_by(DeductionRecord.submitted_at.desc()):
+            row, original = item if is_supervisor_entry_view else (item, None)
             payload = deduction_payload(row)
+            if is_supervisor_entry_view:
+                lead_statement_payload(payload)
+                if original:
+                    payload.update(deduction_level=original.original_level_name, points=float(original.original_points),
+                                   actual_points=0, occurred_on=row.incident_date, deduction_month=original.original_month,
+                                   status_name="已处理", void_reason="", available_actions=[])
             if row.submitter_id == user.id and row.status in {"pending_material", "material_failed"}:
                 payload["available_actions"] = [*payload["available_actions"], "void"]
             items.append(payload)
     if record_type in {"all", "sick_leave"}:
         query = db.query(SickLeaveRecord).filter(SickLeaveRecord.import_source.notin_({"monthly_transaction_import", "single_backup"}))
+        if is_supervisor_entry_view:
+            query = query.filter(SickLeaveRecord.employee_id == user.id)
         if scope == "supervisors":
             query = query.filter(SickLeaveRecord.submitted_by.in_(supervisor_submitter_ids) if supervisor_submitter_ids else SickLeaveRecord.id == -1)
         else:
@@ -1463,7 +1482,12 @@ def my_entries(
         query = query.order_by(DeductionFollowUp.created_at.desc(), DeductionFollowUp.id.desc())
         if all_follow_ups:
             query = query.offset((page - 1) * page_size).limit(page_size)
-        items.extend(deduction_follow_up_payload(row) for row in query.all())
+        for row in query.all():
+            payload = deduction_follow_up_payload(row)
+            if is_supervisor_entry_view:
+                payload.update(issued_deduction_id=None, issued_at="", issued_by_name="",
+                               status_name="已处理" if row.status == "issued" else "已提交经理处理")
+            items.append(payload)
     items.sort(key=lambda row: row["submitted_at"], reverse=True)
     total = follow_up_total if all_follow_ups else len(items)
     start = (page - 1) * page_size

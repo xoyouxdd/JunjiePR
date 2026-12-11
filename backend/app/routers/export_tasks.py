@@ -124,6 +124,8 @@ def export_scope(db, user, parts):
         pr_ranking_scope(db, user, attraction_id, params.get("population", "frontline"), params.get("category", "overall"))
     elif path == "/api/declaration-statistics/export":
         declaration_statistics.require_declaration_export(user)
+        if user.role.code in declaration_statistics.LEADER_CODES:
+            visible = ("lead-statements-only",)
     elif path == MONTHLY_REPORT:
         require_report(user)
     else:

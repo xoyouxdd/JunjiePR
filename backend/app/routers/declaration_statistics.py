@@ -24,7 +24,9 @@ from app.v2_auth import V2User, can_correct_archived_scores, current_user, requi
 from app.database.connection import get_db
 from app.services.audit import write_audit
 from app.services.original_deduction_upgrade import can_upgrade_original
+from app.services.warning_escalation import can_escalate_warning
 from app.v2_watermark import watermark_workbook
+from app.role_constants import LEADER_CODES
 from app.http_utils import client_ip
 
 router = APIRouter()
@@ -48,9 +50,10 @@ def get_declaration_statistics(
     formal_gsm = can_upgrade_original(db, user)
     return declaration_payload(
         db, month or date.today().strftime("%Y-%m"), attraction_id, level_id, type_id, status, keyword,
-        include_upgrade_slots=True, allow_original_upgrade=formal_gsm,
+        lead_view=user.role.code in LEADER_CODES, include_upgrade_slots=True, allow_original_upgrade=formal_gsm,
         gsm_correction_operator_id=user.id if formal_gsm else None,
         date_correction_operator=user if can_correct_archived_scores(user) else None,
+        allow_warning_escalation=can_escalate_warning(user),
     )
 
 
@@ -66,9 +69,13 @@ def build_declaration_workbook(data: dict) -> Workbook:
         for level in circle["levels"]:
             subset = [row for row in rows if row["level_id"] == level["id"]]
             summary.append(excel_row([circle["attraction_name"], level["name"], len(subset), len({row["employee_id"] for row in subset}), *[sum(row["business_status"] == state for row in subset) for state in ("已生效", "待补材料", "审核中", "已作废")]]))
+    if "protected_counts" in data:
+        for level in data["levels"]:
+            if level["code"] in data["protected_counts"]:
+                summary.append(["当前月份及景点圈", level["name"], data["protected_counts"][level["code"]]])
     detail = wb.create_sheet("逐条明细")
     detail.append(["员工", "工号", "原景点圈", "扣分生效日", "处分类型", "处分等级", "内容", "登记人", "登记时间", "材料状态", "审核或升级状态", "业务状态", "升级工单号", "材料入口", "原事件日期"])
-    for row in data["records"]:
+    for row in (data["detail_records"] if "protected_counts" in data else data["records"]):
         detail.append(excel_row([row["employee_name"], row["employee_no"], row["attraction_name"], row["occurred_on"], row["type_name"], row["level_name"], row["description"], row["submitter_name"], row["submitted_at"], row["material_status"], row["upgrade_status"], row["business_status"], row["upgrade_request_id"] or "", "系统内查看" if row["document_url"] else "无可查看材料", row.get("incident_on") or row["occurred_on"]]))
     for ws in wb:
         ws.freeze_panes = "A4" if ws is summary else "A2"
@@ -107,7 +114,8 @@ def export_declaration_statistics(
     *, db: Session, user: V2User, audit_ip: str | None = None,
 ):
     require_declaration_export(user)
-    data = declaration_payload(db, month or date.today().strftime("%Y-%m"), attraction_id, level_id, type_id, status, keyword)
+    data = declaration_payload(db, month or date.today().strftime("%Y-%m"), attraction_id, level_id, type_id, status, keyword,
+                               lead_view=user.role.code in LEADER_CODES)
     workbook = build_declaration_workbook(data)
     watermark_workbook(workbook, user.employee.employee_no)
     output = BytesIO()

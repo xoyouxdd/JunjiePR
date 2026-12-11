@@ -53,8 +53,8 @@ export async function checkDeductionEvent(data,page){
     return false;
   }
   if(found.confirmation)data.set('event_confirmation',found.confirmation);
-  if(!found.records.length)return true;
-  return formModal('可能是同一起事件','该员工当天已有登记，请先查看原单。',`
+  if(!found.records.length&&!found.requires_confirmation)return true;
+  return formModal('可能是同一起事件',found.records.length?'该员工当天已有登记，请先查看原单。':'请核对本次是否为不同事件。',`
     ${eventRecordList(found.records,true)}
     <details class="deduction-event-override">
       <summary>确认为不同事件</summary>

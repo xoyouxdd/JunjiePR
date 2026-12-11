@@ -5,6 +5,41 @@ const root=path.resolve(__dirname,'../..'),work=fs.mkdtempSync(path.join(os.tmpd
 const report=path.join(root,'.handover_review/rotation-meal-reserve');fs.mkdirSync(report,{recursive:true});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function ok(response){assert(response.ok(),await response.text());return response.json();}
+
+async function checkParameterEditsSurviveLiveUpdate(manager, base, clock) {
+  const config = base + '/api/rotation-board/config';
+  const {settings} = await ok(await manager.request.get(config));
+  const page = await manager.newPage();
+  try {
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto(base + '/rotation-board?tab=settings');
+    const walk = page.locator('#settingsForm [name=walkMin]');
+    const earliest = page.locator('#settingsForm [name=mealEarliest]');
+    const save = page.locator('#settingsForm button[type=submit]');
+    const draft = {walkMin: settings.walkMin + 1, mealEarliest: '09:31'};
+    await walk.fill(String(draft.walkMin));
+    await earliest.fill(draft.mealEarliest);
+    await page.evaluate(() => document.activeElement.blur());
+
+    await clock({action: 'set', date: '2026-11-05', time: '09:59:00'});
+    await page.waitForFunction(() => RT.data?.clock.minute === 599);
+    assert.equal(await walk.inputValue(), String(draft.walkMin));
+    assert.equal(await earliest.inputValue(), draft.mealEarliest);
+
+    const [saved] = await Promise.all([
+      page.waitForResponse(r => r.url() === config && r.request().method() === 'PUT'),
+      save.click(),
+    ]);
+    await ok(saved);
+    const committed = (await ok(await manager.request.get(config))).settings;
+    assert.equal(committed.walkMin, draft.walkMin);
+    assert.equal(committed.mealEarliest, draft.mealEarliest);
+  } finally {
+    await page.close();
+    await ok(await manager.request.put(config, {data: {settings}}));
+  }
+}
+
 let server,browser,log='';
 async function main(){try{
   const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
@@ -18,6 +53,8 @@ async function main(){try{
     const clock=async data=>ok(await request.post(base+'/__local/rotation-clock',{data}));
     const reset=await clock({action:'restart-preview'});await clock({action:'restart',confirm_date:reset.date,restart_token:reset.restart_token});
     await ok(await request.put(base+'/api/rotation-board/config',{data:{settings:{mealReserveMinPeople:5,mealReserveLeft:20}}}));
+    await clock({action:'set',date:'2026-11-05',time:'09:58:00'});
+    await checkParameterEditsSurviveLiveUpdate(manager, base, clock);
     await clock({action:'set',date:'2026-11-05',time:'10:00:00'});
     const post=async data=>ok(await request.post(base+'/api/rotation-board/act',{data}));
     const board=async()=>(await ok(await request.get(base+'/api/rotation-board/board'))).day;
@@ -91,7 +128,7 @@ async function main(){try{
     await clock({action:'set',date:'2026-11-05',time:'10:25:00'});
     const restCard=personCard(screen,'rest');
     assert.match(await restCard.innerText(),/饭后休息/);
-    assert(await restCard.getByRole('button',{name:'休息中 20分00s',exact:true}).isDisabled());
+    assert(await restCard.getByRole('button',{name:'休息至 10:45',exact:true}).isDisabled());
     assert.equal(await restCard.locator('[data-f-board]').count(),0);
     person=(await own()).person;assert.equal(person.breakKind,'meal_rest');assert.equal(person.readyAt,645);
     await clock({action:'set',date:'2026-11-05',time:'10:45:00'});

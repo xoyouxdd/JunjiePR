@@ -7,10 +7,10 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 from app.date_utils import subtract_calendar_months
-from app.deduction_policy import GSM_CORRECTION_LEVEL_CODES, deduction_counts_for_score, is_intern, unused_statement_upgrade_filters
+from app.deduction_policy import DECISION_DATED_LEVEL_CODES, lead_statement_filter, GSM_CORRECTION_LEVEL_CODES, deduction_counts_for_score, is_intern, unused_statement_upgrade_filters
 from app.role_constants import FRONTLINE_CODES
 from app.score_policy import loa_month_exclusion
 from app.services.audit import historical_material_uploaders
@@ -22,7 +22,7 @@ from app.v2_auth import V2User
 
 from app.v2_models import (
     Attraction, DeductionLevel, DeductionOriginalUpgrade, DeductionRecord, DeductionType,
-    DeductionUpgradeRequest, Employee, StoredFile, UserAccount,
+    DeductionUpgradeRequest, DeductionWarningEscalation, DeductionWarningWithdrawal, Employee, StoredFile, UserAccount,
 )
 
 STATUS_LABELS = {"active": "已生效", "pending_material": "待补材料", "material_processing": "待补材料", "material_failed": "待补材料", "pending_upgrade": "审核中", "void": "已作废"}
@@ -74,7 +74,7 @@ def declaration_payload(
     db: Session, month: str, attraction_id: int | None, level_id: int | None,
     type_id: int | None, status: str, keyword: str, *, include_upgrade_slots: bool = False,
     allow_original_upgrade: bool = False, gsm_correction_operator_id: int | None = None,
-    date_correction_operator: V2User | None = None,
+    date_correction_operator: V2User | None = None, allow_warning_escalation: bool = False, lead_view: bool = False,
 ) -> dict:
     checked_month(month)
     if status and status not in {*STATUS_LABELS.values(), "current"}:
@@ -95,13 +95,16 @@ def declaration_payload(
     original_month_ids = select(DeductionOriginalUpgrade.record_id).where(DeductionOriginalUpgrade.original_month == month)
     in_current_month = DeductionRecord.deduction_month == month
     query = db.query(DeductionRecord).filter(or_(in_current_month, DeductionRecord.id.in_(original_month_ids)))
+    if lead_view:
+        # A manager can upgrade in place. Only its original declaration is identifiable.
+        query = query.filter(or_(and_(in_current_month, lead_statement_filter()), DeductionRecord.id.in_(original_month_ids)))
     if attraction_id is not None:
         query = query.filter(DeductionRecord.attraction_id_snapshot == attraction_id)
     if level_id is not None:
         original_level_ids = original_month_ids.where(DeductionOriginalUpgrade.original_level_id == level_id)
         query = query.filter(or_(
             and_(in_current_month, DeductionRecord.deduction_level_id == level_id),
-            and_(~in_current_month, DeductionRecord.id.in_(original_level_ids)),
+            DeductionRecord.id.in_(original_level_ids) if lead_view else and_(~in_current_month, DeductionRecord.id.in_(original_level_ids)),
         ))
     if type_id is not None:
         query = query.filter(DeductionRecord.deduction_type_id == type_id)
@@ -149,6 +152,22 @@ def declaration_payload(
         entry.record_id: entry for entry in db.query(DeductionOriginalUpgrade)
         .filter(DeductionOriginalUpgrade.record_id.in_(all_rows))
     } if all_rows else {}
+    work_results = {work.id: work.result_deduction_id for work in upgrades if work.status == "approved"}
+    warning_escalations = db.query(DeductionWarningEscalation).filter(or_(
+        DeductionWarningEscalation.work_id.in_(work_results),
+        DeductionWarningEscalation.prior_record_id.in_(all_rows),
+    )).all() if all_rows else []
+    escalations_by_result = {work_results[entry.work_id]: entry for entry in warning_escalations if entry.work_id in work_results}
+    used_prior_ids = {entry.prior_record_id for entry in warning_escalations}
+    withdrawals_by_result = defaultdict(list)
+    if work_results:
+        withdrawals = db.query(DeductionWarningWithdrawal).filter(DeductionWarningWithdrawal.work_id.in_(work_results))
+        for entry in withdrawals.order_by(DeductionWarningWithdrawal.id.desc()):
+            withdrawals_by_result[work_results[entry.work_id]].append({
+                "prior_record_id": entry.prior_record_id, "reason": entry.reason,
+                "escalation_reason": entry.escalation_reason, "operator_name": entry.operator_name,
+                "withdrawn_at": entry.withdrawn_at.strftime("%Y-%m-%d %H:%M:%S"),
+            })
     # Apply the existing monthly performance policy to each record's own month,
     # including linked sources outside the current query month. Read-only only.
     loa_record_ids = {rid for (rid,) in db.query(DeductionRecord.id).filter(
@@ -180,6 +199,7 @@ def declaration_payload(
         level = levels.get(row.deduction_level_id)
         registered_points = float(row.points)
         original = original_upgrades.get(row.id)
+        escalation = escalations_by_result.get(row.id)
         history_only = bool(original and original.original_month == month and row.deduction_month != month)
         loa_excluded = row.id in loa_record_ids
         actual_points = registered_points if deduction_counts_for_score(row) and not loa_excluded and not history_only else 0
@@ -228,11 +248,26 @@ def declaration_payload(
             "void_reason": row.void_reason or "", "upgrade_links": links[row.id],
             "upgrade_slot_open": row.id in open_slots,
             "original_upgrade": original_details, "original_month_history": history_only,
+            "warning_escalation": {
+                "prior_record_id": escalation.prior_record_id, "reason": escalation.reason,
+                "operator_name": escalation.operator_name,
+                "confirmed_at": escalation.confirmed_at.strftime("%Y-%m-%d %H:%M:%S"),
+            } if escalation else None,
+            "warning_withdrawals": withdrawals_by_result[row.id],
+            "can_withdraw_warning": bool(allow_warning_escalation and escalation and row.status == "active"
+                                         and level and level.code == "WARNING_2"),
+            "used_as_prior_warning": row.id in used_prior_ids,
+            "can_escalate_warning": bool(
+                allow_warning_escalation and not escalation and row.id not in used_prior_ids
+                and level and level.code == "WARNING_1" and row.status == "active"
+                and not is_intern(row.employee_type_snapshot)
+                and any(link["status"] == "approved" and link["role"] == "result" for link in links[row.id])
+            ),
             **({"effective_date_correction": date_controls[row.id]} if row.id in date_controls else {}),
             "can_gsm_correct": bool(
                 gsm_correction_operator_id is not None and row.employee_id != gsm_correction_operator_id
                 and not original and not links[row.id] and not row.upgrade_request_id
-                and not row.upgrade_role and level and level.code in GSM_CORRECTION_LEVEL_CODES
+                and not row.upgrade_role and row.id not in used_prior_ids and level and level.code in GSM_CORRECTION_LEVEL_CODES
                 and row.status in {"active", "pending_material", "material_failed", "void"}
             ),
             "can_upgrade_original": bool(
@@ -245,6 +280,49 @@ def declaration_payload(
     details = [present(row) for row in selected]
     # Keep existing statistics, exports and HR consumers unchanged. Display-only
     # source statements must never enter their event counts a second time.
+    protected_counts = {}
+    if lead_view:
+        # The only filters for these anonymous totals are month and circle. In
+        # particular, keywords, individual record IDs and types never narrow them.
+        totals = (db.query(DeductionLevel.code, func.count(DeductionRecord.id))
+                  .join(DeductionRecord, DeductionRecord.deduction_level_id == DeductionLevel.id)
+                  .filter(DeductionRecord.deduction_month == month, DeductionRecord.status == "active",
+                          DeductionLevel.code.in_(DECISION_DATED_LEVEL_CODES)))
+        if attraction_id is not None:
+            totals = totals.filter(DeductionRecord.attraction_id_snapshot == attraction_id)
+        protected_counts = dict(totals.group_by(DeductionLevel.code).all())
+        safe_details = []
+        for row in details:
+            original = original_upgrades.get(row["id"])
+            if original:
+                if original.original_month != month or (level_id and level_id != original.original_level_id):
+                    continue
+                row.update(level_id=original.original_level_id, group_level_id=original.original_level_id,
+                           level_code="STATEMENT", level_name=original.original_level_name,
+                           occurred_on=row["incident_on"] or row["occurred_on"], deduction_month=month,
+                           registered_points=float(original.original_points), actual_points=None,
+                           score_status="原声明", counted_in_statistics=False)
+            linked = links.get(row["id"], [])
+            state = all_rows[row["id"]].upgrade_state
+            handled = original or state in {"source_first", "source_second", "rejected"} or any(link["status"] in {"approved", "rejected", "reclassified"} for link in linked)
+            in_progress = state in {"pending", "awaiting_reviewer"} or any(link["status"] in {"pending", "awaiting_material"} for link in linked)
+            handling = "已提交经理处理" if in_progress else ("已处理" if handled else "")
+            row.update(upgrade_status=handling or "无", upgrade_request_id=0, upgrade_links=[])
+            if handling:
+                row.update(void_reason="", handling_status=handling)
+            # New manager-only fields added to present() must never bleed into
+            # either the LEAD page or its export.
+            public_fields = (
+                "id", "employee_id", "employee_no", "employee_name", "attraction_id", "attraction_name",
+                "occurred_on", "incident_on", "deduction_month", "type_id", "type_name", "level_id", "group_level_id",
+                "level_code", "level_name", "description", "submitter_name", "submitted_at", "material_status",
+                "material_uploaded_by_name", "document_url", "actual_points", "registered_points", "score_status",
+                "business_status", "raw_status", "void_reason", "upgrade_status", "upgrade_request_id", "upgrade_links",
+                "handling_status", "counted_in_statistics", "upgrade_slot_open", "loa_excluded", "is_intern",
+                "effective_date_correction",
+            )
+            safe_details.append({key: row[key] for key in public_fields if key in row})
+        details = safe_details
     records = [row for row in details if row["counted_in_statistics"]]
 
     level_counts = Counter(row["level_id"] for row in records)
@@ -269,5 +347,6 @@ def declaration_payload(
         "types": [{"id": item.id, "name": item.name, "active": item.active} for item in sorted(types.values(), key=lambda item: item.name)],
         "circles": circles, "records": records,
         "detail_records": details,
-        "related_records": [present(all_rows[rid]) for rid in sorted(related_ids) if rid in all_rows],
+        **({"protected_counts": protected_counts} if lead_view else {}),
+        "related_records": [] if lead_view else [present(all_rows[rid]) for rid in sorted(related_ids) if rid in all_rows],
     }

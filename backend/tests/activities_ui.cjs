@@ -142,6 +142,8 @@ async function run(){
     await pointCardPage.getByRole('button',{name:/返回积点卡/}).click();
     await pointCard.getByRole('button',{name:/去活动中心/}).click();
     await pointCardPage.locator('[data-filter=all][aria-pressed=true]').waitFor();
+    await pointCardPage.getByRole('button',{name:/返回积点卡/}).click();
+    await pointCard.getByRole('button',{name:/去活动中心/}).waitFor();
     await pointCardPage.close();
     await gsm.page.getByRole('button',{name:'刷新',exact:true}).click();
     const gmCard=gsm.page.locator(`details[data-event="${draw.id}"]`);

@@ -8,6 +8,7 @@ import { mountDailyWish } from './daily-wish.js';
 import { bindDialogLayer, leaveLayer } from './dialogs.js';
 import { esc } from './format.js';
 import { app, has, state, tabs } from './state.js';
+import { backPersonal, pushPersonal, syncPersonalHistory } from './personal-history.js';
 import { avatarMarkup, showAvatarSettings } from './avatars.js';
 import { showAppearanceSettings } from './appearance.js';
 
@@ -406,6 +407,7 @@ function renderTabs() {
   syncRotationBadge();
   const items=menuItems(),landingTab=items[0]?.[0];
   if (!state.tab || (!items.some(i=>i[0]===state.tab) && !['statisticsDetail','changelog'].includes(state.tab))) state.tab=landingTab;
+  syncPersonalHistory(state.tab, gotoTab);
   const url=new URL(location.href);
   const leavingDetail=state.tab!=='statisticsDetail'&&url.searchParams.has('employee_ids');
   const leavingSavedTree=state.tab!=='statistics'&&state.tab!=='statisticsDetail'&&history.state?.statisticsList;
@@ -419,7 +421,11 @@ function renderTabs() {
   if(wishHost){
     const onLandingPage=state.tab===landingTab;
     wishHost.hidden=!onLandingPage;
-    if(onLandingPage)mountDailyWish(wishHost,state.me.id,{integrated:true});
+    if(onLandingPage){
+      if(state.tab==='home')app.after(wishHost);
+      else app.before(wishHost);
+      mountDailyWish(wishHost,state.me.id,{integrated:true});
+    }
   }
   // Presentation scope only; navigation membership and permissions stay intact.
   app.dataset.view=state.tab;
@@ -449,7 +455,16 @@ function renderTabs() {
   const closeDrawer=()=>{drawerLayer?.close();};
   drawer?.addEventListener('click',event=>{if(event.target===drawer)closeDrawer();});
   tabs.querySelectorAll('[data-open-about]').forEach(button=>button.onclick=()=>{closeDrawer();showAboutSystem(button);});
-  tabs.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.tab;closeDrawer();renderTabs();render();});
+  tabs.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
+    closeDrawer();
+    const target=b.dataset.tab;
+    if(target==='home' && backPersonal('home'))return;
+    if(state.tab==='home'){
+      if(target==='guestLetters')pushPersonal('guestList',{pane:'all',page:1,selected:null});
+      if(target==='activities')pushPersonal('activities',{filter:'all',page:1});
+    }
+    gotoTab(target);
+  });
   tabs.querySelector('[data-open-more]')?.addEventListener('click',()=>{if(!drawer||!drawer.hidden)return;drawer.hidden=false;drawerLayer=bindDialogLayer(drawer,{root:drawer.querySelector('.mobile-more-drawer-panel')||drawer,initialFocus:drawer.querySelector('[data-close-more]'),remove:false,inertRoots:[document.getElementById('app'),document.getElementById('pageHeading'),tabs.querySelector('.tabs-desktop'),tabs.querySelector('.tabs-mobile')].filter(Boolean),onClose:()=>{drawerLayer=null;leaveLayer(drawer,()=>{drawer.hidden=true;});}});});
   tabs.querySelector('[data-close-more]')?.addEventListener('click',closeDrawer);
   tabs.querySelector('[data-avatar-settings]')?.addEventListener('click',()=>{closeDrawer();openAvatarSettings();});

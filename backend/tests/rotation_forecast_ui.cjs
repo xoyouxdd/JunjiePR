@@ -33,6 +33,17 @@ async function main(){try{
     assert.equal(await page.getByRole('button',{name:'全线关闭',exact:true}).count(),0);
     const boardTotals=page.locator('#rtBoardTotals');
     await boardTotals.waitFor();
+    const total = (container, key) => container.locator(`[data-rotation-total="${key}"]`).innerText();
+    async function checkBoardPoolCounts() {
+      for (const key of ['pending', 'rest', 'meal']) {
+        const pool = page.locator(`[data-f-pool="${key}"]`);
+        assert.equal(await total(boardTotals, key), await pool.locator('h2 .rt-n').innerText());
+        assert.equal(Number(await total(boardTotals, key)), await pool.locator('.rt-chip').count());
+      }
+    }
+    await checkBoardPoolCounts();
+    const restPool = page.locator('[data-f-pool="rest"]');
+    assert(await restPool.locator('.rt-chip.rt-can-board').count() >= 1);
     const display=await browser.newContext();
     try{
       await ok(await display.request.post(base+'/api/login',{data:{employee_no:'6666666',password:'1243'}}));
@@ -40,9 +51,15 @@ async function main(){try{
       await screen.goto(base+'/rotation/screen');
       const screenTotals=screen.locator('#rtScreenTotals');
       await screenTotals.waitFor();
-      const numbers=await boardTotals.locator('[data-rotation-total]').allTextContents();
-      assert.equal(numbers.length,4);
-      assert.deepEqual(numbers,await screenTotals.locator('[data-rotation-total]').allTextContents());
+      for (const key of ['pending','ready','exception']) {
+        const alert = page.locator(`#rtBoardAlerts [data-pool-alert="${key}"]`);
+        assert(await alert.isVisible());
+        assert.equal(await alert.locator('strong').innerText(), await screen.locator(`[data-screen-count="${key}"]`).innerText());
+      }
+      await page.locator('#rtBoardAlerts [data-pool-alert="ready"]').click();
+      assert.equal(await boardTotals.locator('[data-rotation-total]').count(),6);
+      assert.equal(await screenTotals.locator('[data-rotation-total]').count(),4);
+      for (const key of ['posts', 'sick', 'away']) assert.equal(await total(boardTotals, key), await total(screenTotals, key));
     }finally{await display.close();}
     assert(await page.locator('[data-f-board="'+seated+'"]').locator('..').evaluate(el=>el.classList.contains('rt-can-board')));
     await page.locator('[data-f-board="'+seated+'"]').click();
@@ -50,6 +67,7 @@ async function main(){try{
     await page.locator('[data-departure-receipt]').waitFor();await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',seated);
     assert.equal((await board()).persons.find(p=>p.pid===seated).state,'onpost');
+    await checkBoardPoolCounts();
     const head=page.locator('[data-f-head=A]');
     const currentLine=(await board()).lines.find(l=>l.id==='A');
     const previousTime=await page.evaluate(value=>forecastClock(value),currentLine.sortAt);

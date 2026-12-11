@@ -82,7 +82,7 @@ function screenCards(key, people, n) {
 
 function screenPool(key, {title,people}, n) {
   const attrs = `id="screen-pool-${key}" class="rt-sect${key==='other'?' rt-others':''}${people.length?'':' is-empty'}" data-f-pool="${key}"`;
-  const heading = `${title}<span class="rt-n">${people.length}</span>`;
+  const heading = `${rotationPoolTitle(key, title)}<span class="rt-n">${people.length}</span>`;
   if (key !== 'other') {
     return `<section ${attrs}><h2 data-screen-heading="${key}" tabindex="-1">${heading}</h2>${screenCards(key,people,n)}</section>`;
   }
@@ -149,9 +149,9 @@ function renderScreenCountdowns(n) {
     const limit = boarding ? deadline : allowedAt;
     const seconds = Number.isFinite(limit) ? Math.max(0,Math.ceil((limit-n)*60-1e-6)) : null;
     const label = button.querySelector('.rt-screen-board-label');
-    const action = boarding ? '上岗' : '休息中';
+    const action = boarding ? '上岗' : '休息至';
     const countdown = button.querySelector('.rt-screen-countdown');
-    const text = globalThis.RotationTaskPresentation.boardingCountdown(seconds,boarding);
+    const text = boarding ? globalThis.RotationTaskPresentation.boardingCountdown(seconds,true) : hm(allowedAt);
     if (!hasTask && !waiting && seconds === 0 && Number(countdown.dataset.seconds)>0) refresh = true;
     if (label.textContent !== action) label.textContent = action;
     if (countdown.textContent !== text) countdown.textContent = text;
@@ -164,12 +164,19 @@ function renderScreenCountdowns(n) {
 function alignScreenLineHeadings(lines) {
   if (getComputedStyle(lines).getPropertyValue('--screen-fallback-rows').trim() !== '1') return;
   const heading = '--screen-fallback-heading-height';
+  const postHeight = '--screen-fallback-post-height';
+  lines.style.removeProperty(postHeight);
   lines.style.removeProperty(heading);
   let headingHeight = 0;
   for (const header of lines.querySelectorAll('.rt-line-head')) {
     headingHeight = Math.max(headingHeight, header.getBoundingClientRect().height);
   }
   lines.style.setProperty(heading, `${Math.ceil(headingHeight)}px`);
+  const posts = [...lines.querySelectorAll('.rt-post')];
+  if (posts.length) {
+    const tallest = Math.max(...posts.map(post => post.getBoundingClientRect().height));
+    lines.style.setProperty(postHeight, `${Math.ceil(tallest)}px`);
+  }
 }
 
 RT.render = () => {

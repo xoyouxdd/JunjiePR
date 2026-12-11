@@ -21,11 +21,13 @@ from app.v2_preview_cache import watermarked_preview_cache
 from app.access_policy import CIRCLE_HR_MANAGED_ROLE_CODES, HR_PERFORMANCE_REGISTER, SCOPED_HR_ROLE_CODE, scoped_hr_attraction_ids
 from app.recognition_policy import DEDICATED_RECOGNITION_TYPE_CODES, SPECIAL_RECOGNITION_TYPES
 from app.deduction_policy import (
-    DEDUCTION_TYPE_ORDER,
+    DEDUCTION_TYPE_ORDER, lead_statement_filter,
     DIRECT_HIDDEN_DEDUCTION_CODES,
     REPEAT_CONTROLLED_DEDUCTION_CODES,
     direct_only_deduction_user,
 )
+from app.role_constants import LEADER_CODES
+from app.v2_models import DeductionOriginalUpgrade
 from app.file_types import PREVIEW_IMAGE_EXTENSIONS, PREVIEW_PDF_EXTENSIONS
 
 router = APIRouter()
@@ -148,9 +150,20 @@ def download_file(file_id: int, preview: bool = False, db: Session = Depends(get
             )
         )
     deduction = db.query(DeductionRecord).filter(DeductionRecord.document_file_id == file_id).first()
+    if deduction and user.role.code in LEADER_CODES:
+        # In-place upgrades retain the original statement PDF. Other manager
+        # documents are private even when a LEAD uploaded the file in the past.
+        hidden = db.query(DeductionRecord.id).filter(
+            DeductionRecord.document_file_id == file_id, ~lead_statement_filter(),
+            ~DeductionRecord.id.in_(db.query(DeductionOriginalUpgrade.record_id)),
+        ).first()
+        if hidden:
+            raise HTTPException(403, "无权查看该文件")
     if deduction:
         authorized = authorized or "DECLARATION_STATS_VIEW" in user.permissions or user.id in {deduction.employee_id, deduction.submitter_id} or deduction.employee_id in direct_member_ids(db, user.id, include_overseen=True) or deduction.attraction_id_snapshot in managed_attractions
     sick_leave = db.query(SickLeaveRecord).filter(SickLeaveRecord.proof_file_id == file_id).first()
+    if sick_leave and user.role.code in LEADER_CODES and sick_leave.employee_id != user.id:
+        raise HTTPException(403, "无权查看该文件")
     if sick_leave:
         sick_employee = db.get(Employee, sick_leave.employee_id)
         authorized = authorized or user.id in {sick_leave.employee_id, sick_leave.submitted_by} or sick_leave.employee_id in direct_member_ids(db, user.id, include_overseen=True) or bool((sick_leave.attraction_id_snapshot or (sick_employee.attraction_id if sick_employee else None)) in managed_attractions)

@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from app.date_utils import add_calendar_months, parse_iso_date, subtract_calendar_months
-from app.role_constants import GSM_CODES
+from app.role_constants import GSM_CODES, LEADER_CODES
 from app.services.identity import role_at
 from app.v2_auth import V2User, load_user_identity
 from app.v2_models import DeductionLevel, DeductionRecord, DeductionType, Employee, UserAccount
 from fastapi import HTTPException
-from sqlalchemy import or_
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 
@@ -89,6 +89,21 @@ def deduction_level_label(level: DeductionLevel, employee_type: str | None) -> s
 def upgrade_type_codes(code: str) -> frozenset[str]:
     """Match repeat/upgrade history within the agreed attendance category."""
     return next((group for group in ATTENDANCE_UPGRADE_GROUPS if code in group), frozenset({code}))
+
+
+def lead_statement_filter():
+    """Only ordinary statements can be read as identified disciplinary records by LEAD."""
+    return and_(
+        DeductionRecord.deduction_level_id.in_(select(DeductionLevel.id).where(DeductionLevel.code == "STATEMENT")),
+        or_(DeductionRecord.upgrade_role.is_(None), DeductionRecord.upgrade_role != "result"),
+    )
+
+
+def require_lead_statement(db, user, row):
+    if user.role.code in LEADER_CODES and not db.query(DeductionRecord.id).filter(
+        DeductionRecord.id == row.id, lead_statement_filter()
+    ).first():
+        raise HTTPException(403, "无权查看该记录")
 
 
 def deduction_counts_for_score(row: DeductionRecord) -> bool:

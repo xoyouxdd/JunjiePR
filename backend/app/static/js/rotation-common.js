@@ -11,6 +11,121 @@ function portalPath(path) {
 
 const esc = value => String(value ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 const pad2 = value => String(value).padStart(2, '0');
+// Square optical bounds keep thin objects and broad silhouettes at the same apparent size.
+const rotationDutyIcons = {
+  rest: {
+    ink: '#305d74', paper: '#ebf5fa', tone: '#91c3d6', viewBox: '0.17 -0.43 23.361 23.361',
+    drawing: `<path fill="var(--tone)" d="M2.9 9.5c0-.8.6-1.3 1.4-1.3h10.3c.8 0 1.4.5 1.4 1.3v2.9H2.9z"/>
+      <path d="M5 12.5v2.1m9-2.1v2.1"/>
+      <rect x="1.8" y="14.5" width="15.8" height="2.4" rx="1.1" fill="#d1aa7b"/>
+      <path d="m4.6 17.1-.9 3m10.7-3 .9 3M4.6 10h8.6" />
+      <path d="M15.3 5.2h3.3l-3.2 3h3.2m.4-5.8h2.9l-2.8 2.5h2.8" stroke-width="1.35"/>`,
+  },
+  meal: {
+    ink: '#86502e', paper: '#fdf2e4', tone: '#e9a563', viewBox: '0.61 0.01 22.78 22.78',
+    drawing: `<path d="m15.1 8.9 4.1-6.4m-1.6 6.7 4-5.8" stroke="#835934"/>
+      <path d="M5.8 7.4c-1.9-2.2 1.9-2.6.5-4.7m3.3 4.4c-1.5-1.7 1.7-2.4.7-3.9" stroke-width="1.25" stroke="#ad7950"/>
+      <path d="M2.2 10.1h19.6c-.3 5.7-3.9 9.3-9.8 9.3s-9.5-3.6-9.8-9.3Z" fill="var(--tone)"/>
+      <path d="M2.6 10.1q9.4 1.2 18.8 0" stroke="#fff4dc" stroke-width="1.1"/>
+      <path d="M8.5 20.3h7" stroke-width="1.8"/>
+      <g fill="#76462e" stroke="none">
+      <ellipse cx="9" cy="13.4" rx=".75" ry=".85" transform="rotate(-24 9 13.4)"/>
+      <circle cx="11" cy="12.7" r=".83"/>
+      <circle cx="13.2" cy="12.7" r=".83"/>
+      <ellipse cx="15" cy="13.6" rx=".75" ry=".85"/>
+      <path d="M9.7 16c.4-1 1.4-2 2.4-2s2.2 1.1 2.4 2c.2 1.3-.9 1.4-2.3.9-1.7.5-2.9.3-2.5-.9Z"/>
+      </g>`,
+  },
+  exception: {
+    ink: '#84502a', paper: '#fff4d9', tone: '#e8b965', viewBox: '0.366 0.228 24.314 24.314',
+    drawing: `<g transform="rotate(-8 11 13)">
+      <path d="M5.9 8.5V2.8h2v5.4m5.1-.4V6h2.5v2"/>
+      <rect x="4.3" y="7.9" width="13.7" height="14.1" rx="3.1" fill="var(--tone)"/>
+      <rect x="6.9" y="10.4" width="8.2" height="4.6" rx="1" fill="#f9f6de"/>
+      <path d="m8.1 12.9 1.4 0 1-1.1 1.4 2 1.1-1.1h1" stroke-width=".8"/>
+      <circle cx="8" cy="17.5" r=".95" fill="currentColor" stroke="none"/>
+      <path d="M11 17.6h3.6m-3.6 2h3.6" stroke-width="1.05"/>
+      </g>
+      <path d="m18 4 1-1.8m.9 4.1 2.2-1.1" stroke-width="1.4"/>`,
+  },
+  A1: {
+    ink: '#794252', paper: '#fbf1ef', tone: '#e7a49e', viewBox: '0.959 0.559 22.082 22.082',
+    drawing: `<path d="M8 20.8 9.1 12h5.8l1.1 8.8z" fill="var(--tone)"/>
+      <path d="M3 6.6h18l-3.3 6.2H6.3z" fill="#b8d0d5"/>
+      <path d="m4.1 6.5 3-2h10l2.9 2M12 4.1v-2m-3.4 5.1 1.1 4.9m5.4-4.9-1.1 4.9M6.8 21.1h10.4"/>
+      <path d="M10.7 16.2h2.6" stroke-width="1.1"/>`,
+  },
+  A2: {
+    ink: '#794252', paper: '#fbf1ef', tone: '#e7a49e', viewBox: '1.481 1.432 21.037 21.037',
+    drawing: `<path d="M7 7.8h10v2.4l1 2v7.7A1.5 1.5 0 0 1 16.5 21h-9A1.5 1.5 0 0 1 6 19.9v-7.7l1-2z" fill="var(--tone)"/>
+      <rect x="8.3" y="4.5" width="7.4" height="3.3" rx=".8"/>
+      <path d="M10.2 4.2V2.9h3.6v1.3M12 12.2s-2.1 2.4-2.1 3.5a2.1 2.1 0 1 0 4.2 0c0-1.2-2.1-3.5-2.1-3.5z" fill="#fff"/>`,
+  },
+  B1: {
+    ink: '#295f72', paper: '#e9f5f8', tone: '#8ac3d2', viewBox: '1.54 2.04 20.92 20.92',
+    drawing: `<path d="m3 15.8 2.4-9.2h4.7l1.2 9.2m1.4 0 1.2-9.2h4.7l2.4 9.2" fill="var(--tone)"/>
+      <circle cx="7.1" cy="16.1" r="4.1" fill="var(--tone)"/>
+      <circle cx="16.9" cy="16.1" r="4.1" fill="var(--tone)"/>
+      <path d="M10.5 10h3m-2.3 4h1.6M6.5 6.4V4.8h2.1v1.6m6.8 0V4.8h2.1v1.6M5.4 15.7q.4-1.6 1.9-1.7m7.9 1.7q.4-1.6 1.9-1.7"/>`,
+  },
+  B2: {
+    ink: '#295f72', paper: '#e9f5f8', tone: '#8ac3d2', viewBox: '1.256 1.447 21.445 21.445',
+    drawing: `<path d="M6.1 17.8c-.6-2.2 2.5-3.3 3.5-5.6 1-1.8 3.6-1.9 4.6 0s4.3 3.6 3.7 5.5c-.7 2.7-3.8 2.5-5.9 1.8-2.3.7-5 1.2-5.9-1.7Z" fill="var(--tone)"/>
+      <ellipse cx="5" cy="10.4" rx="1.5" ry="2.1" transform="rotate(-25 5 10.4)"/>
+      <ellipse cx="9.4" cy="6.9" rx="1.5" ry="2.2"/>
+      <ellipse cx="14.6" cy="6.5" rx="1.5" ry="2.2"/>
+      <ellipse cx="19" cy="10" rx="1.5" ry="2" transform="rotate(25 19 10)"/>`,
+  },
+  C1: {
+    ink: '#316457', paper: '#edf7f1', tone: '#8ac3a4', viewBox: '1.539 1.589 20.223 20.223',
+    drawing: `<path d="m3.1 7.1 16-4.1 1 3.4-16 4.1z" fill="var(--tone)"/>
+      <rect x="4" y="10.7" width="16.2" height="9.7" rx="1.7" fill="var(--tone)"/>
+      <path d="m6.7 6.2 2.8 2.9m2-4.2 2.8 2.7m2-4 2.6 2.7m-8.6 6.9 4 2.4-4 2.1z" fill="#fff"/>`,
+  },
+  C2: {
+    ink: '#316457', paper: '#edf7f1', tone: '#8ac3a4', viewBox: '1.048 1.648 20.804 20.804',
+    drawing: `<path d="M5.7 21V3.1m.2 1.5c4.5-3.7 7.9 2.7 13.2-.9l-2.3 4.5 2.3 3.6c-5.3 3.6-8.7-3-13.2.6" fill="var(--tone)"/>
+      <path d="M3.8 21h4m3.8-5.4h6.3m-4.4 2.9h5.6"/>`,
+  },
+  D1: {
+    ink: '#785528', paper: '#fcf3df', tone: '#e4b768', viewBox: '1.308 3.508 21.385 21.385',
+    drawing: `<rect x="2.8" y="8.4" width="18.4" height="6.2" rx="1" fill="var(--tone)"/>
+      <path d="m6.9 8.7-3.2 5.4m9-5.4-3.3 5.4m9.1-5.4-3.3 5.4M6.2 14.8v4.6m11.6-4.6v4.6M3.7 20h4.6m7.3 0h4.6"/>`,
+  },
+  D2: {
+    ink: '#785528', paper: '#fcf3df', tone: '#e4b768', viewBox: '0.959 1.283 22.082 22.082',
+    drawing: `<path d="M5.6 13V9.7c0-6.7 12.8-6.7 12.8-.2V13" fill="var(--tone)"/>
+      <path d="M6.1 7.4C3.2 6.3 4 3 6.2 3.5q2.2.5 2.2 2.3m7.2 0q.2-2 2.1-2.3c2.3-.4 3 2.8.2 4" fill="var(--tone)"/>
+      <rect x="2.5" y="11.1" width="19" height="8.5" rx="4.3" fill="#efd09b"/>
+      <g fill="currentColor" stroke="none">
+      <circle cx="8.4" cy="9.1" r="1"/>
+      <circle cx="15.6" cy="9.1" r="1"/>
+      <ellipse cx="6.5" cy="14.4" rx="1" ry=".78"/>
+      <ellipse cx="17.4" cy="14.4" rx="1" ry=".78"/>
+      </g>
+      <path d="M5.4 21.2q2-1.1 4.2 0m4.4 0q2-1.1 4.2 0" stroke-width="1.1"/>`,
+  },
+  E: {
+    ink: '#566370', paper: '#f2f3f3', tone: '#a8b3ba', viewBox: '0.747 -0.736 23.911 23.911',
+    drawing: `<g transform="rotate(42 12 12)">
+      <path d="M8.4 6.3h7.2V10l-1.3 2.2v8H9.7v-8L8.4 10z" fill="var(--tone)"/>
+      <path d="M8.4 8.7h7.2m-3.6 5.5v2.3m0-12.7V1.7m-3.6 2.6L6.9 2.8m8.7 1.5 1.5-1.5"/>
+      </g>`,
+  },
+};
+function rotationDutyIcon(key, sizeClass = '') {
+  if (!Object.hasOwn(rotationDutyIcons, key)) return '';
+  const { ink, paper, tone, viewBox, drawing } = rotationDutyIcons[key];
+  return `<span aria-hidden="true" class="duty-token ${sizeClass}" style="--ink:${ink};--paper:${paper};--tone:${tone}"><svg viewBox="${viewBox}" focusable="false" fill="none" stroke="currentColor" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round">${drawing}</svg></span>`;
+}
+function rotationPoolTitle(key, title) {
+  const icon = rotationDutyIcon(key);
+  return icon ? `<span class="duty-caption">${icon}${esc(title)}</span>` : esc(title);
+}
+for (const placeholder of document.querySelectorAll('[data-duty-icon]')) {
+  placeholder.outerHTML = rotationDutyIcon(placeholder.dataset.dutyIcon, 'mini-glyph');
+}
+
 function hm(minute) {
   if (minute === null || minute === undefined) return '--:--';
   const m = ((Math.floor(minute) % 1440) + 1440) % 1440;
@@ -810,5 +925,5 @@ function lineCard(L, n, ops, view = {}) {
   const opened = L.posts.filter(x => x.open).length;
   const head = daily&&view.editable ? ` data-daily-line="${esc(L.id)}" tabindex="0" role="button" aria-label="${esc(L.id)}线预排${L.standby?'启用':'停用'}" title="点击或右键设置线路预排"` : '';
   const status = collapsed?'未开线':daily?`${opened}/${L.posts.length} 岗`:L.active?`${occupied}/${opened} 岗`:'待命线';
-  return `<div class="rt-line${L.active ? '' : ' off'}${collapsed?' is-collapsed':''}"><div class="rt-line-head g-${esc(L.group || '')}"${head}><span class="rt-lid">${esc(L.id)}</span><span>${status}</span></div>${rows}</div>`;
+  return `<div class="rt-line${L.active ? '' : ' off'}${collapsed?' is-collapsed':''}"><div class="rt-line-head g-${esc(L.group || '')}"${head}><span class="rt-lid">${rotationDutyIcon(L.id, 'line-glyph')}${esc(L.id)}</span><span>${status}</span></div>${rows}</div>`;
 }

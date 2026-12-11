@@ -3,6 +3,9 @@ from __future__ import annotations
 from app.employee_numbers import employee_number
 
 from calendar import monthrange
+from collections import Counter, defaultdict
+from app.deduction_policy import DECISION_DATED_LEVEL_CODES
+from app.recognition_policy import effective_recognition_credit
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -19,8 +22,8 @@ from app.record_payloads import (
 from app.search_utils import like_escaped_pattern
 from app.score_policy import loa_month_exclusion
 from app.score_queries import employee_month_scores
-from app.v2_models import AttendanceMonthlyScore, DeductionRecord, Employee, RecognitionAttachment, RecognitionRecord, SickLeaveRecord
-from app.services.attendance import ensure_month_attendance
+from app.v2_models import AttendanceMonthlyScore, DeductionLevel, DeductionRecord, Employee, RecognitionAttachment, RecognitionRecord, SickLeaveRecord
+from app.services.attendance import attendance_day_totals, ensure_month_attendance
 from app.services.audit import historical_material_uploaders
 from app.services.identity import acting_period_notes, identity_label, identity_labels
 
@@ -31,9 +34,15 @@ def member_records_payload(
     keyword: str | None = None,
     status: str | None = None,
     record_type: str = "all",
+    *, recognition_only: bool = False,
 ) -> list[dict]:
     if record_type not in {"all", "recognition", "deduction", "sick_leave"}:
         raise HTTPException(400, "记录类型无效")
+    if recognition_only:
+        if record_type not in {"all", "recognition"} or status not in {None, "", "confirmed"}:
+            return []
+        record_type = "recognition"
+        status = "confirmed"
     empty_condition = RecognitionRecord.id == -1
     result: list[dict] = []
     if record_type in {"all", "recognition"}:
@@ -49,6 +58,10 @@ def member_records_payload(
             query = query.filter(RecognitionRecord.status == status)
         elif status in ATTENDANCE_FILTER_STATUSES:
             query = query.filter(RecognitionRecord.id == -1)
+        if recognition_only:
+            query = query.filter(~loa_month_exclusion(RecognitionRecord.employee_id, RecognitionRecord.recognition_month))
+            return [lead_recognition_item(row) for row in query.order_by(RecognitionRecord.submitted_at.desc()).limit(1000)
+                    if effective_recognition_credit(row) > 0]
         result.extend(recognition_payload(row) for row in query.order_by(RecognitionRecord.submitted_at.desc()).limit(1000).all())
     if record_type in {"all", "deduction"}:
         query = db.query(DeductionRecord).filter(DeductionRecord.employee_id.in_(member_ids) if member_ids else DeductionRecord.id == -1)
@@ -296,6 +309,39 @@ def load_monthly_records(
     return MonthlyRecordBatch(recognitions, deductions, sick_leaves, attendance)
 
 
+def lead_recognition_item(row):
+    return {"id": row.id, "employee_id": row.employee_id, "record_type": "recognition", "business_date": row.recognition_date,
+            "title": row.recognition_type_name, "content": row.content, "score": float(effective_recognition_credit(row))}
+
+
+def lead_member_rows(db, month, employees, scores, records):
+    credited = defaultdict(list)
+    for row in records.recognitions:
+        if row.status == "confirmed" and effective_recognition_credit(row) > 0 and not scores.get(row.employee_id, {}).get("loa_excluded"):
+            credited[row.employee_id].append(lead_recognition_item(row))
+    levels = dict(db.query(DeductionLevel.id, DeductionLevel.code).all())
+    counts = defaultdict(Counter)
+    for row in records.deductions:
+        code = levels.get(row.deduction_level_id)
+        if row.status == "active" and code in DECISION_DATED_LEVEL_CODES and row.upgrade_role != "source_second":
+            counts[row.employee_id][code] += 1
+    active_absences = defaultdict(list)
+    for row in records.sick_leaves:
+        if row.status == "active":
+            active_absences[row.employee_id].append(row)
+    labels = identity_labels(db, [employee.id for employee in employees])
+    result = []
+    for employee in employees:
+        # Report recorded days (including half-days), independently of score eligibility.
+        actual_days, _, _ = attendance_day_totals(db, employee.id, month, active_absences[employee.id], loa_excluded=False)
+        notes = {"sick_days": float(actual_days), **counts[employee.id]}
+        result.append({"employee_id": employee.id, "employee_no": employee.employee_no, "employee_name": employee.name,
+                       "role_name": labels.get(employee.id, ""), "notes": notes,
+                       "recognition_score": float(scores.get(employee.id, {}).get("recognition_score") or 0),
+                       "recognitions": sorted(credited[employee.id], key=lambda item: item["business_date"], reverse=True)})
+    return result
+
+
 def monthly_member_score_rows(
     db: Session,
     month: str,
@@ -303,6 +349,7 @@ def monthly_member_score_rows(
     *,
     employees: list[Employee] | None = None,
     score_loader: Callable = employee_month_scores,
+    recognition_only: bool = False,
 ) -> list[dict]:
     """One shared score/record/identity assembly for both member detail screens."""
     if not employee_ids:
@@ -311,7 +358,9 @@ def monthly_member_score_rows(
     if employees is None:
         employees = db.query(Employee).filter(Employee.id.in_(employee_ids)).all()
     employee_map = {employee.id: employee for employee in employees}
-    records = load_monthly_records(db, month, employee_ids)
+    records = load_monthly_records(db, month, employee_ids, include_attendance=not recognition_only)
+    if recognition_only:
+        return lead_member_rows(db, month, employees, scores, records)
     recognition_groups: dict[int, list[RecognitionRecord]] = {employee_id: [] for employee_id in employee_ids}
     deduction_groups: dict[int, list[DeductionRecord]] = {employee_id: [] for employee_id in employee_ids}
     sick_leave_groups: dict[int, list[SickLeaveRecord]] = {employee_id: [] for employee_id in employee_ids}
@@ -355,6 +404,7 @@ def member_score_summary_payload(
     keyword: str | None = None,
     *,
     score_loader: Callable = employee_month_scores,
+    recognition_only: bool = False,
 ) -> dict:
     try:
         date.fromisoformat(f"{month}-01")
@@ -370,12 +420,13 @@ def member_score_summary_payload(
         return {"month": month, "rows": []}
     ensure_month_attendance(db, month, selected_ids)
     db.commit()
-    rows = monthly_member_score_rows(db, month, selected_ids, employees=employees, score_loader=score_loader)
+    rows = monthly_member_score_rows(db, month, selected_ids, employees=employees, score_loader=score_loader, recognition_only=recognition_only)
     from app.services.avatars import avatar_keys
     avatars = avatar_keys(db, selected_ids)
     for row in rows:
         row["avatar_key"] = avatars.get(row["employee_id"], "")
-    rows.sort(key=lambda row: (-row["total_score"], row["employee_no"], row["employee_id"]))
+    sort_field = "recognition_score" if recognition_only else "total_score"
+    rows.sort(key=lambda row: (-row[sort_field], row["employee_no"], row["employee_id"]))
     return {"month": month, "rows": rows}
 
 

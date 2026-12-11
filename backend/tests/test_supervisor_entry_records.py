@@ -28,7 +28,7 @@ def login(client: TestClient, account: str) -> None:
     assert response.status_code == 200, response.text
 
 
-def test_member_summary_sorts_numeric_total_descending_then_employee_number(monkeypatch) -> None:
+def test_lead_member_summary_sorts_recognition_then_employee_number(monkeypatch) -> None:
     with TestClient(app) as client:
         login(client, "TATEST01")
         with SessionLocal() as db:
@@ -40,19 +40,19 @@ def test_member_summary_sorts_numeric_total_descending_then_employee_number(monk
             (9.0, 12.5, [tr_id, cm_id]),
             (15.5, 9.0, [cm_id, tr_id]),
             (12.0, 12.0, [cm_id, tr_id]),
-            (-9.0, -3.0, [tr_id, cm_id]),
+            (0.0, 0.5, [tr_id, cm_id]),
         ):
             totals = {cm_id: cm_total, tr_id: tr_total}
             monkeypatch.setattr(statistics, "employee_month_scores", lambda db, month, ids: [
-                {"employee_id": employee_id, "total_score": totals[employee_id]}
+                {"employee_id": employee_id, "total_score": 20 - totals[employee_id], "recognition_score": totals[employee_id]}
                 for employee_id in ids
             ])
             response = client.get("/api/member-score-summary", params={"month": month})
             assert response.status_code == 200, response.text
             rows = response.json()["rows"]
             assert [row["employee_id"] for row in rows] == expected
-            assert [row["total_score"] for row in rows] == sorted(totals.values(), reverse=True)
-            assert all("all_records" in row["details"] for row in rows)
+            assert [row["recognition_score"] for row in rows] == sorted(totals.values(), reverse=True)
+            assert all("details" not in row and "total_score" not in row for row in rows)
         filtered = client.get("/api/member-score-summary", params={"month": month, "keyword": "TRTEST01"})
         assert filtered.status_code == 200
         assert [row["employee_id"] for row in filtered.json()["rows"]] == [tr_id]

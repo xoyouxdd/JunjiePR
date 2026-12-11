@@ -5,11 +5,13 @@ import { bindImagePreviews } from './files.js';
 import { esc, fmt, fmtDeduction, memberHomeMonthLabel, memberHomeMonths, portalPath } from './format.js';
 import { bindWithdraw, recognitionCard } from './records.js';
 import { app, state } from './state.js';
+import { navIcon } from './navigation.js';
 import { mountHonors } from './honors.js';
 import { medalCollectionAvailable, mountMedalCollection } from './attendance-medals.js';
 import { avatarMarkup, mountAvatarWardrobe } from './avatars.js';
 import { memoryEligible, mountMonthlyMemory } from './monthly-memory.js';
 import { mountRecognitionInbox } from './recognition-inbox.js';
+import { personalEntry, updatePersonal } from './personal-history.js';
 import { mountActivityPoints } from './activity-points.js';
 import { mountGuestLetterHome } from './guest-letters.js';
 
@@ -161,9 +163,13 @@ async function renderHome(){
   const guestRecognition=state.guestRecognitionFocus;
   state.guestRecognitionFocus=null;
   const guestMonth=/^\d{4}-\d{2}$/.test(guestRecognition?.month||'')&&guestRecognition.month<=currentMonth?guestRecognition.month:'';
-  const selectedMonth=guestMonth||(homeMonthOptions.some(option=>option.month===state.homeMonth)?state.homeMonth:currentMonth);
+  const savedMonth=personalEntry()?.month;
+  const knownMonth=homeMonthOptions.some(option=>option.month===state.homeMonth) ||
+    (savedMonth===state.homeMonth && /^\d{4}-\d{2}$/.test(savedMonth) && savedMonth<=currentMonth);
+  const selectedMonth=guestMonth||(knownMonth?state.homeMonth:currentMonth);
   const isHistoricalMonth=selectedMonth!==currentMonth;
   state.homeMonth=selectedMonth;
+  updatePersonal('home',{month:selectedMonth});
   const selectedMonthLabel=memberHomeMonthLabel(selectedMonth);
   const monthNumber=Number(selectedMonth.slice(5));
   const season=monthNumber>=3&&monthNumber<=5?'spring':monthNumber>=6&&monthNumber<=8?'summer':monthNumber>=9&&monthNumber<=11?'autumn':'winter';
@@ -177,7 +183,9 @@ async function renderHome(){
     if(options.some(option=>option.month===selectedMonth))homeMonthOptions=options;
   }
   const organization=d.month_organization;
-  const showScoreExplainer=!['CM','TR','TA_SUPERVISOR'].includes(state.me.base_role_code||state.me.role_code);
+  const frontline=['CM','TR','TA_SUPERVISOR'].includes(state.me.base_role_code||state.me.role_code);
+  const scoreTitle=(isHistoricalMonth?'当月':'本月')+(frontline?'认可':'PR');
+  const recognitionScore=d.recognition_score??Object.values(d.category_scores||{}).reduce((n,v)=>n+Number(v||0),0);
   const cats=['安全','礼仪','包容','效率','演出',...['效率加分','TA主管效率加分'].filter(name=>Object.hasOwn(d.category_scores||{},name))];
   const homeReadOnly=isHistoricalMonth||Boolean(d.month_closed);
   const monthStatus=homeMonthOptions.find(option=>option.month===selectedMonth)?.status_label||(d.month_closed?'已月结':'待月结');
@@ -189,23 +197,40 @@ async function renderHome(){
   };
   const summaryMarkup=`<p class="home-recognition-summary" aria-label="${esc(selectedMonthLabel)}签卡汇总"><span>已计分<strong>${esc(summary.credited)}</strong>张</span>${summary.pending?`<span class="home-recognition-pending">待复核<strong>${esc(summary.pending)}</strong>张</span>`:''}${summary.uncredited?`<span>已确认未计分<strong>${esc(summary.uncredited)}</strong>张</span>`:''}${summary.rejected?`<span>不通过<strong>${esc(summary.rejected)}</strong>张</span>`:''}</p>`;
   const memoryAvailable=memoryEligible(state.me),attendanceAvailable=medalCollectionAvailable(selectedMonth);
-  const personalActions=`<div class="personal-honor-tabs" role="tablist" aria-label="荣誉与回忆">${d.monthly_rank_available===true?'<button type="button" role="tab" class="home-honor-entry" id="homeRankView" aria-label="查看我的月度勋章" aria-selected="false" aria-expanded="false" aria-controls="homeRankContent"><span class="personal-tile-icon" aria-hidden="true">✦</span><strong>月度勋章</strong><small data-rank-label>查看当月</small></button>':''}${memoryAvailable?'<button type="button" role="tab" class="home-memory-entry" id="homeMemoryView" aria-selected="false" aria-expanded="false" aria-controls="homeMemoryContent"><span class="personal-tile-icon" aria-hidden="true">▤</span><strong>月度回忆</strong><small>收藏认可</small></button>':''}${attendanceAvailable?'<button type="button" role="tab" id="homeAttendanceView" aria-selected="false" aria-expanded="false" aria-controls="homeAttendanceContent"><span class="personal-tile-icon" aria-hidden="true">✺</span><strong>全勤勋章</strong><small>查看当月</small></button>':''}</div>`;
-  if(!request.write(`<div class="personal-center section-gap">
-    <section class="panel personal-profile"><div class="personal-profile-main"><span class="personal-profile-avatar">${avatarMarkup(state.me.avatar_key,state.me.name)||'<span aria-hidden="true">'+esc((state.me.name||'我').slice(0,1))+'</span>'}</span><div><h2>${esc(state.me.name)}</h2><p>${esc(state.me.role_label||state.me.role_name)}<span>·</span>${esc(state.me.attraction_name||'未分配')}</p></div></div><details class="personal-profile-details"><summary>个人资料</summary><div class="personal-profile-meta"><span>工号 ${esc(state.me.employee_no||'')}</span>${state.me.group_name?`<span>${esc(state.me.group_name)}</span>`:''}${(state.me.led_groups||[]).length?`<span>带组 · ${state.me.led_groups.map(group=>esc(group.name)).join('、')}</span>`:''}${state.me.group_leader_label?`<span>${esc(state.me.group_leader_label)}</span>`:''}</div><details class="personal-avatar-settings"><summary>头像与装扮</summary><div id="homeAvatar"></div></details></details></section>
-    <div class="section-gap" id="homeRecognitionContext">
-      <section class="panel member-home-panel personal-month-panel" data-season="${season}">
-        <div class="personal-month-summary"><div class="personal-score-main"><h2>${isHistoricalMonth?'当月PR':'本月PR'}</h2><strong>${fmt(d.total_score)}</strong></div><div class="personal-month-tools">${homeMonthControl(selectedMonth)}<span class="badge${d.month_closed?' member-month-closed':''}">${esc(monthStatus)}</span>${isHistoricalMonth?'<span class="badge warn home-read-only">仅可查看</span>':''}</div></div>
-        ${organization?`<p class="personal-month-organization">${esc(organization.role_label||'')} · ${esc(organization.attraction_name||'')}${organization.group_name?' · '+esc(organization.group_name):''}</p>`:''}
-        <details class="personal-score-breakdown"><summary>分值明细</summary><div class="personal-score-parts"><div><span>认可加分</span><strong>${fmt(d.recognition_score??Object.values(d.category_scores||{}).reduce((n,v)=>n+Number(v||0),0))}</strong></div><div><span>全勤分</span><strong>${fmt(d.attendance_score)}</strong></div><div><span>扣分</span><strong>${fmtDeduction(d.deduction_score)}</strong></div></div><div class="member-score-items">${cats.map(x=>`<div class="member-score-item"><span>${homeScoreIcon(x)}${x}</span><strong>${fmt(d.category_scores?.[x])}</strong></div>`).join('')}</div>${showScoreExplainer?'<p class="field-hint">PR = 认可加分 + 全勤分 − 扣分</p>':''}</details>
-      </section>
-      ${state.me.guest_letter_access ? '<div id="guestLetterHomeEntry"></div>' : ''}
-      <div class="personal-content-grid">
-        <section class="panel personal-keepsakes"><div class="personal-section-heading"><h2>荣誉与回忆</h2><span>${esc(selectedMonthLabel)}</span></div>${personalActions}<p class="personal-honor-placeholder" hidden></p><div id="homeRankContent" class="panel personal-rank-content" role="tabpanel" aria-labelledby="homeRankView" hidden></div><div id="homeMemoryContent" role="tabpanel" aria-labelledby="homeMemoryView" hidden></div>${attendanceAvailable?'<div id="homeAttendanceContent" role="tabpanel" aria-labelledby="homeAttendanceView" hidden></div>':''}</section>
+  const personalActions=`<div class="personal-honor-tabs" role="tablist" aria-label="荣誉与回忆">${d.monthly_rank_available===true?'<button type="button" role="tab" class="home-honor-entry" id="homeRankView" aria-label="查看我的月度勋章" aria-selected="false" aria-expanded="false" aria-controls="homeRankContent"><span class="personal-tile-icon" aria-hidden="true">'+navIcon('prRankings')+'</span><strong>月度勋章</strong><small data-rank-label>查看当月</small></button>':''}${memoryAvailable?'<button type="button" role="tab" class="home-memory-entry" id="homeMemoryView" aria-selected="false" aria-expanded="false" aria-controls="homeMemoryContent"><span class="personal-tile-icon" aria-hidden="true">'+navIcon('learningShares')+'</span><strong>月度回忆</strong><small>收藏认可</small></button>':''}${attendanceAvailable?'<button type="button" role="tab" id="homeAttendanceView" aria-selected="false" aria-expanded="false" aria-controls="homeAttendanceContent"><span class="personal-tile-icon" aria-hidden="true">'+navIcon('monthClose')+'</span><strong>全勤勋章</strong><small>查看当月</small></button>':''}</div>`;
+  if(!request.write(`<div class="personal-center">
+    <div id="homeRecognitionContext">
+      <div class="personal-overview">
+        <section class="member-home-panel personal-month-panel" data-season="${season}">
+          <div class="personal-score-face">
+            <section class="personal-profile"><div class="personal-profile-main"><span class="personal-profile-avatar">${avatarMarkup(state.me.avatar_key,state.me.name)||'<span aria-hidden="true">'+esc((state.me.name||'我').slice(0,1))+'</span>'}</span><div><h2>${esc(state.me.name)}</h2><p>${esc(state.me.role_label||state.me.role_name)}<span>·</span>${esc(state.me.attraction_name||'未分配')}</p></div></div><details class="personal-profile-details"><summary>个人资料</summary><div class="personal-profile-meta"><span>工号 ${esc(state.me.employee_no||'')}</span>${state.me.group_name?`<span>${esc(state.me.group_name)}</span>`:''}${(state.me.led_groups||[]).length?`<span>带组 · ${state.me.led_groups.map(group=>esc(group.name)).join('、')}</span>`:''}${state.me.group_leader_label?`<span>${esc(state.me.group_leader_label)}</span>`:''}</div><details class="personal-avatar-settings"><summary>头像与装扮</summary><div id="homeAvatar"></div></details></details></section>
+            <div class="personal-month-summary">
+              <div class="personal-score-main"><h2>${scoreTitle}</h2><strong>${fmt(frontline?recognitionScore:d.total_score)}<small>分</small></strong></div>
+              <div class="personal-month-tools">${homeMonthControl(selectedMonth)}<span class="badge">${esc(monthStatus)}</span>${isHistoricalMonth?'<span class="badge home-read-only">仅可查看</span>':''}</div>
+            </div>
+            ${organization?`<p class="personal-month-organization">${esc(organization.role_label||'')} · ${esc(organization.attraction_name||'')}${organization.group_name?' · '+esc(organization.group_name):''}</p>`:''}
+          </div>
+          <details class="personal-score-breakdown">
+            <summary>${frontline?'认可加分明细':'分值明细'}</summary>
+            <div class="personal-score-parts">
+              <div><span>认可加分</span><strong>${fmt(recognitionScore)}</strong></div>
+              ${frontline?'':`<div><span>全勤分</span><strong>${fmt(d.attendance_score)}</strong></div><div><span>扣分</span><strong>${fmtDeduction(d.deduction_score)}</strong></div>`}
+            </div>
+            <div class="member-score-items">${cats.map(x=>`<div class="member-score-item"><span>${homeScoreIcon(x)}${x}</span><strong>${fmt(d.category_scores?.[x])}</strong></div>`).join('')}</div>
+            ${frontline?'':'<p class="field-hint">PR = 认可加分 + 全勤分 − 扣分</p>'}
+          </details>
+        </section>
         <div id="activityPoints" class="personal-points"></div>
       </div>
-      <section class="panel personal-records"><details><summary><span>我的认可</span><span class="personal-record-count">${esc((d.records||[]).length)} 张</span></summary>${summaryMarkup}<div class="mobile-records">${(d.records||[]).length?d.records.map((r,i)=>recognitionCard(r,i,homeReadOnly)).join(''):`<div class="empty">${isHistoricalMonth?`${selectedMonthLabel}暂无签卡`:'本月暂无签卡'}</div>`}</div></details></section>
+      <div class="personal-content-grid">
+        <section class="personal-mail"><div class="personal-mail-title"><h2>来信与认可</h2></div>
+          <div data-personal-mail-slot><div id="recognitionInbox"></div></div>
+          ${state.me.guest_letter_access ? '<div id="guestLetterHomeEntry"></div>' : ''}
+          <section class="personal-records"><details><summary><span class="personal-row-icon">${navIcon('entries')}</span><span>我的认可<small>${esc(selectedMonthLabel)}的签卡记录</small></span><span class="personal-record-count">${esc((d.records||[]).length)} 张</span></summary>${summaryMarkup}<div class="mobile-records">${(d.records||[]).length?d.records.map((r,i)=>recognitionCard(r,i,homeReadOnly)).join(''):`<div class="empty">${isHistoricalMonth?`${selectedMonthLabel}暂无签卡`:'本月暂无签卡'}</div>`}</div></details></section>
+        </section>
+        <section class="panel personal-keepsakes"><div class="personal-section-heading"><h2>荣誉与回忆</h2><span>${esc(selectedMonthLabel)}</span></div>${personalActions}<p class="personal-honor-placeholder" hidden></p><div id="homeRankContent" class="panel personal-rank-content" role="tabpanel" aria-labelledby="homeRankView" hidden></div><div id="homeMemoryContent" role="tabpanel" aria-labelledby="homeMemoryView" hidden></div>${attendanceAvailable?'<div id="homeAttendanceContent" role="tabpanel" aria-labelledby="homeAttendanceView" hidden></div>':''}</section>
+      </div>
     </div>
-    <div id="recognitionInbox"></div>
   </div>`))return;
   mountRecognitionInbox(document.getElementById('recognitionInbox'),document.getElementById('homeRecognitionContext'),request,state.me.name);
   void mountGuestLetterHome(document.getElementById('guestLetterHomeEntry'),request);

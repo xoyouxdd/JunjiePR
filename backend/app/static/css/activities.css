@@ -106,3 +106,38 @@ body:has(#activitiesPage) :is(#themeStory,#pageHeading){display:none!important}
   .activity-card-cta,.activity-event[open] .activity-card-cta{align-self:flex-start;margin-top:1px;padding:7px 12px;font-size:11px}
 }
 @media(max-width:350px){.activity-event>summary,.activity-event[open]>summary{grid-template-columns:80px minmax(0,1fr);gap:10px}.activity-heading .activity-heading-top h2{font-size:18px}.activity-heading-top,.activity-heading-top>div{gap:7px}.activity-tabs{gap:3px}}
+
+.activities-page .activity-event:not([open]) > summary:has(.activity-cover-glass) .activity-card-copy { width:100%; }
+.activities-page .activity-event:not([open]) > summary .activity-cover-glass {
+  position:relative;
+  isolation:isolate;
+  align-self:flex-end;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-height:44px;
+  padding:0 14px;
+  border:1px solid #fff2dcb3;
+  border-radius:var(--radius-pill,999px);
+  background:#231915a8;
+  color:#fff5e6;
+  font-size:var(--fs-sm);
+  text-shadow:0 1px 3px #231915;
+  box-shadow:inset 0 1px 0 #ffffff45,0 3px 12px #0004;
+  -webkit-backdrop-filter:blur(8px) saturate(130%);
+  backdrop-filter:blur(8px) saturate(130%);
+}
+.activities-page .activity-event:not([open]) .activity-cover-glass[data-glass-tone="light"] {
+  color:#211811;
+  text-shadow:0 1px 2px #fff5e6;
+}
+@media (forced-colors:active) {
+  .activities-page .activity-event:not([open]) > summary .activity-cover-glass {
+    border-color:ButtonText;
+    background:ButtonFace;
+    color:ButtonText;
+    text-shadow:none;
+    -webkit-backdrop-filter:none;
+    backdrop-filter:none;
+  }
+}

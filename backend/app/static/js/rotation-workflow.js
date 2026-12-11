@@ -100,8 +100,8 @@ function workflowPools(n,view){
   const chip=p=>card(p,`<span class="rt-sub">${p.role==='op'?esc(p.opDuty||'OP'):p.role==='excluded'?'不轮岗':p.state==='notyet'?(view.frozen?'开班预排':'班次未开始'):esc(STATE_NAME[p.state]||'待安排')}</span>`);
   let html=section('待出发',inside.filter(p=>p.state==='ready'),chip,'rt-ready');
   html+=section('待确定休息',inside.filter(pending),chip,'rt-arrivals');
-  html+=section('吃饭区',inside.filter(p=>p.state==='meal'),chip,'rt-meals');
-  html+=section('休息区',inside.filter(p=>p.state==='rest'||plannedRestLabel(p)),p=>{
+  html+=section(rotationPoolTitle('meal', '吃饭区'),inside.filter(p=>p.state==='meal'),chip,'rt-meals');
+  html+=section(rotationPoolTitle('rest', '休息区'),inside.filter(p=>p.state==='rest'||plannedRestLabel(p)),p=>{
     const label=plannedRestLabel(p);
     return label?card(p,`<span class="rt-sub">${esc(label)}</span>`):chip(p);
   },'rt-resting');

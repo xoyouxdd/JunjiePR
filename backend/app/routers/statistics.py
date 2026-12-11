@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.access_policy import scoped_hr_attraction_ids
 from app.date_utils import parse_score_month
 from app.month_rank_policy import monthly_ranks_enabled
-from app.role_constants import SCORED_BASE_CODES
+from app.role_constants import SCORED_BASE_CODES, LEADER_CODES
 from app.data_cache import PR_RANKING_CACHE_SECONDS, STATISTICS_CACHE_SECONDS, _pr_ranking_cache_lock, _pr_ranking_response_cache, _statistics_cache_lock, _statistics_response_cache
 from app.excel_export import append_supervisor_score_sheets, build_pr_rankings_workbook, build_statistics_workbook
 from app.excel_export_utils import STATISTICS_WORKBOOK_INTERRUPTED, content_disposition
@@ -291,7 +291,7 @@ def member_records(
     user: V2User = Depends(require_permissions("MEMBER_RECORDS")),
 ):
     member_ids = direct_member_ids(db, user.id, include_overseen=True)
-    return member_records_payload(db, member_ids, month, keyword, status, record_type)
+    return member_records_payload(db, member_ids, month, keyword, status, record_type, recognition_only=user.role.code in LEADER_CODES)
 
 
 @router.get("/member-score-summary")
@@ -306,8 +306,9 @@ def member_score_summary(
     member_ids = direct_member_ids(db, user.id, include_overseen=True, include_archived=month < current_month)
     # The identity badge counts current direct members, independent of the search and selected month.
     member_count = len(direct_member_ids(db, user.id, include_archived=False))
-    summary = member_score_summary_payload(db, month, member_ids, keyword, score_loader=employee_month_scores)
-    return {**summary, "member_count": member_count}
+    recognition_only = user.role.code in LEADER_CODES
+    summary = member_score_summary_payload(db, month, member_ids, keyword, score_loader=employee_month_scores, recognition_only=recognition_only)
+    return {**summary, "member_count": member_count, **({"recognition_only": True} if recognition_only else {})}
 
 
 @router.get("/pr-rankings")

@@ -375,7 +375,8 @@ def test_v220_sick_loa_follow_up_and_password_permissions() -> None:
         login(client, "TATEST01")
         follow_up = client.get("/api/my-entries", params={"record_type": "follow_up"}).json()["items"][0]
         assert follow_up["status"] == "issued"
-        assert follow_up["issued_by_name"] == "测试GSM"
+        assert follow_up["status_name"] == "已处理"
+        assert follow_up["issued_by_name"] == "" and follow_up["issued_deduction_id"] is None
         with SessionLocal() as db:
             assert db.query(DeductionFollowUp).filter_by(status="issued").count() == 1
 

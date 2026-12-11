@@ -123,6 +123,18 @@ def deduction_payload(row: DeductionRecord, *, historical_uploader: str = "") ->
     }
 
 
+def lead_statement_payload(payload):
+    state = payload.get("upgrade_state")
+    if state in {"pending", "awaiting_reviewer", "source_first", "source_second", "rejected"} or payload.get("upgrade_request_id"):
+        pending = state in {"pending", "awaiting_reviewer"} or payload["status"] in {"pending_upgrade", "awaiting_material"}
+        payload.update(upgrade_request_id=0, upgrade_role="", upgrade_state="",
+                       upgrade_state_name="已提交经理处理" if pending else "已处理", void_reason="")
+        payload["status_name"] = payload["upgrade_state_name"]
+        if not pending:
+            payload["available_actions"] = []
+    return payload
+
+
 def deduction_payloads(db: Session, rows: Sequence[DeductionRecord]) -> list[dict]:
     names = historical_material_uploaders(
         db, (row.id for row in rows if not (row.material_uploaded_by_name or "").strip())

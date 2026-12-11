@@ -32,6 +32,127 @@ def login(client: TestClient, account: str, password: str = "1234") -> None:
     assert response.status_code == 200, response.text
 
 
+def test_lead_disclosure_across_statistics_workbooks_and_files():
+    import time
+    from app.score_queries import employee_month_scores
+    from app.v2_models import DeductionOriginalUpgrade
+    from datetime import datetime
+
+    month = "2025-08"
+    with TestClient(app) as client, SessionLocal() as db:
+        person = db.query(Employee).filter_by(employee_no="CMTEST01").one()
+        author = db.query(Employee).filter_by(employee_no="SUPTEST01").one()
+        manager = db.query(Employee).filter_by(employee_no="GSMTEST01").one()
+        kind = db.query(DeductionType).first()
+        levels = {item.code: item for item in db.query(DeductionLevel)}
+        def add(code, marker, role=None):
+            path = FILE_DIR / (marker + ".pdf")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with fitz.open() as document:
+                document.new_page().insert_text((50, 50), marker)
+                document.save(path)
+            stored = StoredFile(storage_key=path.name, original_filename=path.name, extension=".pdf",
+                                mime_type="application/pdf", file_size=path.stat().st_size,
+                                sha256=sha256(path.read_bytes()).hexdigest(), uploaded_by=author.id, status="active")
+            db.add(stored)
+            db.flush()
+            record = DeductionRecord(employee_id=person.id, employee_no=person.employee_no, employee_name=person.name,
+                employee_role_snapshot="CM", attraction_id_snapshot=person.attraction_id, deduction_type_id=kind.id,
+                deduction_type_name=kind.name, deduction_level_id=levels[code].id, deduction_level_name=levels[code].name,
+                points=levels[code].points, occurred_on=month+"-11", deduction_month=month, description=marker,
+                document_file_id=stored.id, submitter_id=author.id, submitter_name=author.name,
+                submitter_role_snapshot="主管", permission_scope_snapshot="test", status="active", upgrade_role=role)
+            db.add(record)
+            db.flush()
+            return record
+
+        first = add("STATEMENT", "shared-first", "source_first")
+        second = add("STATEMENT", "shared-second", "source_second")
+        protected = [add("MEMO", "private-memo", "result"), add("WARNING_1", "private-warning-one"),
+                     add("WARNING_2", "private-warning-two")]
+        inplace = add("WARNING_1", "shared-before-inplace")
+        inplace.incident_on, inplace.occurred_on, inplace.deduction_month = "2025-06-12", "2025-07-03", "2025-07"
+        db.add(DeductionOriginalUpgrade(record_id=inplace.id, original_month="2025-06",
+            original_level_id=levels["STATEMENT"].id, original_level_name="声明", original_points=1,
+            result_level_name="一级警告", result_points=5, decided_by=manager.id, decided_by_name=manager.name,
+            decided_at=datetime(2025, 7, 3), mod_name=manager.name, mod_confirmed_on="2025-07-03",
+            reason="private-inplace-decision"))
+        work = DeductionUpgradeRequest(employee_id=person.id, deduction_type_id=kind.id, first_deduction_id=first.id,
+            second_deduction_id=second.id, reviewer_id=manager.id, reviewer_name=manager.name, status="approved",
+            handling_note="private-manager-decision", result_level_id=levels["MEMO"].id,
+            result_deduction_id=protected[0].id, submitted_by=author.id, submitted_by_name=author.name)
+        db.add(work)
+        db.flush()
+        first.upgrade_request_id = second.upgrade_request_id = work.id
+        first.upgrade_state, second.upgrade_state = "source_first", "source_second"
+        db.commit()
+        before = employee_month_scores(db, month, [person.id])
+        counts = {"MEMO": 1, "WARNING_1": 1, "WARNING_2": 1}
+        target = "/api/declaration-statistics"
+        for account in ("SUPTEST01", "TATEST01"):
+            login(client, account)
+            prior = client.get(target, params={"month":"2025-06", "keyword":"#"+str(inplace.id)})
+            original, = prior.json()["detail_records"]
+            assert original["level_code"] == "STATEMENT" and original["handling_status"] == "已处理"
+            assert original["occurred_on"] == "2025-06-12" and "private-inplace" not in prior.text
+            for scope_month, expected in [("2025-06", True), ("2025-07", False)]:
+                entries = client.get("/api/my-entries", params={"scope":"supervisors", "month":scope_month}).json()["items"]
+                matches = [entry for entry in entries if entry.get("id") == inplace.id and entry["record_type"] == "deduction"]
+                assert bool(matches) == expected
+                if expected:
+                    assert matches[0]["deduction_level"] == "声明" and matches[0]["status_name"] == "已处理"
+            assert client.get(f"/api/files/{inplace.document_file_id}").status_code == 200  # Original PDF.
+            for keyword in ("", person.employee_no, "不存在的员工", "#"+str(protected[0].id)):
+                result = client.get(target, params={"month": month, "keyword": keyword})
+                assert result.status_code == 200
+                data = result.json()
+                assert data["protected_counts"] == counts and data["related_records"] == []
+                assert "private-" not in result.text
+                if keyword in ("", person.employee_no):
+                    assert {row["id"] for row in data["detail_records"]} == {first.id, second.id}
+                    assert all(row["handling_status"] == "已处理" and not row["upgrade_links"] for row in data["detail_records"])
+                else:
+                    assert not data["detail_records"]
+            for record in protected:
+                assert client.get(target, params={"month": month, "level_id": record.deduction_level_id}).json()["detail_records"] == []
+                for preview in ("false", "true"):
+                    assert client.get(f"/api/files/{record.document_file_id}", params={"preview": preview}).status_code == 403
+                assert client.get(f"/api/deductions/{record.id}/material-status").status_code == 403
+            assert client.get(f"/api/files/{first.document_file_id}").status_code == 200
+            shared = client.get("/api/my-entries", params={"month": month, "scope": "supervisors", "record_type": "deduction"})
+            assert "shared-first" in shared.text and "private-" not in shared.text
+            assert client.get("/api/member-records", params={"month": month, "record_type": "deduction"}).json() == []
+            roster = client.get("/api/member-score-summary", params={"month": month}).json()
+            assert roster["recognition_only"]
+            assert all("total_score" not in row and "details" not in row for row in roster["rows"])
+            for row in roster["rows"]:
+                if row["employee_id"] == person.id:
+                    assert all(row["notes"][code] == count for code, count in counts.items())
+            direct = client.get(target+"/export", params={"month": month})
+            queued = client.post("/api/export-tasks", params={"target": target+"/export?month="+month})
+            assert queued.status_code == 202, queued.text
+            key = queued.json()["id"]
+            for _ in range(200):
+                job = next(j for j in client.get("/api/export-tasks").json()["items"] if j["id"] == key)
+                if job["status"] in {"completed", "failed"}:
+                    break
+                time.sleep(.05)
+            assert job["status"] == "completed", job
+            for download in (direct, client.get(job["download_url"])):
+                assert download.status_code == 200
+                book = load_workbook(BytesIO(download.content))
+                details = list(book["逐条明细"].values)
+                assert {row[6] for row in details[1:]} == {"shared-first", "shared-second"}
+                assert "private-" not in str([list(sheet.values) for sheet in book])
+                assert {row[1]: row[2] for row in book.worksheets[0].values if row[0]=="当前月份及景点圈"} == {
+                    levels[code].name: count for code, count in counts.items()}
+        login(client, "GSMTEST01")
+        full = client.get(target, params={"month": month}).json()
+        assert {row["description"] for row in full["detail_records"]} >= {row.description for row in protected}
+        assert client.get(f"/api/files/{protected[1].document_file_id}").status_code == 200
+        assert employee_month_scores(db, month, [person.id]) == before
+
+
 def test_admin_corrects_only_standalone_open_record_level() -> None:
     from app.v2_models import MonthClosure
     with TestClient(app) as client:
@@ -161,7 +282,7 @@ def test_event_snapshot_status_upgrade_and_export_match() -> None:
             employee_no, employee_attraction_id = employee.employee_no, employee.attraction_id
             memo_level_id = level_memo.id
 
-        login(client, "TATEST01")
+        login(client, "TAGSMTEST01")
         params = {"month": date.today().strftime("%Y-%m"), "attraction_id": other_circle_id}
         response = client.get("/api/declaration-statistics", params=params)
         assert response.status_code == 200, response.text
@@ -312,7 +433,7 @@ def test_card_links_cross_filters_keep_scores_and_statistics(result_code, month)
             original={row.id:(row.status,row.points,row.upgrade_role) for row in db.query(DeductionRecord).filter(DeductionRecord.id.in_(all_ids))}
             score_before=sum(row.points for row in db.query(DeductionRecord).filter(DeductionRecord.id.in_(all_ids)) if deduction_counts_for_score(row))
             statement_level=levels["STATEMENT"].id
-        login(client,"TATEST01")
+        login(client,"TAGSMTEST01")
         params={"month":month,"keyword":"CMTEST02"}
         data=client.get('/api/declaration-statistics',params=params).json()
         cards={r['id']:r for r in data['detail_records']}
@@ -400,6 +521,7 @@ def test_cross_month_link_matches_recovery_work_status(ready, first_day, second_
         assert recovery.status_code == 200, recovery.text
         task = next(row for row in recovery.json()["items"] if row["id"] == work_id)
         assert task["status_name"] == label
+        login(client, "GSMTEST01")
         for day, expected_id in ((first_day, first_id), (second_day, second_id)):
             params = {"month": day[:7], "keyword": "CMTEST02"}
             response = client.get("/api/declaration-statistics", params=params)
@@ -489,7 +611,8 @@ def test_upgrade_slot_only_for_unused_statements_in_current_window(monkeypatch):
         cards = {row["id"]: row for row in baseline["detail_records"]}
         assert cards[edge]["upgrade_slot_open"]
         assert cards[edge]["actual_points"] == cards[edge]["registered_points"] == 1
-        for record_id in (outside, inactive, occupied, legacy, other_type, memo, pending):
+        assert memo not in cards and baseline["protected_counts"]["MEMO"] >= 1
+        for record_id in (outside, inactive, occupied, legacy, other_type, pending):
             assert not cards[record_id]["upgrade_slot_open"]
 
         with SessionLocal() as db:

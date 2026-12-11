@@ -2,6 +2,8 @@ import { api } from './api.js';
 import { bindImagePreviews, imagePreviewButton } from './files.js';
 import { esc, fmt, memberHomeMonthLabel, portalPath } from './format.js';
 
+import { backPersonal, personalEntry, pushPersonal, updatePersonal } from './personal-history.js';
+
 const endpoint = '/api/recognition-inbox';
 const unreadLabel = count => `${count} 封未读`;
 const senderLabel = item => [item.sender, item.sender_role].filter(Boolean).join(' · ');
@@ -57,15 +59,18 @@ function letterPaper(detail, recipient) {
 function mountRecognitionInbox(host, home, request, recipient) {
   let data;
   let page = 1;
-  let view = 'home';
+  const entrySlot = host.closest('[data-personal-mail-slot]');
   let generation = 0;
   let openedLetter;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const current = token => host.isConnected && request.isCurrent() && token===generation;
   const focus = selector => host.querySelector(selector)?.focus({preventScroll:true});
   const setView = next => {
-    view = next;
-    home.hidden = view!=='home';
+    if (entrySlot) {
+      const destination = next==='home' ? entrySlot : home.parentElement;
+      if (host.parentElement!==destination) destination.append(host);
+    }
+    home.hidden = next!=='home';
     return ++generation;
   };
 
@@ -74,7 +79,7 @@ function mountRecognitionInbox(host, home, request, recipient) {
     host.innerHTML = `<button type="button" class="recognition-mail-entry" data-inbox-entry>
       <span class="recognition-mail-icon" aria-hidden="true"><i></i></span>
       <span class="recognition-mail-copy"><strong>认可收件箱</strong><small>${count?'来自上级的认可，等你拆开':'回看你收到的认可'}</small></span>
-      <span class="recognition-mail-tail"><span class="recognition-mail-count">${unreadLabel(count)}</span><span class="recognition-mail-arrow" aria-hidden="true">›</span></span>
+      <span class="recognition-mail-tail"><span class="recognition-mail-count" data-unread="${count>0}">${unreadLabel(count)}</span><span class="recognition-mail-arrow" aria-hidden="true">›</span></span>
     </button>`;
   }
 
@@ -104,8 +109,9 @@ function mountRecognitionInbox(host, home, request, recipient) {
       if (!current(token)) return;
       data = result;
       page = result.page;
+      if(next==='list')updatePersonal('inboxList',{page});
       if (fromEntry && data.unread_count===1 && data.items[0]?.unread) {
-        open(data.items[0]);
+        enterLetter(data.items[0],true);
       } else if (next==='list') {
         renderList();
         if (moveFocus) focus('[data-letter-id], [data-inbox-home]');
@@ -119,8 +125,17 @@ function mountRecognitionInbox(host, home, request, recipient) {
         ${next==='list'?'<button type="button" class="secondary" data-inbox-home>‹ 返回首页</button>':''}
         <p class="error" role="alert">${esc(error.message)}</p><button type="button" class="secondary" data-inbox-retry>重试认可收件箱</button>
       </section>`;
+      host.querySelector('[data-inbox-retry]').onclick = () => load(next, nextPage, fromEntry);
       if (moveFocus) focus('[data-inbox-retry]');
     }
+  }
+
+  function enterLetter(item, direct=false) {
+    const {id, unread, cancelled, reissued, recognition_type} = item;
+    const fields = {page, item:{id, unread, cancelled, reissued, recognition_type}};
+    if(direct)updatePersonal('inboxList',{...fields,screen:'inboxLetter'});
+    else pushPersonal('inboxLetter',fields);
+    open(item);
   }
 
   function open(item) {
@@ -155,6 +170,8 @@ function mountRecognitionInbox(host, home, request, recipient) {
     try {
       const detail = await api(`${endpoint}/${letter.id}/read`,{method:'POST'});
       if (!current(token)) return;
+      const entry=personalEntry();
+      if(entry?.screen==='inboxLetter')updatePersonal('inboxLetter',{item:{...entry.item,unread:false}});
       status.hidden = true;
       curtain.hidden = false;
       paper.hidden = true;
@@ -192,16 +209,31 @@ function mountRecognitionInbox(host, home, request, recipient) {
   host.onclick = event => {
     const button = event.target.closest('button');
     if (!button) return;
-    if (button.hasAttribute('data-inbox-entry')) void load('list',1,true);
-    else if (button.hasAttribute('data-inbox-home')) void load('home');
-    else if (button.hasAttribute('data-inbox-list')) void load('list',1);
-    else if (button.hasAttribute('data-inbox-page')) void load('list',Number(button.dataset.inboxPage));
-    else if (button.hasAttribute('data-inbox-retry')) void load(view,page);
+    if (button.hasAttribute('data-inbox-entry')) {
+      pushPersonal('inboxList',{page:1});
+      void load('list',1,true);
+    } else if (button.hasAttribute('data-inbox-home')) {
+      if(!backPersonal('home'))void load('home');
+    } else if (button.hasAttribute('data-inbox-list')) {
+      if(!backPersonal('inboxList')){
+        updatePersonal('inboxLetter',{screen:'inboxList',page,item:null});
+        void load('list',page);
+      }
+    } else if (button.hasAttribute('data-inbox-page')) {
+      const nextPage=Number(button.dataset.inboxPage);
+      updatePersonal('inboxList',{page:nextPage});
+      void load('list',nextPage);
+    }
     else if (button.hasAttribute('data-unseal') || button.hasAttribute('data-replay')) void reveal(true);
-    else if (button.hasAttribute('data-letter-id')) open(data.items.find(item=>item.id===Number(button.dataset.letterId)));
+    else if (button.hasAttribute('data-letter-id')) enterLetter(data.items.find(item=>item.id===Number(button.dataset.letterId)));
   };
 
-  void load('home',1,false,false);
+  const saved=personalEntry();
+  if(saved?.screen==='inboxLetter'){
+    page=saved.page;
+    open(saved.item);
+  }else if(saved?.screen==='inboxList')void load('list',saved.page);
+  else void load('home',1,false,false);
 }
 
 export { mountRecognitionInbox };

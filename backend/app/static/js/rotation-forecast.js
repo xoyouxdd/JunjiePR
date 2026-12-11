@@ -2,6 +2,7 @@
 let forecastDrag=null;
 let forecastPostClickTimer;
 const forecastPhoneLayout=window.matchMedia('(max-width:760px), (pointer:coarse) and (max-height:600px)');
+const forecastCollapsedPhoneLines=new Set();
 const FORECAST_POOL_LABELS={pending:'待确定休息',rest:'休息区',meal:'吃饭区',away:'圈外人员',other:'其他人员'};
 // Version 2 forecast board.
 function forecastActive(){return RT.data?.day?.ruleVersion===2;}
@@ -57,7 +58,15 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
   const headTag=toggleE?'button':'div';
   const headAttrs=toggleE?` type="button" data-screen-toggle-e aria-expanded="${expandScreenE}" aria-label="${expandScreenE?'收起':'展开'} E 线岗位"`
     :viewOnly?'':` data-f-head="${esc(L.id)}"${manage?' tabindex="0" role="button"':''}`;
-  const head=`<${headTag} class="rt-line-head g-${esc(L.group||'')}"${headAttrs}><span class="rt-lid">${esc(L.id)}</span>${collapsed?'':times}${L.adding?'<span class="rt-badge">加岗</span>':''}<span>${status}</span></${headTag}>`;
+  const showPhoneToggle=phone&&manage&&!collapsed&&L.posts.length>0;
+  const phoneCollapsed=showPhoneToggle&&forecastCollapsedPhoneLines.has(L.id);
+  const postsId=showPhoneToggle?`rt-phone-posts-${encodeURIComponent(L.id)}`:'';
+  const lineGroup=`g-${esc(L.group||'')}`;
+  const caption=`<span class="rt-lid">${rotationDutyIcon(L.id, 'line-glyph')}${esc(L.id)}</span>${collapsed?'':times}${L.adding?'<span class="rt-badge">加岗</span>':''}<span>${status}</span>`;
+  const toggleText=phoneCollapsed?'展开':'收起';
+  const head=showPhoneToggle
+    ?`<div class="rt-line-head rt-phone-line-head ${lineGroup}"><div class="rt-phone-line-menu"${headAttrs}>${caption}</div><button type="button" class="rt-phone-line-toggle" data-f-toggle-line="${esc(L.id)}" aria-controls="${postsId}" aria-expanded="${!phoneCollapsed}" aria-label="${toggleText} ${esc(L.id)} 线路">${toggleText}</button></div>`
+    :`<${headTag} class="rt-line-head ${lineGroup}"${headAttrs}>${caption}</${headTag}>`;
   const hideRows=toggleE?!expandScreenE:collapsed;
   const rows=hideRows?'':L.posts.map((post,i)=>{
     const p=day.persons.find(p=>p.pid===post.occ),drag=manage&&!phone&&p?' draggable="true" data-f-drag="'+esc(p.pid)+'"':'';
@@ -92,9 +101,9 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
     if(!screen){
       const entry=p?.state==='onpost'?rotationPostEntryTime(p):'';
       const summary=p?`<span class="rt-post-name" title="${esc(displayName)}">${esc(displayName)}</span>${end?`<span class="rt-post-end-label">下班 ${end}</span>`:''}`
-        :`<span>${esc(post.openExpired?status:adding?(post.openingStatus?'等待接替':'待加岗'):'空岗')}</span>${addTime?`<time>${esc(addTime)}</time>`:''}`;
+        :`<span>${esc(post.openExpired?status:adding?(post.openingStatus?'等待接替':'待加岗'):status)}</span>${addTime?`<time>${esc(addTime)}</time>`:''}`;
       const detail=p?entry+shiftNote+notices+addNotice+(status==='预排'?'<span class="rt-post-slot-status">预排</span>':'')
-        :status==='未开岗'?'<span class="rt-post-slot-status">未开岗</span>':'';
+        :'';
       const tag=p||modeControl?personTag:'span';
       const batchLabel=batch?' title="系统批量上岗"':'';
       return `<div class="${rowClass}" ${rowAttrs}${batchLabel}>${label}<${tag} class="rt-who-name"${workerAttrs}>
@@ -111,7 +120,8 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
     return `<div class="${rowClass}" ${rowAttrs}${batch?' title="系统批量上岗"':''}>${label}<span class="rt-who-name rt-post-person-main">${screenName}${timing}</span>${details}</div>`;
   }).join('');
   const eRows=toggleE?` style="--screen-e-rows:${expandScreenE?L.posts.length+1:1}"`:'';
-  return `<div class="rt-line${L.active?'':' off'}${hideRows?' is-collapsed':''}${toggleE?' rt-screen-e-line':''}${screen?'':' rt-compact-line'}"${eRows}>${head}${rows}</div>`;
+  const posts=showPhoneToggle?`<div id="${postsId}"${phoneCollapsed?' hidden':''}>${rows}</div>`:rows;
+  return `<div class="rt-line${L.active?'':' off'}${hideRows||phoneCollapsed?' is-collapsed':''}${toggleE?' rt-screen-e-line':''}${screen?'':' rt-compact-line'}"${eRows}>${head}${posts}</div>`;
 }
 function forecastPreparing(p){return p.upcomingShift||p.state==='notyet'&&(p.canBatchCheckIn||p.batchCheckedIn);}
 function sortBoardingQueue(people){
@@ -138,20 +148,25 @@ function renderRotationTotals(container, day, now, pools) {
   const live = day?.ruleVersion === 2 && !day.readOnly && day.status !== 'ended';
   container.hidden = !live;
   if (!live) return;
+  const showPoolCounts = container.hasAttribute('data-pool-totals');
   if (!container.firstElementChild) {
-    container.innerHTML = `
-      <span title="启用线路中当前开放的岗位数">岗位数 <strong data-rotation-total="posts"></strong></span>
-      <span title="休息区与待确认休息人数">休息人数 <strong data-rotation-total="rest"></strong></span>
-      <span title="当前时刻处于病假时段的人数">病假人数 <strong data-rotation-total="sick"></strong></span>
-      <span title="当前已出圈的人数">出圈人数 <strong data-rotation-total="away"></strong></span>`;
+    const posts = ['posts', '岗位数', '启用线路中当前开放的岗位数'];
+    const sick = ['sick', '病假人数', '当前时刻处于病假时段的人数'];
+    const away = ['away', '出圈人数', '当前已出圈的人数'];
+    const metrics = showPoolCounts
+      ? [posts, sick, away, ...['pending', 'rest', 'meal'].map(key => [key, FORECAST_POOL_LABELS[key], '当前区域内的人数'])]
+      : [posts, ['rest', '休息含待确认', '休息中与待确认休息的人数'], sick, away];
+    container.innerHTML = metrics.map(([key, label, description]) =>
+      `<span title="${description}">${rotationDutyIcon(key, 'mini-glyph')}${label} <strong data-rotation-total="${key}"></strong></span>`).join('');
   }
-  const { rest, pending, away } = Object.fromEntries(
+  const { rest, pending, meal, away } = Object.fromEntries(
     (pools ?? forecastPoolData(day)).map(([key, , people]) => [key, people]));
-  const resting = rest.filter(p => !p.canDepart && !p.canBatchCheckIn && !p.awaitingShiftEntry &&
-    (p.state === 'rest' || p.state === 'ready'));
   const totals = {
     posts: day.lines.reduce((count, line) => count + (line.active ? line.posts.filter(post => post.open).length : 0), 0),
-    rest: resting.length + pending.filter(p=>p.state!=='notyet').length,
+    pending: pending.length,
+    rest: showPoolCounts ? rest.length : rest.filter(p => !p.canDepart && !p.canBatchCheckIn && !p.awaitingShiftEntry &&
+      (p.state === 'rest' || p.state === 'ready')).length + pending.filter(p => p.state !== 'notyet').length,
+    meal: meal.length,
     sick: away.filter(p => outsideKind(p) === '病假' &&
       (!Number.isFinite(p.start) || now >= p.start) && (!Number.isFinite(p.end) || now < p.end)).length,
     away: away.filter(p => p.state === 'away' && outsideKind(p) === '出圈').length,
@@ -180,7 +195,7 @@ function forecastScreenBoardButton(p){
   const action=p.canDepart?` data-f-board="${esc(p.pid)}"`:'';
   const start=Number.isFinite(allowedAt)?` data-screen-board-at="${allowedAt}"`:'';
   const stop=Number.isFinite(deadline)?` data-screen-board-deadline="${deadline}"`:'';
-  return `<button type="button" class="primary rt-screen-board-button" data-screen-board-button${action}${start}${stop}${p.canDepart?'':' disabled'}><span class="rt-screen-board-label">${p.canDepart?'上岗':'休息中'}</span> <span class="rt-screen-countdown"></span></button>`;
+  return `<button type="button" class="primary rt-screen-board-button" data-screen-board-button${action}${start}${stop}${p.canDepart?'':' disabled'}><span class="rt-screen-board-label">${p.canDepart?'上岗':'休息至'}</span> <span class="rt-screen-countdown"></span></button>`;
 }
 
 const screenNameSegmenter=typeof Intl.Segmenter==='function' ? new Intl.Segmenter('zh') : null;
@@ -255,7 +270,7 @@ function forecastPools(n,{day=RT.data.day,viewOnly=false}={}){
     const card=p=>forecastPoolCard(p,key,n,{manage,screen,viewOnly,day});
     const groups=key==='other';
     const contents=groups?workflowShiftGroups(list,card,day):`<div class="rt-chips${list.length?'':' empty'}">${list.map(card).join('')||'暂无'}</div>`;
-    return `<section class="rt-sect${key==='other'?' rt-others':''}${list.length?'':' is-empty'}"${viewOnly?'':` data-f-pool="${key}"`}><h2>${title}<span class="rt-n">${list.length}</span>${manage&&key!=='exception'?'<button type="button" class="secondary rt-pool-add" data-f-add>新增人员</button>':''}</h2>${contents}</section>`;
+    return `<section class="rt-sect${key==='other'?' rt-others':''}${list.length?'':' is-empty'}"${viewOnly?'':` data-f-pool="${key}"`}><h2>${rotationPoolTitle(key, title)}<span class="rt-n">${list.length}</span>${manage&&key!=='exception'?'<button type="button" class="secondary rt-pool-add" data-f-add>新增人员</button>':''}</h2>${contents}</section>`;
   }).join('');
 }
 function forecastConfirm(p){
@@ -902,9 +917,21 @@ function forecastAdd(){
 document.addEventListener('click',event=>{
   clearTimeout(forecastPostClickTimer);
   if(!forecastActive())return;
-  const target=event.target.closest('[data-f-board],[data-f-check-in],[data-f-correct-check-in],[data-f-arrive],[data-f-exception],[data-f-person],[data-f-post],[data-f-head],[data-f-add]');
+  const target=event.target.closest('[data-f-toggle-line],[data-f-board],[data-f-check-in],[data-f-correct-check-in],[data-f-arrive],[data-f-exception],[data-f-person],[data-f-post],[data-f-head],[data-f-add]');
   if(!target)return;event.preventDefault();event.stopImmediatePropagation();
-  if(target.hasAttribute('data-f-board'))forecastConfirm(personOf(target.dataset.fBoard));
+  if(target.hasAttribute('data-f-toggle-line')){
+    const id=target.dataset.fToggleLine;
+    const collapse=target.getAttribute('aria-expanded')==='true';
+    if(collapse)forecastCollapsedPhoneLines.add(id);
+    else forecastCollapsedPhoneLines.delete(id);
+    const label=collapse?'展开':'收起';
+    target.textContent=label;
+    target.setAttribute('aria-label',`${label} ${id} 线路`);
+    target.setAttribute('aria-expanded',String(!collapse));
+    target.closest('.rt-line').classList.toggle('is-collapsed',collapse);
+    document.getElementById(target.getAttribute('aria-controls')).hidden=collapse;
+  }
+  else if(target.hasAttribute('data-f-board'))forecastConfirm(personOf(target.dataset.fBoard));
   else if(target.hasAttribute('data-f-check-in')){
     const p=personOf(target.dataset.fCheckIn);
     if(p?.canBatchCheckIn){

@@ -6,7 +6,7 @@ import { mountExportTasks } from './export-tasks.js';
 import { confirmModal } from './dialogs.js';
 import { esc } from './format.js';
 import { mountGuestRewards, openGuestLetters } from './guest-letters.js';
-import { menuItems, navIcon, refreshActionBadge, renderTabs, rotationBadgeRead, setActionBadge } from './navigation.js';
+import { gotoTab, menuItems, navIcon, refreshActionBadge, renderTabs, rotationBadgeRead, setActionBadge } from './navigation.js';
 import { workItemDetailsHtml } from './records.js';
 import { bindUpgradeReviewActions, upgradeReviewWorkspace, bindUpgradeRecoveryActions, renderInlineReview, upgradeRecoveryCards } from './reviews.js';
 import { app, has, state } from './state.js';
@@ -60,6 +60,11 @@ function reviewDetailTable(rows,pageable){
 
 function actionCenterDetailHtml(detail){
   const rows=detail.items||[];
+  if(detail.type==='warning_escalation')return `<section class="panel action-center-detail">
+    <div class="statistics-detail-heading"><h3>${esc(detail.title)}</h3><button type="button" class="secondary" data-close-action-detail>关闭</button></div>
+    <ul class="operations-issues">${rows.map(row=>`<li><strong>${esc(row.employee_name)}</strong> · 工单 #${esc(row.work_id)} · 历史一级警告 #${esc(row.prior_record_id)}
+      <button type="button" class="secondary" data-warning-reminder="${esc(row.record_id)}">查看原工单</button></li>`).join('')||'<li>当前没有符合条件的工单</li>'}</ul>
+  </section>`;
   if(detail.type==='deduction_follow_up')return `<section class="panel action-center-detail"><h3>${esc(detail.title)}</h3>${workItemDetailsHtml(detail)}</section>`;
   if(detail.type==='backup_health'){
     const manual=detail.manual_backup||{},manualText=manual.status==='running'?'手动备份正在执行…':manual.status==='completed'?`最近手动备份成功：${esc(manual.file_name||'已完成')}`:manual.status==='failed'?'最近手动备份失败，请联系服务器管理员检查日志。':manual.status==='interrupted'?'上次手动备份可能已中断，请核对备份目录后重试。':'尚未执行手动备份';
@@ -311,7 +316,7 @@ async function renderActionCenter(openPane){
   const warehouseTask=app.querySelector('[data-action-type="warehouse_followup"]')?.closest('.action-center-item');
   if(warehouseTask)app.querySelector('[data-warehouse-priority]').append(warehouseTask);
   const closeDetail=button=>{const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.innerHTML='';host.hidden=true;button.textContent=button.dataset.actionDetails?'查看明细':'立即查看';button.setAttribute('aria-expanded','false');};
-  app.querySelectorAll('[data-action-tab]').forEach(button=>button.onclick=async()=>{if(button.dataset.actionType==='recognition_review'&&!button.dataset.actionDetails){state.reviewFocus=true;state.tab=button.dataset.actionTab;renderTabs();render();return;}const detailTypes=new Set(['backup_health','ungrouped_employee','recognition_review','supervisor_review','overdue_review','deduction_follow_up']);if(!detailTypes.has(button.dataset.actionType)||(button.dataset.actionType==='supervisor_review'&&!button.dataset.actionDetails)){if(button.dataset.actionType==='deduction_material')state.pendingMaterialScope='all';if(button.dataset.actionType==='learning_access')state.learningApprovals=true;if(['warehouse_followup','warehouse_photo_followup'].includes(button.dataset.actionType))state.warehouseOpenTasks=true;if(button.dataset.actionTab==='announcements'){let workspace=announcementWorkspaces.get(state.me.id);if(!workspace){workspace={view:'pending',category:'',q:'',page:1,draft:null};announcementWorkspaces.set(state.me.id,workspace);}workspace.view=button.dataset.actionType==='announcement_receipt'?'pending':'messages';workspace.page=1;workspace.q='';workspace.category='';}state.tab=button.dataset.actionTab;renderTabs();render();return;}if(button.getAttribute('aria-expanded')==='true'){closeDetail(button);return;}button.disabled=true;try{const params=button.dataset.actionType==='overdue_review'?'?escalated_only=true':'';const detail=await api('/api/action-center/'+encodeURIComponent(button.dataset.actionType)+'/details'+params);if(!request.isCurrent())return;app.querySelectorAll('[data-action-tab][aria-expanded="true"]').forEach(closeDetail);const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.hidden=false;
+  app.querySelectorAll('[data-action-tab]').forEach(button=>button.onclick=async()=>{if(button.dataset.actionType==='recognition_review'&&!button.dataset.actionDetails){state.reviewFocus=true;state.tab=button.dataset.actionTab;renderTabs();render();return;}const detailTypes=new Set(['backup_health','ungrouped_employee','recognition_review','supervisor_review','overdue_review','deduction_follow_up','warning_escalation']);if(!detailTypes.has(button.dataset.actionType)||(button.dataset.actionType==='supervisor_review'&&!button.dataset.actionDetails)){if(button.dataset.actionType==='deduction_material')state.pendingMaterialScope='all';if(button.dataset.actionType==='learning_access')state.learningApprovals=true;if(['warehouse_followup','warehouse_photo_followup'].includes(button.dataset.actionType))state.warehouseOpenTasks=true;if(button.dataset.actionTab==='announcements'){let workspace=announcementWorkspaces.get(state.me.id);if(!workspace){workspace={view:'pending',category:'',q:'',page:1,draft:null};announcementWorkspaces.set(state.me.id,workspace);}workspace.view=button.dataset.actionType==='announcement_receipt'?'pending':'messages';workspace.page=1;workspace.q='';workspace.category='';}state.tab=button.dataset.actionTab;renderTabs();render();return;}if(button.getAttribute('aria-expanded')==='true'){closeDetail(button);return;}button.disabled=true;try{const params=button.dataset.actionType==='overdue_review'?'?escalated_only=true':'';const detail=await api('/api/action-center/'+encodeURIComponent(button.dataset.actionType)+'/details'+params);if(!request.isCurrent())return;app.querySelectorAll('[data-action-tab][aria-expanded="true"]').forEach(closeDetail);const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.hidden=false;
 if(detail.type==='recognition_review'||detail.type==='supervisor_review'){
   mountRecognitionDetail(host,detail,request,()=>closeDetail(button),hasRotationTask);
   if(!host.isConnected){void refreshActionBadge();return;}
@@ -323,6 +328,13 @@ if(detail.type==='deduction_follow_up'){
   let detailPage=1,detailSequence=0;
   const showWork=async(pageNumber,initial)=>{const serial=++detailSequence;try{const data=initial||await api('/api/action-center/deduction_follow_up/details?page='+pageNumber);if(!request.isCurrent()||!host.isConnected||host.hidden||serial!==detailSequence)return;detailPage=data.page||pageNumber;host.innerHTML=actionCenterDetailHtml(data);host.querySelector('[data-work-prev]').onclick=()=>showWork(detailPage-1);host.querySelector('[data-work-next]').onclick=()=>showWork(detailPage+1);host.querySelectorAll('[data-follow-up-register]').forEach(link=>link.onclick=()=>{const row=data.items.find(item=>item.id===Number(link.dataset.followUpRegister));state.followUpEntry=row;state.registerMode='proxy';state.tab='register';renderTabs();render();});}catch(error){toast(error.message,true)}};
   await showWork(1,detail);
+}
+if(detail.type==='warning_escalation'){
+  host.querySelectorAll('[data-warning-reminder]').forEach(link=>link.onclick=()=>{
+    const row=detail.items.find(item=>item.record_id===Number(link.dataset.warningReminder));
+    state.declarationRecordFocus={id:row.record_id,month:row.month};
+    gotoTab('declarationStatistics');
+  });
 }
 button.textContent='收起';button.setAttribute('aria-expanded','true');if(detail.type==='backup_health'){
     host.querySelector('[data-backup-dismiss]').onclick=async()=>{const confirmed=await confirmModal('删除备份待办','<p>仅移除当前这条待办，不删除备份文件；新巡检异常或24小时后会重新提醒。</p>','确认删除');if(!confirmed)return;try{await api('/api/admin/backup-health/dismiss',json('POST',{}));toast('当前备份待办已移除');request.refresh(renderActionCenter);void refreshActionBadge();}catch(error){toast(error.message,true)}};

@@ -42,6 +42,7 @@ function createScreenFixture(snapshot, {demo = false} = {}) {
   });
 
   return {
+    updateState(next) { state = structuredClone({...next, version:state.version + 1}); },
     updateDay(day) { state = {...state, version:state.version + 1, day}; },
     async start(port = 0) {
       await new Promise((resolve, reject) => {
