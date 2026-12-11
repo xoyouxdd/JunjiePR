@@ -1,6 +1,6 @@
 [
   {"version": "2026.12.11.1", "date": "2026-12-11", "status": "candidate", "items": [
-    {"summary": "个人中心返回导航优化", "detail": "优化个人中心与记录详情之间的返回路径，保留进入详情前的页面位置。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
+    {"summary": "个人中心返回导航优化", "detail": "优化个人中心与记录详情之间的返回路径，保留进入详情前的页面位置。使用景点圈主题时，个人积点卡会随景点圈切换配色。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
     {"summary": "警告升级与撤回", "detail": "最高管理员可在原工单中核对前次警告并办理符合条件的升级或撤回。", "audiences": ["SYSTEM_ADMIN"], "permissions": ["SYSTEM_ADMIN", "ARCHIVED_SCORE_CORRECT"]}
   ]},
   {"version": "2026.12.10.1", "date": "2026-12-10", "status": "candidate", "items": [

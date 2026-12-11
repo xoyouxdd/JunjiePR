@@ -61,6 +61,7 @@
 #app .personal-points .activity-points-card { display: flex; flex-direction: column; height: 100%; margin: 0; padding: 0!important; border: 0!important; border-radius: inherit!important; background: transparent!important; box-shadow: none!important; }
 .personal-points .activity-points-hero { flex: 1; }
 .personal-points .points-pass { max-width: none; height: 100%; padding: 20px 24px 16px; border: 0; border-radius: 17px 17px 0 0; background: linear-gradient(120deg,var(--surface-soft),var(--panel)); box-shadow: none; color: var(--text); }
+html[data-skin="circle"] .personal-points .points-pass { background-image: linear-gradient(120deg,var(--story-hero),var(--panel)); }
 .personal-points .points-pass::before, .personal-points .points-pass::after, .personal-points .points-pass-brand { display: none; }
 #app .personal-points .points-pass h2 { font-size: 18px; color: var(--text-strong)!important; letter-spacing: 0; }
 .personal-points .points-lifetime { color: var(--text-secondary); border-color: var(--line); background: var(--panel); }
