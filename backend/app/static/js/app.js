@@ -104,7 +104,23 @@ async function initializeApp(){
     }
     if(state.me.must_change_password){renderPasswordChangeRequired();return;}
     state.options=await api('/api/options');
-    startExportTasks(state.me, draft => {
+    if(state.me.role_code==='ADMIN'){
+      state.tab=menuItems().find(([id])=>id!=='rotationTest')[0];
+      let checking=false;
+      const refreshAccess=async()=>{
+        if(checking||document.hidden)return;
+        checking=true;
+        try{
+          const current=await api('/api/me');
+          if(current.id!==state.me.id||current.admin_revision!==state.me.admin_revision||
+             JSON.stringify(current.admin_circles)!==JSON.stringify(state.me.admin_circles))location.reload();
+        }catch(error){if(error.status===403)location.reload();}
+        finally{checking=false;}
+      };
+      setInterval(refreshAccess,5000);
+      document.addEventListener('visibilitychange',refreshAccess);
+    }
+    if(!state.me.admin_features||state.me.admin_features.some(x=>['export','rank_export','declare_export','report'].includes(x)))startExportTasks(state.me, draft => {
       if (!menuItems().some(([id]) => id === 'hrMonthlyReport')) return false;
       state.hrReportRecovery = draft;
       gotoTab('hrMonthlyReport');

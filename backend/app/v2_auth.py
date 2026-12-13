@@ -51,6 +51,12 @@ class V2User:
     duty_roles: list[Role] = field(default_factory=list)
     rotation_temporary: bool = False
     rotation_identity_temporary: bool = False
+    admin_features: set[str] = field(default_factory=set)
+    admin_circles: set[int] | None = field(default_factory=set)
+    admin_revision: int = 0
+
+    def delegated(self, *features):
+        return self.base_role.code == "ADMIN" and not self.admin_features.isdisjoint(features)
 
     def __post_init__(self) -> None:
         if self.base_role is None:
@@ -81,6 +87,9 @@ class V2User:
 def load_user_identity(db: Session, employee: Employee, account: UserAccount) -> V2User:
     """Read the effective role and permissions without writing to the session or committing."""
     base_role = base_role_at(db, employee.id)
+    if base_role and base_role.code == "ADMIN":
+        from app.admin_policy import load_grant
+        return load_grant(db, V2User(employee, account, base_role, set()))
     duty_roles = duties_at(db, employee.id)
     role = duty_roles[0] if duty_roles else base_role
     if not role or not base_role:
@@ -99,7 +108,8 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> V2User:
         from app.rotation.temporary import current, COOKIE
         if request.cookies.get(COOKIE): return current(db, request)
         raise HTTPException(401, "请先登录")
-    return session_user(db, raw_token, request.url.path)
+    from app.admin_policy import authorize
+    return authorize(request, session_user(db, raw_token, request.url.path))
 
 
 def session_user(db: Session, raw_token: str, path: str, *, maintain: bool = True) -> V2User:
@@ -136,11 +146,12 @@ def session_user(db: Session, raw_token: str, path: str, *, maintain: bool = Tru
 
 def revalidate_user(db: Session, request: Request) -> V2User:
     """Recheck a regular login inside a write transaction without committing it."""
-    return session_user(db, request.cookies.get("rc_v2_session", ""), request.url.path, maintain=False)
+    from app.admin_policy import authorize
+    return authorize(request, session_user(db, request.cookies.get("rc_v2_session", ""), request.url.path, maintain=False))
 
 
 def can_correct_archived_scores(user: V2User) -> bool:
-    return (user.base_role.code == "SYSTEM_ADMIN" and "ARCHIVED_SCORE_CORRECT" in user.permissions
+    return ((user.base_role.code == "SYSTEM_ADMIN" or user.delegated("correct")) and "ARCHIVED_SCORE_CORRECT" in user.permissions
             and not user.rotation_temporary and not user.rotation_identity_temporary)
 
 

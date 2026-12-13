@@ -73,11 +73,11 @@ const weekReasons=['22','TR','OJT','支援','培训师出圈'];
 function weekKey(pid,day){return pid+'|'+day}
 function weekCell(pid,day){return weekUI.edits.get(weekKey(pid,day))?.cell||weekUI.doc.people[pid]?.cells[day]}
 function weekMark(c){return c.mark==='出圈'?`${c.reason||'出圈'} · ${c.from?c.from+(c.until?'–'+c.until:''):'全天'}`:c.mark}
-function weekText(c){return `${esc(c.shift)||'—'}${c.mark?`<small class="wk-mark">${esc(weekMark(c))}</small>`:''}`}
+function weekText(c){return `${esc(c.shift)||'—'}${c.opDuty?'<br>'+openingBadge(c.opDuty):''}${c.mark?`<small class="wk-mark">${esc(weekMark(c))}</small>`:''}`}
 function weekDates(){return [...new Set(Object.values(weekUI.doc.people).flatMap(x=>Object.keys(x.cells)))].sort()}
 function weekDay(day){return day.slice(5).replace('-','/')+' 周'+'日一二三四五六'[new Date(day+'T12:00:00').getDay()]}
 function weekHistory(pid,day){
-  return weekUI.doc.history.flatMap(h=>h.changes.filter(x=>x.pid===pid&&(!day||x.day===day)&&x.before.shift!==x.after.shift).map(x=>({...x,author:h.author,time:h.time,revision:h.revision})))
+  return weekUI.doc.history.flatMap(h=>h.changes.filter(x=>x.pid===pid&&(!day||x.day===day)&&(x.before.shift!==x.after.shift||x.before.opDuty!==x.after.opDuty)).map(x=>({...x,author:h.author,time:h.time,revision:h.revision})))
 }
 function weekEntry(pid,day){return weekUI.doc.people[pid].cells[day]}
 const weekShift=/^\s*\d{1,2}:\d{2}\s*[-–—－]\s*\d{1,2}:\d{2}/;
@@ -168,8 +168,9 @@ function weekPaste(e,table,dates){
     for(const [i,row] of data.entries())for(const [j,value] of row.entries()){
       const p=ids[top+i],d=dates[left+j],current=p&&d&&weekCell(p,d);
       if(!current)throw Error('粘贴范围超出可见班表');
-      if(internal&&!Object.keys(current).every(k=>typeof value?.[k]==='string'))throw Error('周表数据无效');
-      const cell=internal?Object.fromEntries(Object.keys(current).map(k=>[k,value[k]])):{...current,shift:value};
+      const fields=Object.keys(current).filter(k=>!['opDuty','opCleared'].includes(k));
+      if(internal&&!fields.every(k=>typeof value?.[k]==='string'))throw Error('周表数据无效');
+      const cell=internal?{...current,...Object.fromEntries(fields.map(k=>[k,value[k]]))}:{...current,shift:value};
       changes.push([p,d,cell]);
     }
     changes.forEach(([p,d,c])=>weekUpdate(p,d,c,dates));weekSide();
@@ -256,7 +257,7 @@ function weekUpdate(pid,day,cell,dates){
   const el=$app.querySelector(`[data-wcell="${CSS.escape(key)}"]`);
   if(el){el.innerHTML=weekText(cell);el.classList.toggle('changed',weekChanged(pid,day));el.classList.toggle('dirty',weekUI.edits.has(key));weekHighlightName(el.closest('tr'),dates||weekDates())}
 }
-function weekLogHtml(lines){return lines.map(x=>`<p><strong>${esc(x.day)}</strong>　${esc(x.before.shift)} → ${esc(x.after.shift)}<br><small>${esc(x.author)} · ${esc(x.time)} · V${x.revision}</small></p>`).join('')}
+function weekLogHtml(lines){return lines.map(x=>`<p><strong>${esc(x.day)}</strong>　${weekText(x.before)} → ${weekText(x.after)}<br><small>${esc(x.author)} · ${esc(x.time)} · V${x.revision}</small></p>`).join('')}
 function weekPersonLog(pid){openModal(`<h3>${esc(weekUI.doc.people[pid].name)} · 改班记录</h3>${weekLogHtml(weekHistory(pid))||'<p>本周暂无已保存的改班记录</p>'}<button data-close>关闭</button>`)}
 function weekSide(){
   const s=weekUI,pid=s.person,day=s.day,c=weekCell(pid,day),side=$app.querySelector('.wk-side');if(!side)return;
@@ -270,9 +271,12 @@ function weekSide(){
   side.innerHTML=`<h3>${esc(s.doc.people[pid].name)} · ${weekDay(day)}</h3><small>${esc(pid)}</small>`+(s.token?
     field('班次',`<textarea data-wfield="shift" rows="2">${esc(c.shift)}</textarea>`)+field('当日状态',`<select data-wfield="mark">${opts([['','无标记'],...['病假','放休','出圈'].map(x=>[x,x])],c.mark)}</select>`)+
     (c.mark==='出圈'?field('出圈事由',`<select id="wk-reason">${opts([...weekReasons,'自定义'].map(x=>[x,x]),reason)}</select>`)+(reason==='自定义'?field('自定义事由',`<input data-wfield="reason" value="${esc(c.reason)}">`):'')+field('出圈时段',`<select id="wk-time">${opts([['all','全天'],['timed','指定时间']],c.from?'timed':'all')}</select>`)+(c.from?field('开始',`<input type="time" data-wfield="from" value="${esc(c.from)}">`)+field('结束（选填）',`<input type="time" data-wfield="until" value="${esc(c.until)}">`):''):'')+
+    field('早班 OP / TR',`<select data-week-op><option value="auto" ${!c.opDuty&&!c.opCleared?'selected':''} disabled>按班次自动分配</option>${opts(openingChoices.map(x=>[x,x||'取消标记']),c.opDuty||(!c.opCleared?'auto':''))}</select><small>仅限 05:00、05:15 早班。保存时互换已占用的编号，8 人早班可指定 TR。</small>`)+
     field('每日班表备注',`<input data-wfield="note" placeholder="每日班表与看板备注" value="${esc(c.note)}">`)+(c.mark?'<button id="wk-clear">取消状态标记</button>':''):
     `<p>${weekText(c)}</p>`)+weekLogHtml(weekHistory(pid,day));
   function update(values,redraw){weekUpdate(pid,day,{...weekCell(pid,day),...values});if(redraw)weekSide()}
+  const op=side.querySelector('[data-week-op]');
+  if(op)op.onchange=()=>update({opDuty:op.value,opCleared:op.value?'':'1'},false);
   for(const el of side.querySelectorAll('[data-wfield]')){const k=el.dataset.wfield;if(k==='mark')el.onchange=()=>update({mark:el.value,reason:el.value==='出圈'?'22':'',from:'',until:''},true);
     else el.oninput=()=>update({[k]:el.value},false)}
   const why=side.querySelector('#wk-reason'),when=side.querySelector('#wk-time'),clear=side.querySelector('#wk-clear');

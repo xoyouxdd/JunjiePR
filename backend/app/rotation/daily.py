@@ -73,7 +73,7 @@ def prestart(state, now):
 
 
 def plan_revision(state):
-    content = {'lines': state['lines'], 'plan': state['plan'], 'openingOp': state.get('openingOp', {}), 'closeAt': state.get('closeAt'),
+    content = {'openingCleared':state.get('openingCleared', []), 'lines': state['lines'], 'plan': state['plan'], 'openingOp': state.get('openingOp', {}), 'closeAt': state.get('closeAt'),
                'persons': {pid: {k: p.get(k) for k in (
                    'role', 'start', 'end', 'state', 'initialPool', 'initialPoolRemaining', 'manualPaused')}
                    for pid, p in state['persons'].items()}}
@@ -124,9 +124,17 @@ def day_payload(db,attraction_id,work_date,at=None):
     result['frozen'] = False
     result['opening_source'] = None
     if at is None and current_rules and work_date >= today and row.status in ('draft', 'live'):
-        from app.rotation.opening_op import candidates
+        from app.rotation.opening_op import candidates, editable, revision as opening_revision
+        result['opening_revision'] = opening_revision(state)
+        result['opening_duties'] = [
+            {'pid': pid, 'name': state['persons'][pid]['name'], 'duty': duty,
+             'editable': bool(editable(state['persons'][pid]) and not result['roster_changed'])}
+            for pid, duty in state.get('openingOp', {}).items()]
         result['op_tr_candidates'] = [{'pid': pid, 'name': state['persons'][pid]['name']}
-                                      for pid in candidates(state)]
+                                      for pid in candidates(state, db=db)]
+        duties = state.get('openingOp', {})
+        if len(duties) == 8 and 'TR' not in duties.values() and not result['op_tr_candidates']:
+            result['op_tr_warning'] = '早班尚未安排 TR，当前没有符合条件的可选人员，请主管核对。'
     if at is None and state:
         opening_live = current_rules and work_date == today and showing_opening_plan(state, now)
         editable_live = opening_live and prestart(state, now)
@@ -454,9 +462,9 @@ def edit(db,attraction_id,actor,work_date,body):
     if not valid_live and (type(revision) is not int or revision!=(row.version if row else 0)):raise S.ConfirmationConflict('班表已更新，请刷新后重新调整')
     action=body.get('action')
     if not isinstance(action,str):raise S.ActionError('操作必须是字符串')
-    if action == 'opening_tr':
+    if action in ('opening_tr', 'opening_op'):
         from app.rotation import forecast
-        from app.rotation.opening_op import prepare
+        from app.rotation.opening_op import adjust, prepare
         if not state or state.get('ruleVersion') != 2 or row.status not in ('draft', 'live'):
             raise S.ActionError('请先生成当天预排')
         if row.status == 'draft' and S.draft_roster_changed(db,attraction_id,work_date,state):
@@ -466,10 +474,16 @@ def edit(db,attraction_id,actor,work_date,body):
             raise S.ActionError('请选择一名早班人员')
         if row.status == 'live':
             S.advance(db,cfg,row,state,now)
-        prepare(db,state,designated=pid)
+        before = dict(state.get('openingOp', {}))
+        if action == 'opening_tr':
+            prepare(db,state,designated=pid)
+        else:
+            adjust(db,state,pid,body.get('duty'))
         hooks=S.DbHooks(db,attraction_id,work_date,identity_state=state)
         hooks.now=now if work_date==today else 0
-        hooks.log('opening_tr',actor,pid,None,None,{'duty':'TR'})
+        for member, duty in state['openingOp'].items():
+            if before.get(member) != duty or member == pid:
+                hooks.log(action,actor,member,None,None,{'before':before.get(member), 'duty':duty})
         if row.status == 'live':
             eng=S.E.Engine(state,S.settings_of(cfg),hooks)
             forecast.tick(eng,now)

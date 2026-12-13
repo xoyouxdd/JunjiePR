@@ -35,6 +35,15 @@ def capabilities(user, db=None):
     if user.rotation_temporary:
         return dict.fromkeys(('can_operate','can_manage','can_records','can_settings',
                               'can_view_post_rotation_time','screen_account_admin','rotation_contacts'),False)
+    if user.base_role.code == 'ADMIN':
+        return dict(can_operate=user.delegated('live'), can_manage=True,
+                    admin_tabs=[tab for tab, keys in (('week',('weekly',)), ('roster',('weekly',)),
+                                ('draft',('forecast',)), ('records',('history',)),
+                                ('settings',('settings','screen'))) if user.delegated(*keys)],
+                    admin_revision=user.admin_revision,
+                    can_records=user.delegated('history'), can_settings=user.delegated('settings'),
+                    can_view_post_rotation_time=user.delegated('history'),
+                    screen_account_admin=user.delegated('screen'), rotation_contacts=user.delegated('live'))
     codes = set(user.role_codes)
     manage = bool(codes & MANAGERS)
     local_tr = 'TR' in codes and getattr(user.employee.attraction, 'name', None) == ROTATION_ATTRACTION_NAME
@@ -47,11 +56,14 @@ def capabilities(user, db=None):
 
 def board_attraction_id(db, user):
     """All managers and local TR operate the same Heat Pursuit board."""
-    return rotation_attraction_id(db) if capabilities(user)['can_operate'] else user.employee.attraction_id
+    return rotation_attraction_id(db) if 'ADMIN' in user.role_codes or capabilities(user)['can_operate'] else user.employee.attraction_id
 
 
 def can_enter(user, db=None):
     if user.rotation_temporary: return True
+    if 'ADMIN' in user.role_codes:
+        return user.delegated('live','weekly','forecast','history','screen','settings') and (
+            user.admin_circles is None or db is not None and rotation_attraction_id(db) in user.admin_circles)
     if set(user.role_codes) & MANAGERS: return True
     if (set(user.role_codes) & ROLES and user.employee.attraction_id
             and user.employee.attraction and user.employee.attraction.active
@@ -87,6 +99,8 @@ def manager(user: V2User = Depends(staff)):
 
 
 def can_maintain_week(db, user):
+    if 'ADMIN' in user.role_codes:
+        return user.delegated('weekly')
     if capabilities(user)['can_manage']:
         return True
     if user.rotation_temporary or user.base_role.code not in {'CM','TR'}:
@@ -103,7 +117,7 @@ def weekly_manager(user: V2User = Depends(staff), db: Session = Depends(formal_d
 
 
 def operator(user: V2User = Depends(staff)):
-    if not capabilities(user)['can_operate']: raise HTTPException(403, 'CM只可查看看板并确认自己的待办')
+    if not capabilities(user)['can_operate'] and not ('ADMIN' in user.role_codes and user.delegated('weekly','forecast')): raise HTTPException(403, 'CM只可查看看板并确认自己的待办')
     return user
 
 
@@ -125,7 +139,7 @@ def _log_management_action(db, aid, clock, user, kind, detail):
 def identity(user):
     return {'kind':'supervisor' if capabilities(user)['can_operate'] else 'member',
             'kind_label':user.display_role_name,'name':user.name,'employee_no':user.employee.employee_no,
-            'attraction_name':ROTATION_ATTRACTION_NAME if capabilities(user)['can_operate'] else user.employee.attraction.name}
+            'attraction_name':ROTATION_ATTRACTION_NAME if 'ADMIN' in user.role_codes or capabilities(user)['can_operate'] else user.employee.attraction.name}
 
 
 def call(fn, *args, **kwargs):
@@ -136,7 +150,7 @@ def call(fn, *args, **kwargs):
 
 @router.get('/whoami')
 def whoami(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
-    if not set(user.role_codes)&ROLES:raise HTTPException(403,'此身份只可使用本人轮岗待办')
+    if not set(user.role_codes)&(ROLES | {'ADMIN'}):raise HTTPException(403,'此身份只可使用本人轮岗待办')
     aid = board_attraction_id(db, user)
     work_date = S.clock_now(S.load_config(db, aid, read_only=True))[0] if aid else None
     return {'kind': 'supervisor' if capabilities(user)['can_operate'] else 'member',
@@ -150,13 +164,13 @@ def board(request: Request, db: Session = Depends(formal_db)):
     # Authenticate and read in the same worker so peak requests do not
     # repeatedly queue for a worker between the permission check and the read.
     user = staff(current_user(request, db), db)
-    if not set(user.role_codes)&ROLES:raise HTTPException(403,'此身份只可使用本人轮岗待办')
+    if not set(user.role_codes)&(ROLES | {'ADMIN'}):raise HTTPException(403,'此身份只可使用本人轮岗待办')
     aid = board_attraction_id(db,user)
     capabilities_view = {**capabilities(user, db), 'can_maintain_week': can_maintain_week(db, user)}
     member_identity = identity(user)
     data = call(S.committed_display_payload, db, aid)
     data.update(attraction_id=aid, capabilities=capabilities_view, identity=member_identity)
-    if not capabilities_view['can_manage']:
+    if not capabilities_view['can_manage'] or ('ADMIN' in user.role_codes and not user.delegated('weekly','forecast','live')):
         for key in ('roster','rosterDates','days','draft'): data.pop(key, None)
         data['settings']={'departEarly':data['settings']['departEarly']}
         if data['day']:
@@ -401,7 +415,7 @@ def weeks(db: Session = Depends(formal_db), user: V2User = Depends(weekly_manage
 @router.get('/day-notes/{day}')
 def board_notes(day: str, db: Session = Depends(formal_db), user: V2User = Depends(staff)):
     from app.rotation import weekly
-    if not set(user.role_codes) & ROLES:
+    if not set(user.role_codes) & (ROLES | {'ADMIN'}):
         raise HTTPException(403, '没有看板权限')
     return call(weekly.day_notes, db, board_attraction_id(db,user), parse_iso_date(day).isoformat())
 
@@ -654,6 +668,13 @@ def _save_uploaded_roster(parsed, scope, date, preview, expected_digest, filenam
 @router.get('/log')
 def log(date: str, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
     return {'items':S.day_log(db,board_attraction_id(db,user),parse_iso_date(date).isoformat())}
+
+
+@router.get('/records/posts')
+def post_records(date: str, request: Request, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    from app.rotation.post_reader import read_posts
+    day = parse_iso_date(date).isoformat()
+    return read_posts(db, board_attraction_id(db, user), day, request)
 
 
 @router.get('/records/events')

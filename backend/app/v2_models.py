@@ -24,6 +24,15 @@ class AboutSystemSettings(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1)
 
 
+class AdminGrant(Base):
+    __tablename__ = "admin_grants"
+
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True)
+    features: Mapped[str] = mapped_column(Text)
+    circles: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+
 class Role(Base):
     __tablename__ = "roles"
 

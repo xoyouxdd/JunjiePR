@@ -12,7 +12,7 @@ from sqlalchemy import and_, case, event, func, or_, text
 from sqlalchemy.orm import Session
 
 
-MONTH_CLOSE_ROLE_CODES = {"HR_CIRCLE", "SYSTEM_ADMIN"}
+MONTH_CLOSE_ROLE_CODES = {"ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}
 
 
 MONTH_CLOSE_EFFECTIVE_DATE = "2026-09-01"
@@ -218,7 +218,9 @@ def month_closure_payload(db: Session, month: str, attraction_id: int | None, us
     period_policy = month_close_period_policy(month)
     can_close = False
     if not effective and period_policy["close_period_allowed"] and user.role.code in MONTH_CLOSE_ROLE_CODES:
-        if user.role.code == "SYSTEM_ADMIN":
+        if user.role.code == "ADMIN":
+            can_close = user.delegated("close") and (user.admin_circles is None or attraction_id in user.admin_circles)
+        elif user.role.code == "SYSTEM_ADMIN":
             can_close = True
         elif attraction_id is not None and attraction_id in managed_attraction_ids(db, user.id):
             can_close = True
@@ -234,7 +236,7 @@ def month_closure_payload(db: Session, month: str, attraction_id: int | None, us
         "close_reason": effective.close_reason if effective else "",
         "can_close": can_close,
         **period_policy,
-        "can_reopen": bool(effective and (user.role.code == "SYSTEM_ADMIN" or (effective.attraction_id is not None and user.role.code == "HR_CIRCLE" and attraction_id is not None and attraction_id in scoped_hr_attraction_ids(db, user)))),
+        "can_reopen": bool(effective and (user.role.code == "SYSTEM_ADMIN" or (user.role.code == "ADMIN" and user.delegated("reopen") and (user.admin_circles is None or effective.attraction_id in user.admin_circles)) or (effective.attraction_id is not None and user.role.code == "HR_CIRCLE" and attraction_id is not None and attraction_id in scoped_hr_attraction_ids(db, user)))),
         "reopen_block_reason": "本月受全部景点圈月结限制，请联系最高管理员填写原因后临时开放；景点圈HR不能开放全局月结。" if global_row and user.role.code != "SYSTEM_ADMIN" else "",
         "reopen_target_attraction_id": effective.attraction_id if effective else attraction_id,
         "checklist": month_close_checklist(db, month, attraction_id, include_record_links=include_record_links),

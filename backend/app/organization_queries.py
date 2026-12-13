@@ -65,6 +65,7 @@ def search_employee_targets(
     role_codes: tuple[str, ...] = ("CM", "TR"),
     include_intern: bool = False,
     require_active_circle: bool = False,
+    allowed_circles: set[int] | None = None,
 ) -> dict:
     """Return active, enabled targets of the given base roles in one bounded SQLite query."""
     if not role_codes or not set(role_codes) <= SCORED_BASE_CODES:
@@ -82,6 +83,11 @@ def search_employee_targets(
         "require_active_circle": require_active_circle,
         "limit": max(1, min(int(limit or 30), 500)),
     }
+    circle_filter = ""
+    if allowed_circles is not None:
+        import json
+        params["allowed_circles"] = json.dumps(sorted(allowed_circles))
+        circle_filter = "AND e.attraction_id IN (SELECT value FROM json_each(:allowed_circles))"
     rows = db.execute(
         text(
             f"""
@@ -120,6 +126,7 @@ def search_employee_targets(
             LEFT JOIN work_groups wg ON wg.id = rm.group_id
             WHERE e.is_active = 1
               AND (:attraction_id IS NULL OR e.attraction_id = :attraction_id)
+              {circle_filter}
               AND (:require_active_circle = 0 OR (a.active = 1 AND a.employee_circle = 1))
               AND (
                   :keyword = ''

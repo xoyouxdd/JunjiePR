@@ -24,7 +24,7 @@ def issuer_ranking_payload(db: Session, user, start_value: str, end_value: str,
     if subtype_id and (not subtype or not subtype.active):
         raise HTTPException(400, "请选择有效认可类型")
     codes = GSM_CODES | {"AM", "OM"} if category == "gsm_leader" else LEADER_CODES
-    scoped_hr = user.role.code == "HR_CIRCLE"
+    scoped_hr = user.role.code in {"HR_CIRCLE","ADMIN"}
     query = (db.query(RecognitionRecord)
              .join(Employee, Employee.id == RecognitionRecord.recognizer_employee_id)
              .join(RecognitionType, RecognitionType.id == RecognitionRecord.recognition_type_id)

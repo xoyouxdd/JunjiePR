@@ -1045,6 +1045,27 @@ html[data-skin="dark"] .rt-line-head:is(.g-A,.g-B,.g-C,.g-D,.g-E) { color: #1622
 .rt-manager-live .rt-post-name { max-width:100%; }
 .rt-manager-live .rt-post-person-detail { justify-content:flex-end; }
 .rt-manager-live .rt-post-compact.closed .rt-who-name { color:var(--text-secondary); }
+
+/* 未开岗降低字重，保留已预排人员的姓名层级。 */
+.rotation-page .rt-post.closed.rt-unopened {
+  --unopened-ink:light-dark(#56687c, #bdcadb);
+  background:light-dark(#dfe6ed, #29394c);
+}
+.rotation-page .rt-post.closed.rt-unopened :is(.rt-pn,.rt-mins,.rt-post-person-main,.rt-post-name),
+.rotation-page .rt-post.closed.rt-unopened:not(.rt-daily-slot) .rt-who-name,
+.rotation-page .rt-post.rt-unopened.rt-unassigned .rt-who-name {
+  color:var(--unopened-ink);
+  font-weight:400;
+}
+.rt-daily-slot.rt-unopened:not(.rt-unassigned) { container:daily-planned / inline-size; }
+@container daily-planned (min-width: 11rem) {
+  .rotation-page .rt-daily-slot.rt-unopened .rt-mins { max-width:7em; }
+}
+@container daily-planned (width < 11rem) {
+  .rotation-page .rt-daily-slot.rt-unopened .rt-mins { grid-column:1 / -1; max-width:none; }
+}
+.rotation-page .rt-daily-slot.rt-unassigned .rt-mins { display:none; }
+.rotation-page .rt-daily-slot.rt-unassigned .rt-who-name { grid-column:2 / -1; text-align:right; }
 @media (max-width:760px) {
   .rt-manager-live .rt-top { position:static; }
 }

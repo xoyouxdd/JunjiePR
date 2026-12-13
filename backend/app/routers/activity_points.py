@@ -20,7 +20,7 @@ def private(response):
 
 
 def admin(user):
-    if "SYSTEM_ADMIN" not in user.permissions:
+    if "SYSTEM_ADMIN" not in user.permissions and not user.delegated("points"):
         raise HTTPException(403, "仅系统管理员可执行历史积点补计")
 
 
@@ -57,6 +57,8 @@ def apply(payload: BackfillRequest, db=Depends(get_db), user=Depends(current_use
 
 
 def highest_admin(user=Depends(current_user)):
+    if user.delegated("points"):
+        return user
     if user.base_role.code != "SYSTEM_ADMIN" or user.role.code != "SYSTEM_ADMIN" or "SYSTEM_ADMIN" not in user.permissions:
         raise HTTPException(403, "仅最高管理员可补录积点")
     return user

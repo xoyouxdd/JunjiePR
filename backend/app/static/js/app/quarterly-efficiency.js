@@ -17,7 +17,7 @@ export function renderQuarterlyEfficiency(){
   const request=beginViewRequest(), batches=new Map();
   const [currentYear,currentMonth]=monthNow().split('-').map(Number);
   const archiveAdmin=has('ARCHIVED_SCORE_CORRECT');
-  const canPost=archiveAdmin||['GSM','TA_GSM'].includes(state.me.role_code);
+  const canPost=state.me.admin_features?.includes('quarter')||archiveAdmin||['GSM','TA_GSM'].includes(state.me.role_code);
   const tabs=canPost?{...titles,history:'入账记录'}:{frontline:titles.frontline,history:'入账记录'};
   let year=currentYear, quarter=Math.ceil(currentMonth/3), entry='frontline', dialog;
   const focus=state.quarterlyCorrection;

@@ -76,6 +76,8 @@ def test_invalid_type_or_non_intern_date_never_creates_employee():
 
 def test_due_next_day_revokes_existing_session_and_never_resets_disabled_time(monkeypatch):
     today=T.business_today()
+    # Keep account creation and the first login on the same business day, even across midnight.
+    monkeypatch.setattr(T, 'business_today', lambda: today)
     with TestClient(app) as admin,TestClient(app) as employee:
         login(admin)
         r=create(admin,'9823020',employee_type='Intern',internship_ends_on=today.isoformat())

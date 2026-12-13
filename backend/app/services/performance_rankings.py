@@ -73,6 +73,15 @@ def ranking_group_labels(db: Session, employee_ids: list[int], on_date: str) -> 
 
 def pr_ranking_scope(db: Session, user: V2User, attraction_id: int | None, population: str = "frontline", category: str = "overall") -> int | None:
     """Authorize before cache lookup; every ranking and export shares this scope."""
+    if user.base_role.code == "ADMIN":
+        if not user.delegated("ranking", "rank_export"):
+            raise HTTPException(403, "未授权排名数据")
+        if user.admin_circles is not None:
+            if attraction_id is None:
+                return min(user.admin_circles)
+            if attraction_id not in user.admin_circles:
+                raise HTTPException(403, "未授权此景点圈")
+        return attraction_id
     if category == "points" and user.role.code not in {"GSM", "AM", "OM"}:
         raise HTTPException(403, "仅GSM、AM和OM可以查看积点榜")
     if user.role.code not in GSM_CODES | {"AM", "OM", "HR_CIRCLE"}:

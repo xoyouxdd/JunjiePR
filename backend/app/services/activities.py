@@ -29,11 +29,11 @@ def fail(message, code=409):
 
 
 def eligible(user):
-    return user.base_role.code in LEVELS and not user.role.code.startswith('HR')
+    return user.base_role.code == 'ADMIN' or user.base_role.code in LEVELS and not user.role.code.startswith('HR')
 
 
 def creator(user):
-    return eligible(user) and user.has_role('GSM', 'TA_GSM', 'AM', 'OM')
+    return user.base_role.code == 'ADMIN' and user.delegated('event_manage','redeem') or eligible(user) and user.has_role('GSM', 'TA_GSM', 'AM', 'OM')
 
 
 def auction_identity(user):

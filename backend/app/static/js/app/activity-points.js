@@ -42,7 +42,7 @@ export async function renderActivityPoints(){
 
 export function renderActivityPointsGrant(){
   const request=beginViewRequest();
-  if(state.me.role_code!=='SYSTEM_ADMIN'||state.me.base_role_code!=='SYSTEM_ADMIN'||!has('SYSTEM_ADMIN'))return;
+  if(!state.me.admin_features?.includes('points')&&(state.me.role_code!=='SYSTEM_ADMIN'||state.me.base_role_code!=='SYSTEM_ADMIN'||!has('SYSTEM_ADMIN')))return;
   if(!request.write(`<section class="panel">
     <h2>积点补录</h2><p>为一名员工补入活动积点。点数将累加到员工的积点卡。</p>
     <form class="form-stack" id="activityPointsGrantForm">

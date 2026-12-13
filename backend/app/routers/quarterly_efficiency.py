@@ -37,8 +37,8 @@ from app.v2_models import Attraction, Employee, EmployeeMonthOrganizationSnapsho
 
 
 router = APIRouter(prefix="/quarterly-efficiency")
-issuer = require_roles("GSM", "TA_GSM", "SYSTEM_ADMIN")
-editor = require_roles("SUPERVISOR", "GSM", "TA_GSM", "SYSTEM_ADMIN")
+issuer = require_roles("GSM", "TA_GSM", "SYSTEM_ADMIN", "ADMIN")
+editor = require_roles("SUPERVISOR", "GSM", "TA_GSM", "SYSTEM_ADMIN", "ADMIN")
 SLOTS = {
     "frontline": {"heat": "热力", "dwarf": "矮人", "bear": "小熊", "pot": "罐子"},
     "supervisor": {"supervisors": "主管名单"},
@@ -121,7 +121,7 @@ def batch_summary(batch, month, db=None):
 
 
 def _can_post(user):
-    return user.has_role("GSM", "TA_GSM")
+    return user.has_role("GSM", "TA_GSM") or user.delegated("quarter")
 
 
 def _check_file_scope(user, entry):

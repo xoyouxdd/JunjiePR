@@ -32,6 +32,8 @@ SCORE_FIELDS = ("recognition_score", "attendance_score", "deduction_score", "tot
 
 
 def require_report(user):
+    if user.role.code == "ADMIN" and user.delegated("report"):
+        return
     if user.role.code not in REPORT_ROLES or "HR_MONTHLY_REPORT" not in user.permissions:
         raise HTTPException(403, "无HR月报制作权限")
     return user

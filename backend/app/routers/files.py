@@ -52,6 +52,8 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
     deduction_types = [row for row in deduction_types if scoring_config.category(db,'deduction','all',row.code,day)['active'] and
                        (scoring_config.category(db,'deduction','all',row.code,day)['direct'] if direct_only_deduction_user(user) else scoring_config.category(db,'deduction','all',row.code,day)['manager'])]
     role_query = db.query(Role).filter(Role.active.is_(True))
+    if user.base_role.code != "SYSTEM_ADMIN":
+        role_query = role_query.filter(Role.code != "ADMIN")
     if "HR_MANAGE" in user.permissions and "SYSTEM_ADMIN" not in user.permissions:
         role_query = role_query.filter(Role.code.in_(CIRCLE_HR_MANAGED_ROLE_CODES))
     circle_rows = (
@@ -79,6 +81,8 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
         circles = [row for row in circles if row.id in allowed_attractions]
         allowed_circle_names = {row.name for row in circles}
         venues = [row for row in venues if LEGACY_CIRCLE_BY_VENUE.get(row.name, row.name) in allowed_circle_names]
+    if user.base_role.code == "ADMIN":
+        performance_registration = {}
     circle_payload = [{"id": row.id, "name": row.name} for row in circles]
     return {
         "roles": [{"id": row.id, "code": row.code, "name": row.name} for row in role_query.order_by(Role.rank).all()],
@@ -120,7 +124,10 @@ def download_file(file_id: int, preview: bool = False, db: Session = Depends(get
             raise HTTPException(404, "文件不存在")
     authorized = row.uploaded_by == user.id or "SYSTEM_ADMIN" in user.permissions
     authorized = authorized or announcement_authorized
-    if user.role.code == SCOPED_HR_ROLE_CODE:
+    if user.base_role.code == "ADMIN":
+        managed_attractions = (user.admin_circles if user.admin_circles is not None else {
+            i for i, in db.query(Attraction.id)}) if user.delegated("data","export") else set()
+    elif user.role.code == SCOPED_HR_ROLE_CODE:
         managed_attractions = scoped_hr_attraction_ids(db, user) or set()
     else:
         managed_attractions = {
@@ -133,6 +140,8 @@ def download_file(file_id: int, preview: bool = False, db: Session = Depends(get
     recognition_link = recognition_links[0] if recognition_links else None
     for link in recognition_links:
         recognition = db.get(RecognitionRecord, link.recognition_id)
+        if recognition and user.base_role.code == "ADMIN" and user.admin_circles is not None and recognition.home_attraction_id not in user.admin_circles:
+            raise HTTPException(403, "文件不在授权范围")
         if recognition and recognition.status == "void" and db.get(RecognitionInboxItem, recognition.id):
             scoped_archive_admin = (
                 user.id != recognition.employee_id
@@ -167,6 +176,9 @@ def download_file(file_id: int, preview: bool = False, db: Session = Depends(get
     if sick_leave:
         sick_employee = db.get(Employee, sick_leave.employee_id)
         authorized = authorized or user.id in {sick_leave.employee_id, sick_leave.submitted_by} or sick_leave.employee_id in direct_member_ids(db, user.id, include_overseen=True) or bool((sick_leave.attraction_id_snapshot or (sick_employee.attraction_id if sick_employee else None)) in managed_attractions)
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+        if any(r and r.attraction_id_snapshot not in user.admin_circles for r in (deduction,sick_leave)):
+            raise HTTPException(403, "文件不在授权范围")
     if not authorized:
         raise HTTPException(403, "没有权限查看该文件")
     path = (FILE_DIR / row.storage_key).resolve()

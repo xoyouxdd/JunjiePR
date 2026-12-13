@@ -346,6 +346,9 @@ def save_roster(db: Session, attraction_id: int, parsed: dict, *, scope: str, fi
             ))
             count += 1
     upload.entry_count = count
+    if scope == 'week' and db.info.get('rotation_formal'):
+        from app.rotation.weekly import initialize_duties
+        initialize_duties(db, upload, parsed, dates)
     mark_changed(db)
     return upload
 
@@ -920,6 +923,7 @@ def _project_live_view(db, cfg, row, now, state, projection):
     from app.rotation.forecast_service import person_view, rank_boarding_queue
     from app.rotation.manual import fingerprint
     from app.rotation.staffing import warnings as staffing_warnings
+    from app.rotation.opening_op import revision as opening_revision
 
     eng, _ = engine_for(db, cfg, row, state)
     eng._read_projection = projection
@@ -930,6 +934,7 @@ def _project_live_view(db, cfg, row, now, state, projection):
         "ruleVersion": state.get('ruleVersion', 1),
         "forecastSnapshot": fingerprint(state),
         "closurePreviews": {},
+        "openingRevision": opening_revision(state),
         "prestartPlanRevision": D.plan_revision(state) if D.prestart(state, now) else None,
         "timeoutCases": [],
         "timeoutWaitingMatch": [],
@@ -1423,6 +1428,8 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit
                 state = E.build_draft(day, roster, {"lines": lines_of(cfg)}, settings_of(cfg),
                                       duty_counts(db, attraction_id, day),
                                       push7_history=completed_push7(db, attraction_id, day))
+                from app.rotation.opening_op import seed
+                seed(state, roster.get('weekly', {}))
                 from app.rotation.forecast import initialize as initialize_forecast
                 initialize_forecast(E.Engine(state, settings_of(cfg), None))
             upload=roster_upload_for(db,attraction_id,day)

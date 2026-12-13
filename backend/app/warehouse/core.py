@@ -73,7 +73,7 @@ def bootstrap(db: DB, user: User):
         pending_photos = {task.position_id for task in open_photo_tasks(db)}
         return {
             "operator": {"id": user.id, "name": user.name},
-            "permissions": {"manage_assignments": can_assign(user), "manage_warehouse": manager, "dispatch": can_dispatch(user)},
+            "permissions": {"manage_assignments": can_assign(user), "manage_warehouse": manager, "dispatch": can_dispatch(user) if user.base_role.code != "ADMIN" else user.delegated("dispatch"), "read_inventory": True, "export_inventory": user.delegated("stock_export") if user.base_role.code=="ADMIN" else manager},
             "photo_task_count": len(pending_photos) if can_dispatch(user) else 0,
             "now": stamp(warehouse_now()),
             "managers": person_data(db, manager_people(db)),
@@ -85,7 +85,8 @@ def bootstrap(db: DB, user: User):
 
 @router.get("/inventory/export.xlsx")
 def export_inventory(db: DB, user: User):
-    require_manager(db, user)
+    if not user.delegated("stock_export"):
+        require_manager(db, user)
     now = warehouse_now()
     suffix = now.strftime("%Y%m%d_%H%M%S")
     return StreamingResponse(
@@ -360,6 +361,8 @@ def move_inventory(body: LocationMoveInput, db: DB, user: User):
 @router.post("/transactions")
 def save_transaction(body: TransactionInput, db: DB, user: User):
     with write_transaction(db):
+        if user.base_role.code == "ADMIN" and not user.delegated("stock" if body.kind == "inbound" else "dispatch"):
+            raise HTTPException(403, "未授权此库存操作")
         if body.kind == "inbound":
             require_manager(db, user)
         else:

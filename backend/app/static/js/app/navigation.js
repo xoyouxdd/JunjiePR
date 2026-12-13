@@ -12,7 +12,7 @@ import { backPersonal, pushPersonal, syncPersonalHistory } from './personal-hist
 import { avatarMarkup, showAvatarSettings } from './avatars.js';
 import { showAppearanceSettings } from './appearance.js';
 
-const avatarAllowed=()=>!['HR_CIRCLE','HR_ADMIN'].includes(state.me?.base_role_code||state.me?.role_code)&&!state.me?.rotation_temporary;
+const avatarAllowed=()=>!['HR_CIRCLE','HR_ADMIN','ADMIN'].includes(state.me?.base_role_code||state.me?.role_code)&&!state.me?.rotation_temporary;
 const openAvatarSettings=()=>{document.getElementById('appearanceBtn')?.focus({preventScroll:true});showAvatarSettings({onSaved:renderUserBadge});};
 
 // 本职计分（CM/TR代理TA主管、主管含代理TA GSM）但菜单按管理角色显示时，补上本人成绩入口。
@@ -20,6 +20,7 @@ function isActingFrontline(){return ['CM','TR','SUPERVISOR'].includes(state.me?.
 
 function menuItems() {
   const r=state.me.role_code, items=[];
+  if(r==='ADMIN')return [...state.me.admin_menu,['password',has('PASSWORD_RESET')?'密码管理':'修改密码']];
   if (['CM','TR'].includes(r)) items.push(['home','个人中心'],['register','登记']);
   else if (['TA_SUPERVISOR','SUPERVISOR'].includes(r)) items.push(['review','复核'],['members','组员记录'],['register','绩效登记'],['entries','主管登记记录']);
   else if (['TA_GSM','GSM'].includes(r)) {items.push(['statistics',has('DATA_EXPORT')?'景点数据与导出':'景点数据查看'],['prRankings','PR排名数据'],['register','绩效登记'],['entries','我的登记记录']);}
@@ -319,7 +320,7 @@ const refreshRotationBadge=coalescedRefresh(async()=>{
 let rotationBadgeIdentity=null,stopRotationBadge=null;
 
 function syncRotationBadge(){
-  const identity=state.me?.rotation_entry&&!state.me?.rotation_temporary?state.me.id:null;
+  const identity=state.me?.rotation_entry&&state.me.role_code!=='ADMIN'&&!state.me?.rotation_temporary?state.me.id:null;
   if(identity===rotationBadgeIdentity)return;
   stopRotationBadge?.();stopRotationBadge=null;rotationBadgeIdentity=identity;
   if(identity!==null)stopRotationBadge=subscribeRotationUpdates(()=>{
@@ -403,7 +404,7 @@ function showAboutSystem(trigger){
 }
 
 function renderTabs() {
-  startAnnouncementNotifications(refreshActionBadge);
+  if(state.me.role_code!=='ADMIN'||state.me.admin_features.includes('news'))startAnnouncementNotifications(refreshActionBadge);
   syncRotationBadge();
   const items=menuItems(),landingTab=items[0]?.[0];
   if (!state.tab || (!items.some(i=>i[0]===state.tab) && !['statisticsDetail','changelog'].includes(state.tab))) state.tab=landingTab;

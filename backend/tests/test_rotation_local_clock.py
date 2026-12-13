@@ -266,12 +266,29 @@ def test_two_people_confirm_separately_while_paused(manager):
     assert find(board(manager), second)['state'] == 'onpost'
 
 
-def test_off_duty_relief_uses_normal_business_rules(manager):
+@pytest.mark.parametrize('default_late', [True, False], ids=['default-late', 'daytime-relief'])
+def test_off_duty_relief_uses_normal_business_rules(manager, default_late, request):
     clock(manager, 'set', date=DAY, time='15:50:12')
+    # All three demo starts have at least two workers. Explicitly designate
+    # only the evening starts when exercising ordinary 07:15 shift relief.
+    path = '/api/rotation-board/config'
+    section = ok(manager.get(path))['late_shifts']
+    morning = (7 * 60 + 15) * 60
+    assert morning in section['defaults']
+    if not default_late:
+        evening = [16 * 3600, 19 * 3600]
+        ok(manager.put(path, json={'work_date': DAY, 'late_shifts': evening}))
+        request.addfinalizer(lambda: ok(manager.put(path, json={'work_date': DAY, 'late_shifts': section['selected']})))
+        assert ok(manager.get(path))['late_shifts']['selected'] == evening
+    else:
+        assert section['selected'] is None
     incoming = next(p for p in board(manager)['day']['persons'] if p['state'] == 'onpost')
     act(manager, action='shift', pid=incoming['pid'], start='07:15', end='20:00')
     pid = ready(manager)
     p = find(board(manager), pid)
+    if default_late:
+        assert p['assign']['kind'] == 'vacancy'
+        return
     assert p['assign']['kind'] == 'off'
     target = p['assign']['target']
     result = act(manager, action='depart', pid=pid, expected_line=p['assign']['line'], confirmation_token=p['confirmationTokens']['depart'])

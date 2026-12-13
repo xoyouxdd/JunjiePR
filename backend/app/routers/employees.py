@@ -65,12 +65,16 @@ def save_temporary_recognizer(employee_id: int, payload: dict, request: Request,
     invalidate_data_caches()
     return result
 
-LOA_REGISTRAR_ROLE_CODES = {"TA_GSM", "GSM", "AM", "OM", "HR_CIRCLE"}
+LOA_REGISTRAR_ROLE_CODES = {"ADMIN", "TA_GSM", "GSM", "AM", "OM", "HR_CIRCLE"}
 
 
 def checked_period_type(user: V2User, value: str) -> str:
     if not isinstance(value, str) or value not in {"LOA", "STA"}:
         raise HTTPException(400, "请选择 LOA 或 STA")
+    if user.base_role.code == "ADMIN":
+        if not user.delegated(value.lower()):
+            raise HTTPException(403, "未开通此登记权限")
+        return value
     if value == "STA" and (user.base_role.code != "HR_CIRCLE" or "LOA_REGISTER" not in user.permissions):
         raise HTTPException(403, "仅景点圈HR可以登记或查看STA")
     return value
@@ -78,12 +82,12 @@ def checked_period_type(user: V2User, value: str) -> str:
 
 def ensure_employee_number_change_target(db: Session, user: V2User, employee: Employee, role: Role | None = None) -> Role:
     """Apply the employee-number migration scope without changing org data."""
-    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN"}:
+    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN", "ADMIN"}:
         raise HTTPException(403, "仅景点圈HR和最高管理员可以变更员工号")
     target_role = role or role_at(db, employee.id)
     if not target_role:
         raise HTTPException(400, "该员工当前没有有效角色")
-    if target_role.code in {"HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
+    if target_role.code in {"ADMIN", "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
         raise HTTPException(403, "HR和最高管理员账号不能在此处变更员工号")
     ensure_scoped_hr_employee(db, user, employee)
     if user.role.code == SCOPED_HR_ROLE_CODE and target_role.code not in CIRCLE_HR_MANAGED_ROLE_CODES:
@@ -102,11 +106,10 @@ def employee_payload(db: Session, employee: Employee) -> dict:
 
 @router.get("/frontline-employees")
 def frontline_employees(db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    if not ({"EMPLOYEE_ADD", "SICK_REGISTER", "DEDUCTION_ALL", "DEDUCTION_DIRECT"} & user.permissions):
+    if not ({"EMPLOYEE_ADD", "SICK_REGISTER", "DEDUCTION_ALL", "DEDUCTION_DIRECT"} & user.permissions) and user.role.code != "ADMIN":
         raise HTTPException(403, "没有权限查询CM/TR")
     allowed = scoped_hr_attraction_ids(db, user)
-    attraction_id = next(iter(allowed)) if allowed else None
-    return search_employee_targets(db, attraction_id=attraction_id, limit=500)["items"]
+    return search_employee_targets(db, allowed_circles=allowed, limit=500)["items"]
 
 
 def supervisor_targets(db: Session, user: V2User, usage: str, keyword: str, attraction_id: int | None, limit: int) -> dict:
@@ -141,6 +144,12 @@ def employee_targets(
     user: V2User = Depends(current_user),
     scope: str = "frontline",
 ):
+    if user.base_role.code == "ADMIN":
+        feature = {"recognition":"plus","deduction":"minus","circle_transfer":"transfer"}.get(usage,usage)
+        if not user.delegated(feature):
+            raise HTTPException(403, "无此查询权限")
+        if attraction_id is not None:
+            ensure_scoped_hr_attraction(db, user, attraction_id)
     if scope == "supervisor":
         return supervisor_targets(db, user, usage, keyword, attraction_id, limit)
     required = EMPLOYEE_TARGET_PERMISSIONS.get(usage)
@@ -149,7 +158,7 @@ def employee_targets(
     if not (required & user.permissions):
         raise HTTPException(403, "没有对应的员工登记权限")
     if usage == "poc":
-        if user.role.code not in {"TA_GSM", "GSM", "AM", "OM"}:
+        if user.role.code not in {"TA_GSM", "GSM", "AM", "OM", "ADMIN"}:
             raise HTTPException(403, "仅TA GSM、GSM、AM、OM可以查询POC被认可员工")
         value = like_escaped_pattern(employee_number(keyword))
         query = db.query(Employee).join(UserAccount, UserAccount.employee_id == Employee.id).filter(
@@ -181,12 +190,14 @@ def employee_targets(
         )
         if attraction_id is not None:
             query = query.filter(Employee.attraction_id == attraction_id)
-        if period_type == "STA":
+        if (period_type == "STA" or user.base_role.code == "ADMIN") and scoped_hr_attraction_ids(db, user) is not None:
             query = query.filter(Employee.attraction_id.in_(scoped_hr_attraction_ids(db, user) or set()))
         model = SCORE_EXCLUSION_MODELS[period_type]
         rows = []
         for item in query.order_by(Employee.name, Employee.employee_no).limit(max(1, min(limit, 50)) * 2).all():
             role = role_at(db, item.id)
+            if role and role.code == "ADMIN":
+                continue
             circle = db.get(Attraction, item.attraction_id) if item.attraction_id else None
             active_loa = (
                 db.query(model)
@@ -215,10 +226,10 @@ def employee_targets(
         circle = db.get(Attraction, attraction_id)
         if not circle or not circle.active or not circle.employee_circle:
             raise HTTPException(400, "请选择有效员工景点圈")
-    elif not global_target_search:
+    elif not global_target_search and user.base_role.code != "ADMIN":
         allowed = scoped_hr_attraction_ids(db, user)
         attraction_id = next(iter(allowed)) if allowed else None
-    if not global_target_search:
+    if not global_target_search and user.base_role.code != "ADMIN":
         ensure_scoped_hr_attraction(db, user, attraction_id)
     result = search_employee_targets(
         db,
@@ -227,6 +238,7 @@ def employee_targets(
         limit=max(1, min(limit, 50)),
         include_intern=usage == "deduction",
         require_active_circle=cross_circle_performance,
+        allowed_circles=user.admin_circles if user.base_role.code == "ADMIN" else None,
     )
     result["search_scope"] = "全部景点圈在职CM/TR（请输入姓名或员工号）" if global_target_search else "本景点圈在职CM/TR"
     return result
@@ -257,7 +269,7 @@ def _list_score_periods(db: Session, user: V2User, month: str | None, period_typ
     checked_period_type(user, period_type)
     model = SCORE_EXCLUSION_MODELS[period_type]
     query = db.query(model).filter(model.status != "cancelled")
-    if period_type == "STA":
+    if (period_type == "STA" or user.base_role.code == "ADMIN") and scoped_hr_attraction_ids(db, user) is not None:
         query = query.join(Employee, Employee.id == model.employee_id).filter(
             Employee.attraction_id.in_(scoped_hr_attraction_ids(db, user) or set()))
     if month:
@@ -290,7 +302,10 @@ def _score_period_target(db, user, employee_id, kind, *, require_active=True):
     employee = db.get(Employee, employee_id)
     if not employee or (require_active and not employee.is_active):
         raise HTTPException(400, "请选择在职员工")
-    if kind == "STA":
+    role = base_role_at(db, employee.id)
+    if role and role.code == "ADMIN":
+        raise HTTPException(403, "ADMIN 不参与考勤")
+    if kind == "STA" or user.base_role.code == "ADMIN":
         ensure_scoped_hr_employee(db, user, employee)
     if employee.id == user.id:
         raise HTTPException(403, f"不能操作本人的{kind}")
@@ -446,9 +461,11 @@ async def import_employees(request: Request, workbook: UploadFile = File(...), p
     try:
         if not preview:
             reserve_writer(db)
+        if not preview and user.role.code == "ADMIN":
+            user = revalidate_user(db, request)
         allowed = scoped_hr_attraction_ids(db, user)
         roles = {r.code:r for r in db.query(Role).all()}
-        allowed_roles = set(roles) if "SYSTEM_ADMIN" in user.permissions else CIRCLE_HR_MANAGED_ROLE_CODES
+        allowed_roles = (set(roles) - {"ADMIN"}) if "SYSTEM_ADMIN" in user.permissions else CIRCLE_HR_MANAGED_ROLE_CODES
         try:
             selections=json.loads(decisions) if decisions else None
         except (ValueError,TypeError) as exc:
@@ -507,6 +524,8 @@ async def import_employees(request: Request, workbook: UploadFile = File(...), p
 def create_employee(payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
     try:
         reserve_writer(db)
+        if user.role.code == "ADMIN":
+            user = revalidate_user(db, request)
         return _create_employee(payload, request, db, user)
     except IntegrityError as exc:
         db.rollback()
@@ -526,6 +545,11 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
         raise HTTPException(400, "员工号、姓名和角色必填")
     if len(employee_no) != 7 or not employee_no.isascii() or not employee_no.isdigit():
         raise HTTPException(400, "员工号必须为7位纯数字")
+    if role.code == "ADMIN":
+        from app.routers.admin_accounts import highest
+        highest(user)
+        if payload.get("ends_on") or payload.get("starts_on") or payload.get("return_role_code"):
+            raise HTTPException(400, "ADMIN 只能按当日永久本职创建")
     ensure_hr_role_allowed(user, role.code)
     aliases = employee_number_aliases(employee_no)
     existing = db.query(Employee).filter(Employee.employee_no.in_(aliases)).first()
@@ -535,6 +559,8 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
     ensure_scoped_hr_attraction(db, user, attraction_id)
     from app.rotation.temporary import pending, adopt
     temporary = pending(db,employee_no,name,attraction_id)
+    if temporary and role.code == "ADMIN":
+        raise HTTPException(409, "该工号仍有轮岗身份，请先处理班表")
     rehire = bool(existing)
     reviewed = payload.get("identity_review")
     if not rehire:
@@ -572,6 +598,8 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
     ends_on = str(payload.get("ends_on") or "").strip() or None
     return_role = db.query(Role).filter(Role.code == str(payload.get("return_role_code") or "")).first() if ends_on else None
     if ends_on:
+        if return_role and return_role.code == "ADMIN":
+            raise HTTPException(403, "不能自动恢复为 ADMIN")
         if not return_role:
             raise HTTPException(400, "临时角色必须选择有效的到期恢复角色")
         ensure_hr_role_allowed(user, return_role.code, "到期恢复角色")
@@ -605,6 +633,9 @@ def _create_employee(payload: dict, request: Request, db: Session, user: V2User)
     )
     db.add(account)
     db.flush()
+    if role.code == "ADMIN":
+        from app.routers.admin_accounts import provision
+        provision(db, request, user, employee, payload)
     expire_accounts(db, employee.id)
     write_audit(db, user.employee, "重新入职注册" if rehire else "新建员工", "employee", employee.id,
                 before={"previous_deleted_at": previous_deleted_at} if rehire else None,
@@ -657,7 +688,7 @@ def list_employee_account_changes(before_id: int | None = None, db: Session = De
     allowed = scoped_hr_attraction_ids(db, user)
     if allowed is not None:
         query = query.filter(model.attraction_id.in_(allowed))
-    elif user.role.code not in {"HR_ADMIN", "SYSTEM_ADMIN"}:
+    elif user.role.code not in {"HR_ADMIN", "SYSTEM_ADMIN", "ADMIN"}:
         return {"items": []}
     if user.role.code == "HR_ADMIN":
         query = query.filter(model.kind == "creation")
@@ -700,7 +731,7 @@ def employee_number_targets(
     user: V2User = Depends(require_permissions("HR_MANAGE")),
 ):
     """Search current or historic employee numbers without exposing HR accounts."""
-    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN"}:
+    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN", "ADMIN"}:
         raise HTTPException(403, "仅景点圈HR和最高管理员可以变更员工号")
     normalized = employee_number(keyword)
     if not normalized:
@@ -833,6 +864,8 @@ def change_employee_number(
 def update_employee(employee_id: int, payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
     try:
         reserve_writer(db)
+        if user.role.code == "ADMIN":
+            user = revalidate_user(db, request)
         result = _update_employee(employee_id, payload, request, db, user)
     except Exception:
         # LOA and the surrounding employee/account/group changes are one unit.
@@ -849,6 +882,36 @@ def _update_employee(employee_id: int, payload: dict, request: Request, db: Sess
     ensure_scoped_hr_employee(db, user, employee)
     existing_role = role_at(db, employee.id)
     existing_base_role = base_role_at(db, employee.id)
+    if existing_base_role and existing_base_role.code == "ADMIN":
+        raise HTTPException(403, "请在景点圈HR账号中管理 ADMIN")
+    if user.base_role.code == "ADMIN":
+        if not existing_base_role or existing_base_role.code not in CIRCLE_HR_MANAGED_ROLE_CODES:
+            raise HTTPException(403, "不可修改管理账号")
+        allowed = {"reason"}
+        if user.delegated("edit"):
+            allowed.update(("name", "role_code", "role_ends_on", "return_role_code", "employee_type", "internship_ends_on", "attraction_id"))
+        if user.delegated("groups"):
+            allowed.add("group_id")
+        if user.delegated("status"):
+            allowed.update(("account_enabled", "employment_status", "is_active"))
+        if user.delegated("loa"):
+            allowed.add("loa_start_date")
+        if payload.get("employment_status") and not user.delegated("loa") and (
+                payload.get("employment_status") == "loa" or loa_commands.current_open_period(db, employee.id)):
+            raise HTTPException(403, "未获得 LOA 登记权限")
+        if set(payload) - allowed:
+            raise HTTPException(403, "包含未授权的员工修改项")
+    if payload.get("role_code") == "ADMIN":
+        from app.routers.admin_accounts import provision
+        from app.access_policy import REGULAR_ACCOUNT_ROLE_CODES
+        if not existing_base_role or existing_base_role.code not in REGULAR_ACCOUNT_ROLE_CODES or payload.get("role_ends_on"):
+            raise HTTPException(403, "仅常规员工可转换为 ADMIN 本职")
+        if any(loa_commands.current_open_period(db, employee.id, kind) for kind in ("LOA","STA")):
+            raise HTTPException(409, "请先核对未结束的 LOA 或 STA，再转换 ADMIN")
+        if payload.get("employment_status", "active") != "active" or payload.get("is_active") is False:
+            raise HTTPException(400, "请先确认员工在职状态")
+        provision(db, request, user, employee, payload, conversion=True)
+        payload = dict(payload, group_id=None)
     if existing_role and existing_role.code not in CIRCLE_HR_MANAGED_ROLE_CODES and "SYSTEM_ADMIN" not in user.permissions:
         raise HTTPException(403, "景点圈HR只能编辑LEAD及以下员工")
     before = employee_payload(db, employee)

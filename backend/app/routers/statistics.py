@@ -334,7 +334,7 @@ def pr_rankings(
         return pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by, keyword,
                                   page, page_size, attraction_id, population,
                                   supervisor_details_for=supervisor_details_for)
-    cache_key = (user.id, tuple(sorted(user.role_codes)), start_date, end_date, category, subtype_id, sort_by, keyword.strip(), page, page_size, attraction_id, population)
+    cache_key = (user.id, tuple(sorted(user.role_codes)), user.admin_revision, start_date, end_date, category, subtype_id, sort_by, keyword.strip(), page, page_size, attraction_id, population)
     with _pr_ranking_cache_lock:
         now = monotonic()
         cached = _pr_ranking_response_cache.get(cache_key)
@@ -359,7 +359,7 @@ def export_pr_rankings_route(
 
 
 def require_rankings_export(user: V2User) -> None:
-    if user.role.code not in {"GSM", "AM", "OM", "HR_CIRCLE"}:
+    if user.role.code not in {"GSM", "AM", "OM", "HR_CIRCLE"} and not user.delegated("rank_export"):
         raise HTTPException(403, "当前角色仅支持查询PR排名，不能导出景点圈数据")
 
 
@@ -401,7 +401,7 @@ def export_pr_rankings(
 def statistics(month: str, attraction_id: int | None = None, keyword: str | None = None, title: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("DATA_VIEW", "DATA_EXPORT")), issuer_keyword: str = "", issuer_population: str = "frontline"):
     from app.services.recognition_rates import RECOGNITION_RATE_VIEW_ROLES, monthly_recognition_rates
 
-    cache_key = (user.id, tuple(sorted(user.role_codes)), month, attraction_id, (keyword or "").strip(), (title or "").strip().upper(), issuer_keyword.strip(), issuer_population)
+    cache_key = (user.id, tuple(sorted(user.role_codes)), user.admin_revision, month, attraction_id, (keyword or "").strip(), (title or "").strip().upper(), issuer_keyword.strip(), issuer_population)
     with _statistics_cache_lock:
         now = monotonic()
         cached = _statistics_response_cache.get(cache_key)
@@ -431,7 +431,7 @@ def statistics_trend_payload(db: Session, end_month: str, months: int, attractio
 
 @router.get("/statistics/trend")
 def statistics_trend(month: str, months: int = TREND_DEFAULT_MONTHS, attraction_id: int | None = None, title: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("DATA_VIEW", "DATA_EXPORT"))):
-    cache_key = ("trend", user.id, tuple(sorted(user.role_codes)), month, months, attraction_id, (title or "").strip().upper())
+    cache_key = ("trend", user.id, tuple(sorted(user.role_codes)), user.admin_revision, month, months, attraction_id, (title or "").strip().upper())
     with _statistics_cache_lock:
         now = monotonic()
         cached = _statistics_response_cache.get(cache_key)

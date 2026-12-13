@@ -139,6 +139,8 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 
 
 def can_manage_screen_accounts(db: Session, user: V2User) -> bool:
+    if not user.rotation_temporary and user.base_role.code == "ADMIN":
+        return user.delegated("screen") and (user.admin_circles is None or rotation_attraction_id(db) in user.admin_circles)
     if user.rotation_temporary or user.base_role.code != "GSM":
         return False
     attraction_id = rotation_attraction_id(db)

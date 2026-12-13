@@ -17,7 +17,7 @@ def is_regular(user: V2User) -> bool:
 
 
 def can_dispatch(user: V2User) -> bool:
-    return is_regular(user) and any(role.active and role.code in OPERATOR_ROLES for role in (user.base_role, *user.duty_roles))
+    return is_regular(user) and (user.delegated("dispatch", "stock") or any(role.active and role.code in OPERATOR_ROLES for role in (user.base_role, *user.duty_roles)))
 
 
 def can_assign(user: V2User) -> bool:
@@ -25,7 +25,7 @@ def can_assign(user: V2User) -> bool:
 
 
 def can_access(user: V2User) -> bool:
-    return can_assign(user) or can_dispatch(user)
+    return can_assign(user) or can_dispatch(user) or (is_regular(user) and user.delegated("inventory", "stock_export"))
 
 
 def eligible_people(db: Session, people: list[Employee]) -> list[Employee]:
@@ -50,6 +50,8 @@ def manager_people(db: Session) -> list[Employee]:
 
 
 def is_manager(db: Session, user: V2User) -> bool:
+    if user.delegated("stock"):
+        return True
     if not can_dispatch(user) or db.get(WarehouseOwner, user.id) is None:
         return False
     return bool(eligible_people(db, active_people(db).filter(Employee.id == user.id).all()))

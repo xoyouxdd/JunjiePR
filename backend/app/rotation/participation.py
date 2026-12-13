@@ -18,7 +18,7 @@ class RosterIdentity(Base):
     metadata_json: Mapped[str] = mapped_column(Text)
 
 
-def account_issues(db, employee):
+def account_issues(db, employee, *, rotation=True):
     from app.services.employee_types import is_due
     from app.services.identity import base_role_at
     account=db.query(UserAccount).filter_by(employee_id=employee.id).first()
@@ -28,7 +28,10 @@ def account_issues(db, employee):
     if not account: issues.append('无登录账号')
     elif not account.enabled: issues.append('账号停用')
     if is_due(employee.employee_type,employee.internship_ends_on): issues.append('实习已到期')
-    if account and not base_role_at(db,employee.id): issues.append('未配置有效角色')
+    role = base_role_at(db,employee.id) if account else None
+    if rotation and role and role.code == 'ADMIN':
+        raise HTTPException(403, 'ADMIN 不参与轮岗，请从班表移除')
+    if account and not role: issues.append('未配置有效角色')
     return issues,account
 
 

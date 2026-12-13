@@ -26,6 +26,7 @@ from app.database.connection import get_db
 from app.v2_models import Attraction, Employee, EmployeeLOAPeriod, SickLeaveRecord
 from app.services.attendance import recalculate_attendance
 from app.services.identity import role_at
+from app.v2_models import AdminGrant
 from app.services.audit import write_audit
 from app.http_utils import client_ip
 from app.month_closure import ensure_month_open
@@ -258,6 +259,8 @@ def _matching_employee(db, number):
     rows = db.query(Employee).filter(Employee.employee_no.in_(employee_number_aliases(number))).limit(2).all()
     if len(rows) > 1:
         raise HTTPException(409, '员工号对应多个档案，请先处理重复工号')
+    if rows and db.get(AdminGrant, rows[0].id):
+        return None
     return rows[0] if rows else None
 
 
@@ -473,11 +476,13 @@ def single_sick_leave_targets(
         return {"items": [], "total": 0, "limit": limit}
     pattern = like_escaped_pattern(keyword)
     query = db.query(Employee).filter(
-        Employee.is_active.is_(True),
+        Employee.is_active.is_(True), ~Employee.id.in_(db.query(AdminGrant.employee_id)),
         or_(Employee.name.like(pattern, escape="\\"), Employee.employee_no.like(pattern, escape="\\")),
     )
     if attraction_id is not None:
         query = query.filter(Employee.attraction_id == attraction_id)
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+        query = query.filter(Employee.attraction_id.in_(user.admin_circles))
     total = query.count()
     employees = query.order_by(
         case((Employee.employee_no == keyword, 0), (Employee.name == keyword, 1), else_=2),
@@ -542,6 +547,10 @@ def create_single_sick_leave(
         if end > start and not rest_day_confirmed:
             raise HTTPException(409, detail={"code": "SICK_LEAVE_REST_DAY_CONFIRMATION_REQUIRED", "message": "请确认病假天数中不含演职人员本休"})
         employee = db.get(Employee, employee_id)
+        if db.get(AdminGrant, employee_id):
+            raise HTTPException(403, "ADMIN 不参与考勤")
+        if user.base_role.code == "ADMIN":
+            ensure_scoped_hr_employee(db, user, employee)
         month = start.strftime("%Y-%m")
         ensure_month_open(db, month, employee.attraction_id, "登记单人病假")
         period = db.query(EmployeeLOAPeriod).filter(

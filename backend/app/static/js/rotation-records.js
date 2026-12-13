@@ -11,7 +11,7 @@ const EVENT_NAME = {
   draft_set:'调整预排站位',draft_role:'修改预排角色',draft_post:'调整预排岗位',draft_rename_post:'预排岗位改名',
   post_transfer:'跨线移岗',post_create:'新建岗位',post_delete:'删除岗位',draft_post_create:'预排新建岗位',draft_post_delete:'预排删除岗位',
   batch_check_in:'班前签到',correct_check_in:'补记已到',
-  draft_fill_spares: '补齐备用岗位',draft_line:'预排线路启停',opening_tr:'指定早班 TR',
+  draft_fill_spares: '补齐备用岗位',draft_line:'预排线路启停',opening_tr:'指定早班 TR',opening_op:'调整早班 OP / TR',
   workflow_checkpoint:'操作恢复点',workflow_restore:'恢复线路上一步',rename_post:'岗位改名',hold101:'101定岗',resume101:'取消101定岗',delete_day_note:'删除当日备注',exception_report:'异常处理原因',forecast_timeout:'上岗超时',task_timeout:'任务超时',task_transfer:'任务转接',task_refresh:'任务刷新',
   force_place:'强制安排上岗',entry_group:'整组上岗',entry_ready:'本人确认到位',entry_solo:'调整单人上岗',entry_adjust:'调整协同组合',entry_return:'本人到场重新领取安排',
   post_hold:'设置持续定岗',post_resume:'结束定岗', publish: '发布', crew_start: '开园上岗', push: '推岗进线', push7: '推 7 点', chain_out: '推下班/推出圈', pushed_off: '下线', pushed_out: '被推出',
@@ -82,6 +82,7 @@ function detailText(item) {
     if(previous)parts.push('此前为'+previous);
   }
   if(item.type==='draft_close'&&d.after)parts.push([d.before,d.after].filter(Boolean).join(' → '));
+  if(item.type==='opening_op'||item.type==='opening_tr')parts.push((d.before||'未标记')+' → '+(d.duty||'未标记'));
   if(item.type==='draft_role'){
     const roles={rotation:'轮岗',op:'OP',excluded:'不轮岗'};
     parts.push([roles[d.before],roles[d.after]].filter(Boolean).join(' → '));
@@ -119,7 +120,7 @@ function detailText(item) {
 }
 
 
-const recordSections={events:'当日流水',accounts:'账号操作',exceptions:'异常名单',history:'人员轨迹'};
+const recordSections={events:'当日流水',posts:'岗位交接',accounts:'账号操作',exceptions:'异常名单',history:'人员轨迹'};
 const exceptionStatus={pending:'待处理',reported:'已汇报待处理',self_resolved:'本人已恢复',manager_resolved:'现场已处理',unknown:'处理结果未记录'};
 const recordPageSize=30;
 const recordPage={
@@ -165,7 +166,7 @@ function mountRotationRecords(host){
 }
 function renderRecordSection(){
   const R=recordPage,isHistory=R.section==='history',account=R.section==='accounts',exceptions=R.section==='exceptions';
-  const picker=isHistory?'':recordPickerView({id:'recordFilter',label:account?'操作人':exceptions?'异常人员':'涉及人员',selected:R.filter,
+  const picker=isHistory||R.section==='posts'?'':recordPickerView({id:'recordFilter',label:account?'操作人':exceptions?'异常人员':'涉及人员',selected:R.filter,
     placeholder:account?'输入操作人姓名或账号':'输入员工姓名或工号'});
   R.host.innerHTML=`<section class="rr-header">
     <div class="rr-title"><h1>轮岗记录</h1>${isHistory?'':`<div class="rr-date">${account?'':`<label>工作日<input type="date" id="logDate" value="${esc(R.day)}"></label>`}<button type="button" class="secondary" id="logLoad">刷新记录</button></div>`}</div>
@@ -180,6 +181,7 @@ function renderRecordSection(){
     };
   });
   if(isHistory){renderRecordHistory();return;}
+  if(R.section==='posts'){mountPostHistory(R);return;}
   R.picker=bindRecordPicker(R.host.querySelector('#recordFilterPicker'),{
     search:async(q,signal)=>{
       if(account)return recordActorChoices('',q,signal);
@@ -204,6 +206,170 @@ function renderRecordSection(){
   if(exceptions)R.host.querySelector('[data-record-status]').onchange=event=>{R.status=event.target.value;loadRecordPage();};
   void loadRecordPage();
 }
+// WebKit can expose a valid time string while valueAsNumber is NaN.
+function postInputMinutes(value){
+  const [hours,minutes,seconds=0]=value.split(':').map(Number);
+  return hours*60+minutes+seconds/60;
+}
+function postClock(minutes){
+  const seconds=Math.round(minutes*60);
+  const parts=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60];
+  return parts.map(n=>String(n).padStart(2,'0')).join(':');
+}
+
+function postCells(row,asOf){
+  const finish=row.ongoing?asOf:row.end;
+  const duration=row.known&&finish!=null?postClock(finish-row.start):'未知';
+  const entry=(row.renamed?'更名 ':row.known?'':'记录起 ')+postClock(row.start);
+  let leave=row.ongoing?'在岗中':'离岗未知';
+  if(row.end!=null)leave=(row.renamedEnd?'更名 ':'')+postClock(row.end);
+  if(row.instant)leave='同秒转出';
+  return [row.name,entry,leave,duration];
+}
+
+function mountPostHistory(R){
+  const form=R.host.querySelector('.rr-toolbar');
+  const result=R.host.querySelector('[data-record-result]');
+  const date=R.host.querySelector('#logDate');
+  const load=R.host.querySelector('#logLoad');
+  load.textContent='查询交接';
+  date.required=true;
+  form.classList.add('rr-post-filters');
+  form.innerHTML=`
+    <label>线路<select data-line></select></label>
+    <label>查询方式<select data-mode><option value="range">按时段</option><option value="point">按时点</option></select></label>
+    <label><span data-caption>开始时间</span><input type="time" step="1" data-start></label>
+    <label data-end-field>结束时间<input type="time" step="1" data-end></label>
+    <button type="button" class="secondary" data-clear>全天</button>
+    <button type="button" class="primary" data-export disabled>导出 PDF</button>
+    <details data-choices><summary>全部岗位</summary><button type="button" class="secondary" data-all>全部岗位</button><div data-options></div></details>
+    <p class="field-hint">第一岗点击上岗后，系统会更新沿线岗位。时间按系统生效记录显示，现场走动和交接会有时间差。时长按本次完整在岗时间计算，更名时分段。</p>`;
+  const field=name=>form.querySelector('[data-'+name+']');
+  const line=field('line'), mode=field('mode'), start=field('start'), end=field('end');
+  const download=field('export'), choices=field('choices'), options=field('options');
+  let data=null, report=null;
+  const selected=new Set();
+  const label=row=>row.line+' · '+row.post;
+  const compare=(a,b)=>a.localeCompare(b,'zh-CN',{numeric:true});
+  function updatePosts(){
+    const labels=[...new Set(data.rows.filter(row=>!line.value||row.line===line.value).map(label))].sort(compare);
+    for(const value of selected)if(!labels.includes(value))selected.delete(value);
+    options.innerHTML=labels.map(value=>`<label><input type="checkbox" value="${esc(value)}" ${selected.has(value)?'checked':''}>${esc(value)}</label>`).join('');
+    choices.hidden=!labels.length;
+    display();
+  }
+  function display(){
+    const point=mode.value==='point';
+    field('caption').textContent=point?'查询时间':'开始时间';
+    field('end-field').hidden=point;
+    choices.querySelector('summary').textContent=selected.size?[...selected].join('、'):'全部岗位（可多选）';
+    download.disabled=true;
+    report=null;
+    if(!data)return;
+    const from=start.value?postInputMinutes(start.value):0;
+    const until=point?from:end.value?postInputMinutes(end.value):Infinity;
+    if(point&&!start.value){result.textContent='请输入要查询的具体时间';return;}
+    if(!point&&from>=until){result.textContent='结束时间需晚于开始时间';return;}
+    const groups=new Map();
+    for(const row of data.rows){
+      if(line.value&&line.value!==row.line)continue;
+      const name=label(row);
+      if(selected.size&&!selected.has(name))continue;
+      if(row.start>until||row.cutoff<=from)continue;
+      if(row.instant){
+        if(point||row.start<from)continue;
+      }else{
+        const lastSeen=row.ongoing?data.asOf:row.lastSeen;
+        if(row.end!=null?row.end<=from:lastSeen<from)continue;
+      }
+      if(!groups.has(name))groups.set(name,[]);
+      groups.get(name).push(row);
+    }
+    const warning=data.incomplete?'部分记录缺失、时间回退或日志与快照不一致，请核实。':'';
+    const range=point?postClock(from):[start.value||'当天开始',end.value||'当天结束'].join(' 至 ');
+    const title=R.day+'  '+range+(data.asOf==null?'':' · 查询至 '+postClock(data.asOf));
+    const sections=[...groups].sort(([a],[b])=>compare(a,b)).map(([name,rows])=>({
+      name,rows:rows.map(row=>({pid:row.pid,cells:postCells(row,data.asOf)}))
+    }));
+    const headers=['在岗人员','接岗','推出 / 离岗','在岗时长'];
+    const tables=sections.map(section=>{
+      const body=section.rows.map(({pid,cells})=>`<tr>${cells.map((value,index)=>
+        `<td>${esc(value)}${index===0?`<small>${esc(pid)}</small>`:''}</td>`).join('')}</tr>`).join('');
+      return `<section><h3>${esc(section.name)}</h3><table class="rr-post-table"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></section>`;
+    }).join('');
+    const empty=data.rows.length?'所选范围内暂无交接记录':'当天暂无岗位快照';
+    result.innerHTML=`${warning?`<p role="alert">${warning}</p>`:''}
+      <p class="field-hint">${esc(title)} · ${point?'交接时刻显示接班人':'含开始时已在岗和结束时接岗人员，同秒转出不计在岗'}</p>
+      <div class="rr-post-groups">${tables||`<p>${empty}</p>`}</div>`;
+    report={title,sections,headers,warning};
+    download.disabled=!sections.length;
+  }
+  function reset(){
+    data=report=null;
+    download.disabled=choices.hidden=line.disabled=true;
+    selected.clear();
+    options.replaceChildren();
+    line.replaceChildren(new Option('全部线路',''));
+    result.textContent='选择工作日后点击「查询交接」，即可筛选线路、岗位和时段。';
+  }
+  reset();
+  date.onchange=()=>{
+    stopRecordRead();
+    load.disabled=false;
+    if(!date.value)date.value=R.day;
+    R.day=date.value;
+    R.followWorkday=false;
+    reset();
+  };
+  load.onclick=async()=>{
+    if(!date.reportValidity())return;
+    const controller=new AbortController();
+    R.request=controller;
+    load.disabled=download.disabled=line.disabled=choices.hidden=true;
+    data=report=null;
+    result.textContent='正在读取当日交接记录…';
+    try{
+      const records=await rtApi('/api/rotation-board/records/posts?date='+encodeURIComponent(date.value),
+        {signal:controller.signal,preserveBoardOnForbidden:true,timeoutMs:35000});
+      if(R.request!==controller)return;
+      data=records;
+      const current=line.value;
+      const lines=[...new Set(data.rows.map(row=>row.line))].sort(compare);
+      line.replaceChildren(new Option('全部线路',''),...lines.map(value=>new Option(value,value)));
+      if(lines.includes(current))line.value=current;
+      line.disabled=false;
+      updatePosts();
+    }catch(error){
+      if(R.request===controller)result.textContent=error.message;
+    }finally{
+      if(R.request===controller){R.request=null;load.disabled=false;}
+    }
+  };
+  line.onchange=updatePosts;
+  options.onchange=event=>{
+    const input=event.target;
+    if(input.checked)selected.add(input.value);
+    else selected.delete(input.value);
+    display();
+  };
+  field('all').onclick=()=>{selected.clear();updatePosts();};
+  mode.onchange=start.onchange=end.onchange=display;
+  start.oninput=end.oninput=display;
+  field('clear').onclick=()=>{mode.value='range';start.value=end.value='';display();};
+  download.onclick=async()=>{
+    const current=report;
+    download.disabled=true;
+    try{
+      await loadRotationRecordAsset('rotation-post-pdf.js');
+      if(current===report&&form.isConnected)await downloadPostPdf(current,R.day,()=>current===report&&form.isConnected);
+    }catch(error){
+      toast('PDF 导出失败，请重试',true);
+    }finally{
+      if(current===report)download.disabled=false;
+    }
+  };
+}
+
 function loadRecordPage(starts=[null]){
   recordPage.pendingRead=readRecordPage(starts);
   return recordPage.pendingRead;

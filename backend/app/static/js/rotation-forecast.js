@@ -94,7 +94,7 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
       +(p?.preparing?'<span class="rt-badge prep">'+preparingText(p.preparing)+'</span>':'')
       +(post.hold||post.plannedHold?`<span class="rt-badge post-hold">${post.hold?'定岗':'预予定岗'}</span>`:'');
     const addNotice=p&&addTime?`<span class="rt-badge prep">待加 ${esc(addTime)}</span>`:'';
-    const rowClass=`rt-post${post.open?'':' closed'}${adding?' pending-add':''}${p?.preparing?' prep':''}${batch?' rt-batch-on-post':''}${continued?' rt-batch-continued':''}${marker?.phase==='fixed'?' rt-mode101-fixed':''}${screen?'':' rt-post-compact'}`;
+    const rowClass=`rt-post${post.open?'':' closed'}${status==='未开岗'&&!p?' rt-unopened':''}${adding?' pending-add':''}${p?.preparing?' prep':''}${batch?' rt-batch-on-post':''}${continued?' rt-batch-continued':''}${marker?.phase==='fixed'?' rt-mode101-fixed':''}${screen?'':' rt-post-compact'}`;
     const rowAttrs=viewOnly?'':`data-f-slot="${esc(L.id)}#${i}" data-f-slot-key="${esc(post.key)}"`;
     const modeDrag=marker?.phase==='fixed'&&!post.hold&&p?.state==='onpost'?drag:'';
     const workerAttrs=modeControl?` type="button" data-mode101-post="${esc(post.key)}"${modeDrag}`:manage&&p?` type="button" data-f-person="${esc(p.pid)}"${drag}`:'';
@@ -413,6 +413,7 @@ function forecastPersonActions(p,day){
   if(forecastPhoneBoard()&&!p.postHold){
     actions.push(['exchange','交换人员'],['place','安排到岗位']);
   }
+  if(typeof boardOpeningEditor==='function'&&me.capabilities.can_manage&&(p.opDuty||p.role==='op'&&[300,315].includes(p.start)))compact.push(['opening_op','调整 OP / TR']);
   compact.push(['shift','修改当天班次']);
   if(p.state==='onpost'&&!p.postHold)compact.push(['post_hold','设置持续定岗']);
   if(!p.postHold&&!p.requestedExit&&!['done','sick','excluded'].includes(p.state)){
@@ -453,6 +454,7 @@ function forecastPerson(p){
     host.querySelectorAll('[data-f-operation]').forEach(button=>button.onclick=()=>{
       if(saving)return;
       const action=button.dataset.fOperation,base={action,pid:p.pid};
+      if(action==='opening_op')return void boardOpeningEditor(day,p.pid);
       if(action==='exchange'||action==='place')forecastChoosePlacement(p.pid,action==='exchange');
       else if(action==='resolve_exception')forecastException(p);
       else if(action==='shift')formBox('修改当天班次',forecastShiftFields(p.start,p.end),v=>forecastRun({...base,...v,start_day_offset:Number(v.start_day_offset)}));

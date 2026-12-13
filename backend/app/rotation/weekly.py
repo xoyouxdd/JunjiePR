@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import defer
 from app.database.connection import reserve_writer
-from app.rotation import service as S
+from app.rotation import opening_op, service as S
 from app.rotation.models import WeeklyEdition, WeeklyLease, WeeklyDayProjection
 from app.rotation.namespace import tables_for
 from app.rotation.roster import SICK_LEAVE_RE, WEEKLY_NON_SHIFT_MARKERS, classify, weekly_shift_match
@@ -47,6 +47,54 @@ def imported_cell(raw):
     if mark:
         value = (SICK_LEAVE_RE.sub('', value).replace('放休', '').strip() if shift else '')
     return {**EMPTY, 'shift': value, 'mark': mark}
+
+
+def allocate(db, day, cells, requests=None):
+    """Use the engine's eligibility and numbering rules without creating a draft."""
+    roster = {'days': {day: {pid: c['shift'] for pid,c in cells.items()}}, 'people': {}, 'weekly': cells}
+    people, _ = S.E.roster_people(day, roster, 0)
+    state = {'date': day, 'persons': people}
+    opening_op.seed(state, cells)
+    opening_op.prepare(db, state)
+    for pid, duty in (requests or {}).items():
+        if duty == '' and pid not in state['openingOp']:
+            # Leaving the early shift has already cleared the label.
+            continue
+        opening_op.adjust(db, state, pid, duty)
+    for pid, cell in cells.items():
+        cell.pop('opDuty', None)
+        cell.pop('opCleared', None)
+        if pid in state['openingOp']:
+            cell['opDuty'] = state['openingOp'][pid]
+            if pid in state.get('openingCleared', []):
+                cell['opCleared'] = '1'
+
+
+def initialize_duties(db, upload, parsed, dates):
+    weeks = defaultdict(dict)
+    for day in dates:
+        cells = {pid: imported_cell((raw or '')[:255]) for pid, raw in parsed['days'][day].items()}
+        allocate(db, day, cells)
+        early = {pid:c for pid,c in cells.items() if 'opDuty' in c}
+        if early:
+            weeks[anchor_for(upload, day)][day] = early
+            db.add(WeeklyDayProjection(upload_id=upload.id, work_date=day, cells=S._dumps(early)))
+    for anchor, overlay in weeks.items():
+        db.add(WeeklyEdition(upload_id=upload.id, anchor=anchor, revision=1, author=upload.uploaded_by_name,
+                             cells=S._dumps(overlay), changes='[]'))
+
+
+def hydrate(db, baseline, overlay):
+    # Also support imports and saved versions predating the OP fields.
+    days = defaultdict(dict)
+    for (day,pid), cell in baseline.items():
+        days[day][pid] = dict(overlay.get(day, {}).get(pid, cell))
+    for day, cells in days.items():
+        if not any('opDuty' in c for c in cells.values()):
+            allocate(db, day, cells)
+            for pid,c in cells.items():
+                if 'opDuty' in c:
+                    overlay.setdefault(day, {})[pid] = c
 
 
 def catalog(db, aid):
@@ -100,7 +148,9 @@ def read(db, aid, anchor):
     versions = editions(db, uid, anchor).options(defer(WeeklyEdition.cells)).order_by(WeeklyEdition.revision.desc()).all()
     overlay = json.loads(versions[0].cells) if versions else {}
     people = {}
-    for row in entries(db, item):
+    rows = entries(db, item)
+    hydrate(db, {(r.work_date,r.employee_no):imported_cell(r.cell_raw) for r in rows}, overlay)
+    for row in rows:
         p = people.setdefault(row.employee_no, {'name': row.name, 'type': row.person_type or '', 'cells': {}})
         p['cells'][row.work_date] = overlay.get(row.work_date, {}).get(row.employee_no, imported_cell(row.cell_raw))
     lease = db.query(WeeklyLease).filter_by(upload_id=uid, anchor=anchor).first()
@@ -234,6 +284,7 @@ def action(db, aid, anchor, body, user, actor, *, authorize=None, single_note=No
                 raise S.ConfirmationConflict('周班表版本已变化')
             overlay = json.loads(latest.cells) if latest else {}
             baseline = {(r.work_date,r.employee_no):imported_cell(r.cell_raw) for r in entries(db,item)}
+            hydrate(db, baseline, overlay)
             changes = body.get('changes')
             if single_note is not None:
                 day, pid = single_note['day'], single_note['pid']
@@ -247,10 +298,14 @@ def action(db, aid, anchor, body, user, actor, *, authorize=None, single_note=No
                 if not previous and not (restore==1 and revision<=100):
                     raise S.ActionError('该版本已过期')
                 old = json.loads(previous.cells) if previous else {}
+                hydrate(db, baseline, old)
                 changes = [dict(day=d,pid=p,cell=old.get(d,{}).get(p,c)) for (d,p),c in baseline.items()]
             if not isinstance(changes,list) or len(changes)>len(baseline):
                 raise S.ActionError('修改范围无效')
             seen, log, affected = set(), [], defaultdict(set)
+            requests = defaultdict(dict)
+            duty_changes = defaultdict(dict)
+            pending = defaultdict(dict)
             for change in changes:
                 if not isinstance(change,dict):
                     raise S.ActionError('修改格式无效')
@@ -259,18 +314,43 @@ def action(db, aid, anchor, body, user, actor, *, authorize=None, single_note=No
                     raise S.ActionError('日期或工号不在周表中，或重复提交')
                 seen.add(key)
                 before = overlay.get(day,{}).get(pid,baseline[key])
-                if change.get('cell')==before:
+                raw = change.get('cell')
+                if raw == before:
                     continue
+                if not isinstance(raw, dict):
+                    raise S.ActionError('周班表单元格无效')
+                base = {k:v for k,v in raw.items() if k not in ('opDuty','opCleared')}
                 try:
-                    after = validate(change['cell'])
-                except (S.ActionError,KeyError) as exc:
+                    after = validate(base) if base != {k:before[k] for k in EMPTY} else dict(base)
+                except S.ActionError as exc:
                     raise S.ActionError(f'{day} · {pid} · {exc}') from exc
-                if before==after:
-                    continue
-                log.append(dict(day=day,pid=pid,before=before,after=after))
-                overlay.setdefault(day,{})[pid]=after
-                if any(before[k]!=after[k] for k in EMPTY if k!='note'):
-                    affected[day].add(pid)
+                source_cell = raw if restore is not None else before
+                for field in ('opDuty','opCleared'):
+                    if field in source_cell:
+                        after[field] = source_cell[field]
+                if restore is None and 'opDuty' in raw and (
+                        raw['opDuty'] != before.get('opDuty') or
+                        (not raw['opDuty'] and raw.get('opCleared') == '1' and not before.get('opCleared'))):
+                    requests[day][pid] = raw['opDuty']
+                pending[day][pid] = after
+            for day, edits in pending.items():
+                cells = {p:dict(overlay.get(d,{}).get(p,c)) for (d,p),c in baseline.items() if d == day}
+                cells.update(edits)
+                if restore is None:
+                    allocate(db, day, cells, requests[day])
+                for pid, after in cells.items():
+                    before = overlay.get(day,{}).get(pid,baseline[day,pid])
+                    if before == after:
+                        continue
+                    log.append(dict(day=day,pid=pid,before=before,after=after))
+                    overlay.setdefault(day,{})[pid]=after
+                    if any(before[k]!=after[k] for k in EMPTY if k!='note'):
+                        affected[day].add(pid)
+                    # Ordinary swaps are replayed once against the day's actual occupants.
+                    # A restored empty slot can mean either unassigned or manually cancelled.
+                    if 'opDuty' in after and (restore is not None or pid in requests[day]) and any(
+                            before.get(k) != after.get(k) for k in ('opDuty', 'opCleared')):
+                        duty_changes[day][pid] = (after['opDuty'], bool(after.get('opCleared')))
             if not log:
                 raise S.ActionError('没有需要保存的修改')
             db.add(WeeklyEdition(upload_id=uid,anchor=anchor,revision=revision+1,author=f'{user.name}（{user.employee.employee_no}）',
@@ -303,8 +383,9 @@ def action(db, aid, anchor, body, user, actor, *, authorize=None, single_note=No
                     db.add(projection)
                 projection.cells=S._dumps(cells)
                 db.flush()
-                results[day]=(refresh(db,aid,day,affected[day],cfg,uid,actor,minute=minute % 1440)
-                              if affected.get(day) else '已同步备注')
+                results[day]=(refresh(db,aid,day,affected[day],cfg,uid,actor,minute=minute % 1440,
+                                      duties=duty_changes[day], restoring=restore is not None)
+                              if affected.get(day) or duty_changes[day] else '已同步备注')
             hooks=S.DbHooks(db,aid,today)
             hooks.now=minute
             hooks.log('weekly_save',actor,None,None,None,{'week':anchor,'revision':revision+1,'changes':len(log),'restored':restore,'days':results})

@@ -17,7 +17,7 @@ async function renderRotationTest(){
   const request=beginViewRequest();
   if(!request.isCurrent())return;
   const codes=state.me.role_codes||[state.me.role_code,...(state.me.duty_role_codes||[])];
-  if(!codes.some(code=>['CM','TR','SUPERVISOR','TA_SUPERVISOR','GSM','TA_GSM'].includes(code))){location.href=portalPath('/?view=actionCenter');return;}
+  if(!codes.some(code=>['CM','TR','SUPERVISOR','TA_SUPERVISOR','GSM','TA_GSM','ADMIN'].includes(code))){location.href=portalPath('/?view=actionCenter');return;}
   location.href=portalPath('/rotation-board');
 }
 

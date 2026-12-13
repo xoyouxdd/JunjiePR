@@ -161,3 +161,186 @@ def test_weekly_lock_rollback_and_retention(formal_rotation):
         weekly.delete_note(db,aid,NEXT,{**deletion,'revision':102},user,actor)
         assert weekly.day_notes(db,aid,NEXT)['items']==[]
         assert S.roster_for(db,aid,NEXT)['weekly']['101']=={**weekly.EMPTY,'shift':'07:15-16:00'}
+
+
+def test_weekly_opening_incremental_and_live(formal_rotation):
+    aid = formal_rotation.attraction_id
+    user = SimpleNamespace(id=8, name='主管', employee=SimpleNamespace(employee_no='001'))
+    actor = RotationActor('supervisor', user.name, formal=True, member_employee_no='001')
+    shifts = {str(i): ('05:00' if i%2 else '05:15')+'-14:00' for i in range(8)}
+    shifts.update({str(i): '07:15-16:15' for i in range(8,17)})
+    with formal_rotation.factory() as db:
+        cfg = S.load_config(db, aid)
+        def clock(day, minute):
+            S.set_sim_clock(cfg, day, minute, paused=True)
+            db.commit()
+        clock(DAY, 60)
+        uid = S.save_roster(db, aid, {'people': {p:{'name':p} for p in shifts}, 'days':{NEXT:shifts}},
+                            scope='week', file_name='早班', uploader_id=None, uploader_name='主管').id
+        def week():
+            return {p:v['cells'][NEXT] for p,v in weekly.read(db,aid,NEXT)['people'].items()}
+        def save(pid, **kw):
+            args = dict(upload=uid, revision=weekly.read(db,aid,NEXT)['revision'])
+            token = weekly.action(db,aid,NEXT,dict(args,action='lock'),user,actor)['token']
+            cell = {**week()[pid], **kw}
+            return weekly.action(db,aid,NEXT,dict(args,action='save',token=token,
+                                 changes=[dict(day=NEXT,pid=pid,cell=cell)]),user,actor)
+        def state():
+            return S.day_state(S.day_row(db,aid,NEXT))
+        def assign(pid,duty):
+            daily.edit(db,aid,actor,NEXT,dict(action='opening_op',pid=pid,duty=duty,
+                       revision=S.day_row(db,aid,NEXT).version))
+        import_cells = week()
+        by_number = {v['opDuty']:p for p,v in import_cells.items() if 'opDuty' in v}
+        assert set(by_number) == {'', *(f'OP{i}' for i in range(1,8))}
+        assert S.day_row(db,aid,NEXT) is None
+        a,b,c,d,tr = (by_number[k] for k in ('OP1','OP2','OP3','OP4',''))
+        save(tr,opDuty='TR')
+        assert state()['openingOp'][tr] == 'TR'
+        plan = state()['plan']
+        assign(a,'OP3')
+        assert state()['openingOp'][c] == 'OP1' and week()[a]['opDuty'] == 'OP1'
+        save(b,opDuty='OP4')
+        assert state()['openingOp'][b] == week()[b]['opDuty'] == 'OP4'
+        assert state()['openingOp'][d] == week()[d]['opDuty'] == 'OP2'
+        assert state()['openingOp'][a] == 'OP3' and state()['plan'] == plan
+        assign(d,'')
+        frozen = S.day_row(db,aid,NEXT).state_json
+        save(a,note='现场备注')
+        assert S.day_row(db,aid,NEXT).state_json == frozen
+        save(b,shift='08:00-16:00')
+        assert b not in state()['openingOp'] and 'opDuty' not in week()[b]
+        assert state()['openingOp'][a]=='OP3' and state()['openingOp'][d]==''
+        save(b,shift='05:15-14:00')
+        assert state()['openingOp'][a]=='OP3' and state()['openingOp'][d]==''
+        assert state()['openingOp'][b].startswith('OP')
+        assign(tr,'TR')
+        clock(NEXT, 60)
+        S.do_draft_action(db,aid,actor,{'action':'publish','date':NEXT})
+        clock(NEXT,390)
+        frozen = S.day_row(db,aid,NEXT).state_json
+        save(a,opDuty='OP5')
+        assert S.day_row(db,aid,NEXT).state_json == frozen
+        assign(a,'OP1')
+        assert state()['openingOp'][a]=='OP1' and week()[a]['opDuty']=='OP5'
+        assert state()['persons'][tr]['state']=='away'
+        assign(a,'TR')
+        assert state()['persons'][a]['state']=='away'
+        assert state()['persons'][tr]['state']=='pending'
+        assert state()['persons'][tr]['opDuty']=='OP1'
+        payload = daily.day_payload(db,aid,NEXT)
+        assert payload['opening_revision'] == S.board_payload(db,aid)['day']['openingRevision']
+        assert {x['pid']:x['duty'] for x in payload['opening_duties']} == state()['openingOp']
+        events = [x for x in S.day_log(db,aid,NEXT) if x['type']=='opening_op']
+        assert {x['employee_no'] for x in events[:2]} == {a,tr}
+        assert {x['detail']['duty'] for x in events[:2]} == {'OP1','TR'}
+        with pytest.raises(S.ConfirmationConflict):
+            daily.edit(db,aid,actor,NEXT,dict(action='opening_op',pid=a,duty='',revision=1))
+        assign(a,'')
+        assert state()['persons'][a]['state']=='pending' and not state()['persons'][a].get('opDuty')
+        with pytest.raises(S.ActionError):
+            assign(a,'OP8')
+
+
+@pytest.mark.parametrize('scenario', ['completed_tr', 'restore_auto', 'restore_manual', 'restore_tr', 'leave_and_clear'])
+def test_opening_duty_boundaries(formal_rotation, scenario):
+    from app.v2_models import Employee, EmployeeRoleAssignment, Role
+    aid = formal_rotation.attraction_id
+    user = SimpleNamespace(id=8, name='主管', employee=SimpleNamespace(employee_no='001'))
+    actor = RotationActor('supervisor', user.name, formal=True, member_employee_no='001')
+    shifts = {str(i): '05:15-14:00' if i%2 else '05:00-14:00' for i in range(8)}
+    shifts.update({str(i): '07:15-16:15' for i in range(8,17)})
+    with formal_rotation.factory() as db:
+        cfg = S.load_config(db,aid)
+        def clock(day, minute):
+            S.set_sim_clock(cfg,day,minute,paused=True)
+            db.commit()
+        clock(DAY,60)
+        uid = S.save_roster(db,aid,{'people':{p:{'name':p} for p in shifts},'days':{NEXT:shifts}},
+                            scope='week',file_name='早班',uploader_id=None,uploader_name='主管').id
+        def cells():
+            return {p:row['cells'][NEXT] for p,row in weekly.read(db,aid,NEXT)['people'].items()}
+        def save(pid=None, restore=None, **fields):
+            args = dict(upload=uid,revision=weekly.read(db,aid,NEXT)['revision'])
+            token = weekly.action(db,aid,NEXT,dict(args,action='lock'),user,actor)['token']
+            changes = [] if restore else [dict(day=NEXT,pid=pid,cell={**cells()[pid],**fields})]
+            return weekly.action(db,aid,NEXT,dict(args,action='save',token=token,
+                                  changes=changes,restore=restore),user,actor)
+        def state():
+            return S.day_state(S.day_row(db,aid,NEXT))
+        numbers = {c['opDuty']:pid for pid,c in cells().items() if 'opDuty' in c}
+        spare, first = numbers[''], numbers['OP1']
+        if scenario == 'completed_tr':
+            save(spare,shift='08:00-16:00')
+            role = Role(code='TR',name='培训员',rank=2)
+            emp = Employee(employee_no=first,name='培训员',attraction_id=aid,is_active=True,hired_on=DAY)
+            db.add_all([role,emp])
+            db.flush()
+            db.add(EmployeeRoleAssignment(employee_id=emp.id,role_id=role.id,starts_on=DAY,
+                                           assignment_type='permanent',status='active'))
+            db.commit()
+            clock(NEXT,60)
+            S.do_draft_action(db,aid,actor,{'action':'publish','date':NEXT})
+            clock(NEXT,330)
+            S.tick_attraction(aid,formal=True)
+            def person():
+                return next(p for p in S.board_payload(db,aid)['day']['persons'] if p['pid']==first)
+            S.do_live_action(db,aid,actor,{'action':'arrive','pid':first,
+                             'confirmation_token':person()['confirmationTokens']['arrive']})
+            before = state()['persons'][first]
+            assert before['state']=='rest' and before['opCompleted']
+            save(spare,shift='05:15-14:00')
+            assert cells()[first]['opDuty']=='TR'
+            assert state()['openingOp'][first]=='OP1' and 'TR' not in state()['openingOp'].values()
+            assert person()['state']=='rest' and not person().get('opDuty')
+            for field in ('readyAt','confirmationSequence','breakStart'):
+                assert state()['persons'][first][field] == before[field]
+            payload = daily.day_payload(db,aid,NEXT)
+            assert payload['op_tr_warning'] and not payload['op_tr_candidates']
+            with pytest.raises(S.ActionError):
+                daily.edit(db,aid,actor,NEXT,dict(action='opening_op',pid=spare,duty='TR',
+                           revision=payload['revision']))
+            return
+        if scenario == 'leave_and_clear':
+            save(spare,opDuty='TR')
+            save(first,shift='08:00-16:00',opDuty='',opCleared='1')
+            assert 'opDuty' not in cells()[first] and first not in state()['openingOp']
+            assert cells()[spare]['opDuty']==state()['openingOp'][spare]=='OP1'
+            assert first not in state().get('openingCleared',[])
+            return
+        if scenario == 'restore_tr':
+            save(first,opDuty='',opCleared='1')
+            save(first,opDuty='TR')
+            assert state()['openingOp'][spare]==''
+            save(first,opDuty='OP1')
+            save(restore=3)
+            assert state()['openingOp'][first]=='TR'
+            assert state()['openingOp'][spare]==cells()[spare]['opDuty']==''
+            assert spare not in state()['openingCleared']
+            return
+        if scenario == 'restore_manual':
+            save(spare,opDuty='',opCleared='1')
+            save(restore=1)
+            assert spare not in state()['openingCleared']
+            save(restore=2)
+        else:
+            save(spare,opDuty='TR')
+            save(restore=1)
+        assert (spare in state()['openingCleared']) == (scenario=='restore_manual')
+        save(first,shift='08:00-16:00')
+        expected = '' if scenario=='restore_manual' else 'OP1'
+        assert cells()[spare]['opDuty']==state()['openingOp'][spare]==expected
+
+
+def test_restore_does_not_temporarily_assign_tr_to_unqualified_holder(monkeypatch):
+    from app.rotation import opening_op
+    duties = {str(i): f'OP{i}' for i in range(1,7)}
+    duties.update(trainer='TR', spare='')
+    state = dict(date=NEXT, persons={pid:dict(state='notyet') for pid in duties},
+                 openingOp=duties, openingCleared=['spare'])
+    monkeypatch.setattr(opening_op, 'trainer_ids', lambda *args: {'trainer'})
+    changes = {'trainer':('OP1', False), '1':('OP7', False)}
+    assert not opening_op.sync_duties(None, state, changes, restoring=True)
+    assert duties['trainer']=='OP1' and duties['1']=='OP7'
+    assert state['openingCleared']==['spare']
+    assert 'TR' not in duties.values()

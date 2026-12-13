@@ -21,7 +21,7 @@ router = APIRouter()
 
 
 @router.get("/admin/operations-health")
-def operations_health(db: Session = Depends(get_db), user: V2User = Depends(require_permissions("SYSTEM_ADMIN"))):
+def operations_health(db: Session = Depends(get_db), user: V2User = Depends(require_permissions("SYSTEM_ADMIN", "ADMIN_OPERATIONS"))):
     health = backup_health_payload()
     month = date.today().strftime("%Y-%m")
     circles = db.query(Attraction).filter(Attraction.active.is_(True), Attraction.employee_circle.is_(True)).order_by(Attraction.name).all()
@@ -61,7 +61,7 @@ def hr_score_rules(db: Session = Depends(get_db), user: V2User = Depends(require
 
 @router.post("/hr/score-rules")
 def update_score_rule(payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
-    if user.role.code != "SYSTEM_ADMIN":
+    if user.role.code != "SYSTEM_ADMIN" and not user.delegated("score_edit"):
         raise HTTPException(403, "认可角色分值是全局规则，仅最高管理员可调整")
     role = db.query(Role).filter(Role.code == str(payload.get("role_code") or "")).first()
     if not role or role.code not in RECOGNIZER_CODES:
@@ -92,15 +92,15 @@ def admin_logs(limit: int = Query(300, ge=1, le=1000), db: Session = Depends(get
     """Summary-only audit trail. Circle HR is restricted to local CM/TR/Lead;
     manager operators and employee targets are excluded by the server."""
     query = db.query(AuditLog)
-    if "SYSTEM_ADMIN" in user.permissions or user.has_role("HR_ADMIN"):
+    if "SYSTEM_ADMIN" in user.permissions or user.has_role("HR_ADMIN") or (user.delegated("logs") and user.admin_circles is None):
         pass
-    elif user.has_role("HR_CIRCLE"):
+    elif user.has_role("HR_CIRCLE","ADMIN"):
         from app.services.audit_visibility import circle_hr_logs
         circles = scoped_hr_attraction_ids(db, user) or set()
         rows = circle_hr_logs(db, circles, limit)
     else:
         raise HTTPException(403, "没有查看审计日志的权限")
-    if "SYSTEM_ADMIN" in user.permissions or user.has_role("HR_ADMIN"):
+    if "SYSTEM_ADMIN" in user.permissions or user.has_role("HR_ADMIN") or (user.delegated("logs") and user.admin_circles is None):
         rows = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).all()
     from app.services.audit import audit_summary
     return [audit_summary(row) for row in rows]

@@ -17,6 +17,7 @@ ROLE_DEFINITIONS = (
     ("OM", "OM", 50, False, False),
     ("HR_ADMIN", "HR管理员", 90, False, False),
     ("HR_CIRCLE", "景点圈HR", 90, False, False),
+    ("ADMIN", "ADMIN", 80, False, False),
     ("SYSTEM_ADMIN", "最高管理员", 100, False, False),
 )
 
@@ -46,6 +47,7 @@ PERMISSION_DEFINITIONS = {
 }
 
 ROLE_PERMISSION_CODES = {
+    "ADMIN": (),
     "CM": ("SELF_RECOGNITION",),
     "TR": ("SELF_RECOGNITION",),
     "TA_SUPERVISOR": ("EMPLOYEE_ADD", "DEDUCTION_DIRECT", "REVIEW_DIRECT", "MEMBER_RECORDS", "DECLARATION_STATS_VIEW", "DECLARATION_STATS_EXPORT"),

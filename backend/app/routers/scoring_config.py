@@ -55,7 +55,7 @@ def recognition_options(scope: str = 'frontline', on_date: str = '', db: Session
 def read_config(on_date: str = '', db: Session = Depends(get_db), user=Depends(require_permissions('HR_MANAGE'))):
     day = on_date or date.today().isoformat()
     policy_date(day, '生效日期')
-    result = {'revision': P.revision(db), 'can_edit': user.role.code == 'SYSTEM_ADMIN', 'date': day, 'recognition': {}, 'roles': {}, 'deduction': [], 'levels': []}
+    result = {'revision': P.revision(db), 'can_edit': user.role.code == 'SYSTEM_ADMIN' or user.delegated('score_edit'), 'date': day, 'recognition': {}, 'roles': {}, 'deduction': [], 'levels': []}
     for scope in ('frontline','supervisor'):
         result['recognition'][scope] = [dict(code=t.code, **{**P.category(db,'recognition',scope,t.code,day),
             'name': P.category(db,'recognition',scope,t.code,day).get('name',t.name)}, dedicated=t.code=='POC') for t in db.query(RecognitionType).filter_by(active=True).order_by(RecognitionType.id)]
@@ -81,7 +81,7 @@ class Change(BaseModel):
 
 @router.post('/hr/scoring-config')
 def save_config(body: Change, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions('HR_MANAGE'))):
-    if user.role.code != 'SYSTEM_ADMIN':
+    if user.role.code != 'SYSTEM_ADMIN' and not user.delegated('score_edit'):
         raise HTTPException(403, '全局计分规则仅最高管理员可调整')
     policy_date(body.effective_date,'生效日期')
     if body.kind not in ('recognition','deduction','role','level'):
@@ -132,7 +132,7 @@ class BatchChange(BaseModel):
 
 @router.post('/hr/scoring-config/batch')
 def save_batch(body: BatchChange, request: Request, db: Session = Depends(get_db), user=Depends(require_permissions('HR_MANAGE'))):
-    if user.role.code != 'SYSTEM_ADMIN':
+    if user.role.code != 'SYSTEM_ADMIN' and not user.delegated('score_edit'):
         raise HTTPException(403, '全局计分规则仅最高管理员可调整')
     if not 1 <= len(body.changes) <= 6 or any(item.kind not in ('role','level') for item in body.changes):
         raise HTTPException(422, '仅允许批量保存角色或等级分值')

@@ -113,6 +113,15 @@ def export_scope(db, user, parts):
     if user.rotation_temporary:
         raise HTTPException(403, "轮岗专用账号不可导出")
     path = parts.path
+    if user.base_role.code == "ADMIN":
+        required = {"/api/statistics/export": "export", "/api/pr-rankings/export": "rank_export",
+                    "/api/declaration-statistics/export": "declare_export", MONTHLY_REPORT: "report"}
+        if not user.delegated(required.get(path)):
+            raise HTTPException(403, "未开通此导出功能")
+        if user.admin_circles is not None and path == "/api/statistics/export":
+            circle = optional_int(query_args(parts), "attraction_id", "景点圈参数无效")
+            if circle not in user.admin_circles:
+                raise HTTPException(403, "请选择已授权的导出景点圈")
     visible = ()
     data = None
     if path == "/api/statistics/export":
@@ -136,7 +145,7 @@ def export_scope(db, user, parts):
         # leadership and announcement grants, before serving a completed file.
         visible = tuple(sorted(str(row.get("employee_id", row.get("id"))) for row in data["items"]))
     return (user.id, user.account.id, user.employee.employee_no, user.employee.attraction_id,
-            user.role.code, user.base_role.code, tuple(sorted(user.permissions)), visible), data
+            user.role.code, user.base_role.code, tuple(sorted(user.permissions)), user.admin_revision, visible), data
 
 
 def checked_query(model, params):
@@ -381,7 +390,10 @@ def retry_task(key: str, request: Request, db: Session = Depends(get_db), user: 
 def list_tasks(user: V2User = Depends(current_user)):
     with _lock:
         expire()
-        return {"items": [j.payload() for j in reversed(list(_jobs.values())) if j.owner == user.id]}
+        jobs = [job for job in reversed(list(_jobs.values())) if job.owner == user.id]
+        if user.base_role.code == "ADMIN":
+            jobs = [job for job in jobs if job.scope[-2] == user.admin_revision]
+        return {"items": [job.payload() for job in jobs]}
 
 
 @router.get("/export-tasks/{key}/file")

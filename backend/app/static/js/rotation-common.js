@@ -893,13 +893,15 @@ function lineCard(L, n, ops, view = {}) {
       const key=L.id+'#'+i,p=lookup(x.occ);
       const label=view.editable?`<button type="button" class="rt-pn rt-daily-post" data-daily-rename="${esc(key)}" ${editable?`draggable="true" data-daily-post="${esc(key)}"`:''} aria-label="${esc(x.name)}，双击改名${editable?'，拖拽交换岗位':''}">${esc(x.name)}</button>`:`<span class="rt-pn">${esc(x.name)}</span>`;
       const plannedSeven=p?.start===420&&!p.sevenReplaced;
-      const addTime=pendingAddTime(x),who=p?.name||(addTime?`${addTime} 加岗`:'空岗');
-      const personName=esc(who)+(p?.state==='onpost'?rotationPostEntryTime(p):'')+rotationPostShiftEnd(p)+rotationSevenBadge(p,plannedSeven);
-      const person=editable?`<button type="button" class="rt-who-name rt-daily-person" draggable="true" data-daily-person="${esc(key)}" aria-label="${esc(who)}，岗位操作" aria-haspopup="dialog">${personName}</button>`:`<span class="rt-who-name">${personName}</span>`;
-      let status=x.open?(p?'预排':'空岗'):p?'预排 · 未开岗':'未开岗';
+      const addTime=pendingAddTime(x);
+      let status=x.open?(p?'预排':'空岗'):p?'预排 · 未开岗':'';
       if(draftPosts?.[i]?.draftHold)status='预予定岗';
       else if(editable&&x.closeAt)status=`${esc(x.closeAt)} 撤`;
       else if(addTime)status=p?`待加 ${esc(addTime)}`:'待加';
+      else if(!x.open)cls+=p?' rt-unopened':' rt-unopened rt-unassigned';
+      const who=p?.name||(addTime?`${addTime} 加岗`:status?'空岗':'未开岗');
+      const personName=esc(who)+(p?.state==='onpost'?rotationPostEntryTime(p):'')+rotationPostShiftEnd(p)+rotationSevenBadge(p,plannedSeven);
+      const person=editable?`<button type="button" class="rt-who-name rt-daily-person" draggable="true" data-daily-person="${esc(key)}" aria-label="${esc(who)}，岗位操作" aria-haspopup="dialog">${personName}</button>`:`<span class="rt-who-name">${personName}</span>`;
       return rotationPostRow(cls,editable?` data-daily-slot="${esc(key)}"`:'',label,person,status);
     }
     if (!L.active) { cls += ' closed'; who = '待命'; }

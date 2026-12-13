@@ -423,6 +423,9 @@ def add_person(db, eng, body, now, actor, identity=None):
         pid = 'temporary:' + uuid4().hex
     else:
         employee = db.query(Employee).filter(Employee.employee_no == body.get('pid'), Employee.is_active.is_(True)).first()
+        from app.v2_models import AdminGrant
+        if employee and db.get(AdminGrant, employee.id):
+            raise ActionError('ADMIN 不参与轮岗')
         if not employee:
             raise ActionError('未找到有效员工')
         pid, name = employee.employee_no, employee.name
@@ -653,8 +656,8 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         p = eng.person(pid)
         start, end = shift_values(body)
         old = [p['start'], p['end']]
-        if p['state'] in ('notyet', 'op', 'pending'):
-            from app.rotation.opening_op import change_shift
+        from app.rotation.opening_op import active_tr, change_shift
+        if p['state'] in ('notyet', 'op', 'pending') or active_tr(p):
             change_shift(p, start, end)
         else:
             p.update(start=start, end=end)
@@ -901,7 +904,9 @@ def search_people(db, query):
     if not query:
         return []
     escaped = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    from app.v2_models import AdminGrant
     rows = (db.query(Employee.employee_no, Employee.name, Attraction.name.label('attraction'))
+            .filter(~Employee.id.in_(db.query(AdminGrant.employee_id)))
             .outerjoin(Attraction, Employee.attraction_id == Attraction.id)
             .filter(Employee.is_active.is_(True), or_(Employee.employee_no.like('%' + escaped + '%', escape='\\'),
                                                        Employee.name.like('%' + escaped + '%', escape='\\')))

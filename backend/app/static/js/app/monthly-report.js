@@ -10,7 +10,7 @@ import { toast } from './toast.js';
 const endpoint = '/api/hr-monthly-reports';
 const byteLimit = 5 * 1024 * 1024;
 const allowedPhotos = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const reportRoles = new Set(['GSM', 'AM', 'OM', 'SYSTEM_ADMIN']);
+const reportRoles = new Set(['GSM', 'AM', 'OM', 'SYSTEM_ADMIN', 'ADMIN']);
 const dateWindow = [3, 6, 9, 12];
 const metric = (value, suffix = '') => value == null ? '—' : `${value}${suffix}`;
 const fingerprints = new WeakMap();

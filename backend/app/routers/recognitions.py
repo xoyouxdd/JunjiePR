@@ -252,7 +252,7 @@ def get_recognizers(attraction_id: int, recognition_date: str | None = None, db:
     circle = db.get(Attraction, attraction_id)
     if not circle or not circle.active or not circle.employee_circle:
         raise HTTPException(400, "请选择有效员工景点圈")
-    if HR_PERFORMANCE_REGISTER not in user.permissions:
+    if user.base_role.code == "ADMIN" or HR_PERFORMANCE_REGISTER not in user.permissions:
         ensure_scoped_hr_attraction(db, user, attraction_id)
     if recognition_date:
         parse_iso_date(recognition_date, "认可日期")
@@ -366,7 +366,7 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
     target_id = int(employee_id or user.id)
     target, target_role = ensure_enabled_scored_target(db, target_id, "加分")
     cross_circle_performance = HR_PERFORMANCE_REGISTER in user.permissions
-    if not cross_circle_performance:
+    if not cross_circle_performance or user.base_role.code == "ADMIN":
         ensure_scoped_hr_employee(db, user, target)
     target_category = scoring_category(target_role)
     target_duty_code = duty_code_at(db, target.id, recognition_date)
@@ -745,7 +745,7 @@ async def create_self_recognition_batch(
 
 
 def ensure_poc_issuer(user: V2User) -> None:
-    if user.role.code not in SENIOR_RECOGNIZER_CODES or "POC_ISSUE" not in user.permissions:
+    if user.role.code not in SENIOR_RECOGNIZER_CODES | {"ADMIN"} or "POC_ISSUE" not in user.permissions:
         raise HTTPException(403, "仅TA GSM、GSM、AM、OM可以开具POC特别贡献")
 
 
@@ -1025,6 +1025,8 @@ def withdraw_recognition(
     row = db.get(RecognitionRecord, record_id)
     if not row:
         raise HTTPException(404, "签卡记录不存在")
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, row.home_attraction_id)
     if row.source == EFFICIENCY_SOURCE:
         raise HTTPException(409, "季度效率加分由对应的季度名单覆盖调整。")
     if user.id not in (row.employee_id, row.operator_employee_id) and "SYSTEM_ADMIN" not in user.permissions:
@@ -1068,12 +1070,14 @@ def withdraw_recognition(
 
 @router.get("/entered-recognitions")
 def entered_recognitions(month: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    if "EMPLOYEE_ADD" not in user.permissions and "SYSTEM_ADMIN" not in user.permissions:
+    if "EMPLOYEE_ADD" not in user.permissions and "SYSTEM_ADMIN" not in user.permissions and not user.delegated("entries","void"):
         raise HTTPException(403, "没有代录查询权限")
     query = db.query(RecognitionRecord).filter(
         RecognitionRecord.operator_employee_id == user.id,
         RecognitionRecord.status != "void",
     )
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+        query = query.filter(RecognitionRecord.home_attraction_id.in_(user.admin_circles))
     if month:
         query = query.filter(RecognitionRecord.recognition_month == month)
     return [recognition_payload(row) for row in query.order_by(RecognitionRecord.submitted_at.desc()).limit(500).all()]
@@ -1130,7 +1134,7 @@ def supervisor_review_query(db: Session, user: V2User):
         raise HTTPException(403, "仅正式GSM、AM可以复核主管签卡")
     acting = RecognitionRecord.employee_acting_duty_code == "TA_GSM"
     not_acting = or_(RecognitionRecord.employee_acting_duty_code.is_(None), RecognitionRecord.employee_acting_duty_code != "TA_GSM")
-    scopes = ([not_acting, acting] if user.has_role("GSM") else []) + ([acting] if user.has_role("AM") else [])
+    scopes = ([not_acting, acting] if user.has_role("GSM") or user.delegated("supervisor") else []) + ([acting] if user.has_role("AM") else [])
     return db.query(RecognitionRecord).filter(
         RecognitionRecord.source == "self",
         RecognitionRecord.employee_role_code_snapshot == "SUPERVISOR",
@@ -1362,6 +1366,8 @@ def my_entries(
         ).outerjoin(
             RecognitionReissue, RecognitionReissue.original_id == RecognitionRecord.id,
         ).filter(RecognitionRecord.operator_employee_id == user.id)
+        if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+            query = query.filter(RecognitionRecord.home_attraction_id.in_(user.admin_circles))
         if poc_only:
             query = query.filter(RecognitionRecord.poc_period_type.is_not(None))
         if start_date:
@@ -1392,6 +1398,8 @@ def my_entries(
             items.append(payload)
     if record_type in {"all", "deduction"}:
         query = db.query(DeductionRecord)
+        if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+            query = query.filter(DeductionRecord.attraction_id_snapshot.in_(user.admin_circles))
         business_date = DeductionRecord.occurred_on
         business_month = DeductionRecord.deduction_month
         if is_supervisor_entry_view:
@@ -1439,6 +1447,8 @@ def my_entries(
             items.append(payload)
     if record_type in {"all", "sick_leave"}:
         query = db.query(SickLeaveRecord).filter(SickLeaveRecord.import_source.notin_({"monthly_transaction_import", "single_backup"}))
+        if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+            query = query.filter(SickLeaveRecord.attraction_id_snapshot.in_(user.admin_circles))
         if is_supervisor_entry_view:
             query = query.filter(SickLeaveRecord.employee_id == user.id)
         if scope == "supervisors":
@@ -1460,7 +1470,7 @@ def my_entries(
             query = query.filter(SickLeaveRecord.id == -1)
         items.extend(sick_leave_payloads(db, query.order_by(SickLeaveRecord.submitted_at.desc()).all()))
     follow_up_total = None
-    if scope != "supervisors" and record_type in {"all", "follow_up"}:
+    if user.base_role.code != "ADMIN" and scope != "supervisors" and record_type in {"all", "follow_up"}:
         query = db.query(DeductionFollowUp)
         if not all_follow_ups:
             query = query.filter_by(supervisor_id=user.id)

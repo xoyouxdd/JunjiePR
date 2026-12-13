@@ -385,6 +385,18 @@ def direct_member_ids(
     Current roster callers omit archived employees; record access retains them."""
     leader = db.get(Employee, leader_id)
     leader_role = role_at(db, leader_id) if leader else None
+    if leader and leader_role and leader_role.code == "ADMIN":
+        from app.v2_models import AdminGrant, Attraction
+        import json
+        grant = db.get(AdminGrant, leader_id)
+        if not grant or not set(json.loads(grant.features)).intersection({"review", "members"}):
+            return set()
+        circles = json.loads(grant.circles)
+        query = db.query(Employee.id).filter(Employee.is_active.is_(True))
+        if circles is not None:
+            query = query.join(Attraction, Attraction.id == Employee.attraction_id).filter(
+                Attraction.active.is_(True), Attraction.id.in_(circles), Attraction.employee_circle.is_(True))
+        return {key for key, role in base_roles_at(db, [i for i, in query]).items() if role and role.code in FRONTLINE_CODES}
     if leader and leader_role and leader_role.code == "HR_CIRCLE":
         employees = db.query(Employee).filter(
             Employee.attraction_id == leader.attraction_id,

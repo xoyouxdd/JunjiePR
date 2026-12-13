@@ -17,7 +17,7 @@ from app.services.identity import base_role_at, role_at
 from app.v2_models import AttendanceMonthlyScore, AuditLog, Employee, EmployeeAccountChange, EmployeeNumberHistory, EmployeeRoleAssignment, UserAccount, UserSession
 
 
-PROTECTED_ROLES = {"HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}
+PROTECTED_ROLES = {"ADMIN", "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}
 EMPLOYEE_FIELDS = ("employee_no", "employee_type", "internship_ends_on", "is_active", "account_deleted_at", "account_deleted_by_name")
 ACCOUNT_FIELDS = ("login_account", "enabled", "disabled_at")
 IGNORED_REFERENCES = {"employees", "user_accounts", "employee_role_assignments", "audit_logs", "user_sessions",
@@ -37,7 +37,9 @@ def account_for(db, employee):
 
 
 def allowed_target(db, user, employee):
-    if user.role.code in {"HR_ADMIN", "SYSTEM_ADMIN"}:
+    if user.base_role.code == "ADMIN":
+        circle_allowed = user.admin_circles is None or employee.attraction_id in user.admin_circles
+    elif user.role.code in {"HR_ADMIN", "SYSTEM_ADMIN"}:
         circle_allowed = True
     else:
         circle_allowed = (user.role.code == SCOPED_HR_ROLE_CODE and user.employee.attraction_id is not None
@@ -217,7 +219,7 @@ def conversion_review(db, user, payload):
     duplicate = duplicates[0] if len(duplicates) == 1 and allowed_target(db, user, duplicates[0]) else None
     duplicate_account = account_for(db, duplicate) if duplicate else None
     blockers = []
-    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN"}:
+    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN", "ADMIN"}:
         blockers.append("请由所在景点圈HR或最高管理员确认转正")
     if not account or source.account_deleted_at or not source.is_active or employee_number(account.login_account) != old_no:
         blockers.append("实习档案已删除、非在职或登录账号不匹配，需人工核对")
@@ -341,7 +343,7 @@ def undo_change(db, user, change, reason, ip):
     employee = db.get(Employee, change.employee_id)
     if not employee or not allowed_target(db, user, employee):
         raise HTTPException(404, "找不到可撤销的操作")
-    if change.kind == "conversion" and user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN"}:
+    if change.kind == "conversion" and user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN", "ADMIN"}:
         raise HTTPException(403, "请由所在景点圈HR或最高管理员撤销转正")
     ensure_scoped_hr_attraction(db, user, change.attraction_id)
     if change.undone_at:

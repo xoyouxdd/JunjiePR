@@ -64,14 +64,16 @@ def month_close_attraction_id(payload: dict) -> int | None:
 def ensure_month_close_scope(db: Session, user: V2User, attraction_id: int | None) -> Attraction | None:
     if user.role.code not in MONTH_CLOSE_ROLE_CODES:
         raise HTTPException(403, "仅景点圈HR或最高管理员可以关闭月结")
+    if user.role.code == "ADMIN" and user.admin_circles is not None and attraction_id not in user.admin_circles:
+        raise HTTPException(403, "请选择已授权景点圈")
     if attraction_id is None:
-        if user.role.code != "SYSTEM_ADMIN":
+        if user.role.code not in {"SYSTEM_ADMIN","ADMIN"}:
             raise HTTPException(400, "请选择要关闭的景点圈")
         return None
     attraction = db.get(Attraction, attraction_id)
     if not attraction or not attraction.active or not attraction.employee_circle:
         raise HTTPException(400, "请选择有效景点圈")
-    if user.role.code != "SYSTEM_ADMIN" and attraction.id not in managed_attraction_ids(db, user.id):
+    if user.role.code not in {"SYSTEM_ADMIN","ADMIN"} and attraction.id not in managed_attraction_ids(db, user.id):
         raise HTTPException(403, "只能关闭自己管理范围内的景点圈")
     return attraction
 

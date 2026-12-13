@@ -196,6 +196,8 @@ def group_options(db: Session = Depends(get_db), user: V2User = Depends(require_
     Not limited to the HR's own circle: the target HR of a circle transfer
     chooses from the target circle."""
     circles = db.query(Attraction).filter(Attraction.active.is_(True), Attraction.employee_circle.is_(True)).all()
+    if user.base_role.code == "ADMIN":
+        circles = scoped_circles(db, user)
     groups_by_circle = open_groups_by_circle(db, [circle.id for circle in circles])
     display = group_display_metadata_bulk(db, [group.id for rows in groups_by_circle.values() for group in rows])
     return [
@@ -275,6 +277,9 @@ def circle_transfers(db: Session = Depends(get_db), user: V2User = Depends(requi
         .order_by(Attraction.name)
         .all()
     )
+    if user.base_role.code == "ADMIN" and allowed_attractions is not None:
+        circles = [c for c in circles if c.id in allowed_attractions]
+        transfer_rows = [r for r in transfer_rows if {r.source_attraction_id,r.target_attraction_id} <= allowed_attractions]
     group_ids = {row.source_group_id for row in transfer_rows if row.source_group_id} | {
         row.target_group_id for row in transfer_rows if row.target_group_id
     }
@@ -308,6 +313,8 @@ def create_circle_transfer(payload: dict, request: Request, db: Session = Depend
     target = db.get(Attraction, int(payload.get("target_attraction_id") or 0))
     if not source or not source.employee_circle or not target or not target.active or not target.employee_circle:
         raise HTTPException(400, "原景点圈或目标景点圈无效")
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, target.id)
     if source.id == target.id:
         raise HTTPException(400, "目标景点圈不能与当前景点圈相同")
     reason = str(payload.get("reason") or "").strip()
@@ -354,6 +361,9 @@ def create_circle_transfer(payload: dict, request: Request, db: Session = Depend
 
 def complete_circle_transfer(db: Session, row: CircleTransferRequest, target_group: WorkGroup, reviewer: V2User, request: Request) -> dict:
     employee = db.get(Employee, row.employee_id)
+    role = base_role_at(db, employee.id) if employee else None
+    if role and role.code == "ADMIN":
+        raise HTTPException(409, "员工已转为 ADMIN，不能继续调动")
     if not employee or employee.attraction_id != row.source_attraction_id:
         raise HTTPException(409, "员工景点圈已经变化，请撤回申请后重新发起")
     today_value = date.today().isoformat()
@@ -453,6 +463,8 @@ def review_circle_transfer(transfer_id: int, payload: dict, request: Request, db
     if not row or row.status != "pending":
         raise HTTPException(404, "待确认调动申请不存在")
     allowed_attractions = scoped_hr_attraction_ids(db, user)
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, row.source_attraction_id)
     if allowed_attractions is not None and row.target_attraction_id not in allowed_attractions:
         raise HTTPException(403, "只有目标景点圈HR可以确认该调动")
     action = str(payload.get("action") or "").strip().lower()
@@ -486,6 +498,8 @@ def cancel_circle_transfer(transfer_id: int, request: Request, db: Session = Dep
     if not row or row.status != "pending":
         raise HTTPException(404, "待确认调动申请不存在")
     allowed_attractions = scoped_hr_attraction_ids(db, user)
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, row.target_attraction_id)
     if allowed_attractions is not None and row.source_attraction_id not in allowed_attractions:
         raise HTTPException(403, "只有原景点圈HR可以撤回该申请")
     row.status = "cancelled"

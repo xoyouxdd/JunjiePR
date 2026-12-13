@@ -261,7 +261,7 @@ def lead_upgrade_receipt(db, work, second):
 def resolve_deduction_target(db: Session, user: V2User, employee_id: int, occurred_on: str) -> tuple[Employee, Role, str]:
     """Validate the deduction target and return it with the permission scope label."""
     target, target_role = ensure_enabled_scored_target(db, employee_id, "扣分")
-    if HR_PERFORMANCE_REGISTER not in user.permissions:
+    if user.base_role.code == "ADMIN" or HR_PERFORMANCE_REGISTER not in user.permissions:
         ensure_scoped_hr_employee(db, user, target)
     if scoring_category(target_role) == "supervisor":
         ensure_supervisor_target_allowed(db, user, target, occurred_on, "扣分")
@@ -292,8 +292,7 @@ def deduction_targets(db: Session = Depends(get_db), user: V2User = Depends(curr
     if not ({"DEDUCTION_ALL", "DEDUCTION_DIRECT"} & user.permissions):
         raise HTTPException(403, "没有扣分权限")
     allowed = scoped_hr_attraction_ids(db, user)
-    attraction_id = next(iter(allowed)) if allowed else None
-    return search_employee_targets(db, attraction_id=attraction_id, limit=500)["items"]
+    return search_employee_targets(db, allowed_circles=allowed, limit=500)["items"]
 
 
 @router.get("/deductions/attendance-repeat-check")
@@ -656,7 +655,7 @@ async def create_deduction_upgrade(
     if not description:
         raise HTTPException(400, "事件说明必填")
     target, target_role = ensure_enabled_frontline_target(db, employee_id, "扣分")
-    if HR_PERFORMANCE_REGISTER not in user.permissions:
+    if user.base_role.code == "ADMIN" or HR_PERFORMANCE_REGISTER not in user.permissions:
         ensure_scoped_hr_employee(db, user, target)
     reject_original_reference(db, target.id, original_statement_id, user)
     different_event_reason = different_event_reason.strip()
@@ -1078,13 +1077,15 @@ def resolve_deduction_upgrade(request_id: int, payload: dict, request: Request, 
 
 @router.get("/deductions")
 def list_deductions(month: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    if not ({"DEDUCTION_DIRECT", "DEDUCTION_ALL", "SYSTEM_ADMIN"} & user.permissions):
+    if not ({"DEDUCTION_DIRECT", "DEDUCTION_ALL", "SYSTEM_ADMIN"} & user.permissions) and not user.delegated("entries","void"):
         raise HTTPException(403, "没有扣分查询权限")
     query = db.query(DeductionRecord)
     if user.role.code in LEADER_CODES:
         query = query.filter(lead_statement_filter())
     if "SYSTEM_ADMIN" not in user.permissions:
         query = query.filter(DeductionRecord.submitter_id == user.id)
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+        query = query.filter(DeductionRecord.attraction_id_snapshot.in_(user.admin_circles))
     if month:
         query = query.filter(DeductionRecord.deduction_month == month)
     items = deduction_payloads(db, query.order_by(DeductionRecord.submitted_at.desc()).limit(500).all())
@@ -1661,6 +1662,8 @@ def void_deduction(record_id: int, payload: dict, request: Request, db: Session 
     if not row:
         raise HTTPException(404, "扣分记录不存在")
     require_lead_statement(db, user, row)
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None and row.attraction_id_snapshot not in user.admin_circles:
+        raise HTTPException(403, "记录超出授权范围")
     if "SYSTEM_ADMIN" not in user.permissions:
         if row.submitter_id != user.id:
             if not _formal_correction_operator(db, user):

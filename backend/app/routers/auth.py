@@ -17,6 +17,7 @@ from app.services.organization import (
     direct_member_ids,
     groups_assigned_to,
 )
+from app.admin_policy import session_fields
 from app.services.identity import role_at
 from app.services.audit import write_audit
 from app.changelog import RELEASES, recorded_version_count, visible_releases
@@ -73,6 +74,7 @@ def user_payload(db: Session, user: V2User) -> dict:
             }
             for row in led
         ],
+        **session_fields(user),
         "permissions": sorted(user.permissions),
         "announcement_publisher": bool(announcement_access["circles"] or announcement_access["projects"]),
         "announcement_counts": announcement_counts,
@@ -109,7 +111,7 @@ def login(payload: dict, request: Request, response: Response, db: Session = Dep
     elif account:
         from app.rotation.participation import account_issues
         from app.rotation.temporary import TemporaryMember, login as temporary_login
-        if account_issues(db,account.employee)[0]:
+        if account_issues(db,account.employee,rotation=False)[0]:
             member=db.query(TemporaryMember).filter_by(employee_no=account.employee.employee_no).first()
             if member:return temporary_login(db,request,response,member,password)
     if account and account.enabled:

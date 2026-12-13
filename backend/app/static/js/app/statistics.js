@@ -278,6 +278,10 @@ async function renderStatistics(){
   const preferenceKey=`recognition-v2:statistics-filters:${state.me.employee_no}`,queryButton=form.querySelector('button[type="submit"],button:not([type])'),resultsHost=document.getElementById('statsResults');
   try{applyStatisticsFilters(form,JSON.parse(localStorage.getItem(preferenceKey)||'{}'));}catch(_error){}
   if(listRestore?.filters)applyStatisticsFilters(form,listRestore.filters);
+  if(state.me.admin_circles){
+    form.elements.attraction_id.querySelector('option[value=""]')?.remove();
+    if(!form.elements.attraction_id.value)form.elements.attraction_id.selectedIndex=0;
+  }
   let loadSequence=0,disposeTrend=null,trendMode='total';
   const clearTrend=()=>{disposeTrend?.();disposeTrend=null;};
   registerPageCleanup(clearTrend);

@@ -22,6 +22,8 @@ def _allowed_role(context: EmployeeEditContext, code: str, label: str = "角色"
     role = context.db.query(Role).filter(Role.code == code).first()
     if not role:
         raise HTTPException(400, "角色不存在")
+    if code == "ADMIN" and (label != "角色" or context.user.base_role.code != "SYSTEM_ADMIN" or not context.payload.get("admin_grant")):
+        raise HTTPException(403, "仅最高管理员可配置 ADMIN")
     if "SYSTEM_ADMIN" not in context.user.permissions and role.code not in CIRCLE_HR_MANAGED_ROLE_CODES:
         raise HTTPException(403, f"景点圈HR只能设置{label}为CM、TR、TA主管或主管")
     return role

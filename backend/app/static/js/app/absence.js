@@ -130,7 +130,11 @@ async function renderSickLeaveImport(){
   app.innerHTML=`<div class="section-gap sick-import-page"><section class="panel"><h2>缺勤登记</h2><p>按月导入完整缺勤文件，或通过备用入口补登记单个员工的病假。</p><div class="actions" role="tablist" aria-label="缺勤登记方式"><button type="button" class="primary" data-sick-entry-mode="file" id="sickFileTab" role="tab" aria-selected="true" aria-controls="sickFilePanel">月度文件导入</button><button type="button" class="secondary" data-sick-entry-mode="single" id="sickSingleTab" role="tab" aria-selected="false" aria-controls="sickSinglePanel">单人病假登记（备用）</button></div><div id="sickFilePanel" role="tabpanel" aria-labelledby="sickFileTab"><p class="field-hint">选择月份后上传该月完整缺勤文件。未列出的本月员工视为无缺勤，旧缺勤标记“已覆盖”并退出计分。员工匹配失败须由登记人复核后跳过；月份不符或文件对账错误禁止覆盖。景点圈HR的文件导入仅更新本圈。</p><form id="sickLeaveImportForm" class="form-stack" enctype="multipart/form-data"><label>覆盖月份<input name="month" type="month" value="${monthNow()}" required></label><label>员工事务文件<input name="workbook" type="file" accept=".xls" required><span class="field-hint">仅支持不超过 10 MB 的 .xls；兼容7位员工号及前导0的8位写法；按工号匹配，系统姓名须包含文件中的有效姓名部分。预检最多有效 20 分钟。</span></label><button type="submit" class="primary">预检文件</button></form><div id="sickLeaveImportResult"></div></div><div id="sickSinglePanel" role="tabpanel" aria-labelledby="sickSingleTab" hidden>${singleSickLeaveForm()}</div></section><section class="panel"><h2>月度缺勤登记记录</h2><p class="field-hint">展示月度文件及单人备用登记；已覆盖记录可展开查看，不再参与计天。历史人工登记仍在“我的登记记录”查看。</p><label>查看月份<input id="sickRecordsMonth" type="month" value="${monthNow()}"></label><div id="sickLeaveImportRecords" class="empty">正在加载…</div></section></div>`;
   const form=document.getElementById('sickLeaveImportForm'),result=document.getElementById('sickLeaveImportResult'),records=document.getElementById('sickLeaveImportRecords');
   const medalHost=document.createElement('div');app.querySelector('.sick-import-page').append(medalHost);
-  const medals=mountMedalManagement(medalHost,{isCurrent:()=>request.isCurrent()});
+  const medals=(!state.me.admin_features||state.me.admin_features.includes('medals'))?mountMedalManagement(medalHost,{isCurrent:()=>request.isCurrent()}):null;
+  if(state.me.admin_features&&!state.me.admin_features.includes('absence')){
+    app.querySelector('.sick-import-page').replaceChildren(medalHost);
+    return;
+  }
   const recordMonth=document.getElementById('sickRecordsMonth');let recordSequence=0;
   if(state.absenceCorrectionMonth){
     form.elements.month.value=recordMonth.value=state.absenceCorrectionMonth;
@@ -177,10 +181,12 @@ async function renderLoa(periodType='LOA'){
     app.innerHTML='<section class="panel"><div class="error">当前账号没有LOA登记权限</div></section>';
     return;
   }
-  const canRegisterSta=(state.me.base_role_code||state.me.role_code)==='HR_CIRCLE';
+  const canRegisterSta=state.me.admin_features?.includes('sta')||(state.me.base_role_code||state.me.role_code)==='HR_CIRCLE';
   if(!canRegisterSta)periodType='LOA';
+  const staOnly=canRegisterSta&&state.me.admin_features&&!state.me.admin_features.includes('loa');
+  if(staOnly)periodType='STA';
   const isSta=periodType==='STA',title=isSta?'STA（短期任职）登记':'LOA（长期病假）登记';
-  const selector=canRegisterSta?`<label>登记类型<select id="scoreExclusionType"><option value="LOA">LOA 登记</option><option value="STA">STA 登记</option></select></label>`:'';
+  const selector=canRegisterSta&&!staOnly?`<label>登记类型<select id="scoreExclusionType"><option value="LOA">LOA 登记</option><option value="STA">STA 登记</option></select></label>`:'';
   app.innerHTML=`<div class="section-gap loa-page">
     <section class="panel loa-workflow">
       <div class="loa-heading"><div><h2>${title}</h2><p>有效期涉及的每个自然月均不参与计分。</p></div>${selector}</div>

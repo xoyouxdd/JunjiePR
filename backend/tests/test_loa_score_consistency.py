@@ -104,15 +104,32 @@ def test_monthly_scores_apply_calendar_overlap_and_keep_sources(db, start, end, 
 
 def test_home_members_statistics_and_details_agree_for_one_day_loa(db):
     add_scores(db, "2026-09")
+    before = statistics.member_score_summary("2026-09", None, db, user(db, 3))
+    credited = next(row for row in before["rows"] if row["employee_id"] == 1)
+    assert credited["recognition_score"] == 3 and len(credited["recognitions"]) == 1
     add_loa(db, "2026-09-20", "2026-09-20")
     home = statistics.dashboard("2026-09", db, user(db, 1))
-    members = statistics.member_score_summary("2026-09", None, db, user(db, 3))
+    leader = statistics.member_score_summary("2026-09", None, db, user(db, 3))
+    assert leader["recognition_only"] is True
+    visible = next(row for row in leader["rows"] if row["employee_id"] == 1)
+    assert visible["recognition_score"] == 0 and visible["recognitions"] == []
+    assert {"total_score", "attendance_score", "deduction_score", "details"}.isdisjoint(visible)
+
+    db.add_all([
+        Role(id=5, code="HR_CIRCLE", name="圈HR", rank=40),
+        Employee(id=5, employee_no="1000005", name="测试HR", attraction_id=1),
+        EmployeeRoleAssignment(employee_id=5, role_id=5, starts_on="2020-01-01"),
+    ])
+    db.flush()
+    members = statistics.member_score_summary("2026-09", None, db, user(db, 5))
+    full = next(row for row in members["rows"] if row["employee_id"] == 1)
     stats = statistics.statistics_payload(db, "2026-09", 1, user=user(db, 2), include_hierarchy=False)
     details = statistics.statistics_details_payload(db, "2026-09", [1])["1"]
-    assert home["total_score"] == members["rows"][0]["total_score"] == details["total_score"] == stats["loa_rows"][0]["total_score"] == 0
+    assert home["total_score"] == full["total_score"] == details["total_score"] == stats["loa_rows"][0]["total_score"] == 0
     assert home["category_scores"] == {"安全": 0}
     assert len(home["records"]) == 1
-    assert all(not r["included"] for r in members["rows"][0]["details"]["all_records"])
+    records = full["details"]["all_records"]
+    assert records and all(not r["included"] for r in records)
 
 
 def test_range_ranking_excludes_only_the_touched_month_and_keeps_type_rankings(db):

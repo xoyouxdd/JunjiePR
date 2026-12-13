@@ -18,7 +18,16 @@ def today():
     return seed_today(rule_version=2)
 
 
-def test_todo_count_and_personal_departure_share_availability(today):
+def test_todo_count_and_personal_departure_share_availability(today, monkeypatch):
+    # The wall clock is fixed, but a real ticker still replans assignments.
+    # Compare all three readers on one commit, then drive a real tick below.
+    tick = S.tick_attraction
+
+    def controlled_tick(attraction_id, *, formal=False):
+        if not formal or attraction_id != today:
+            return tick(attraction_id, formal=formal)
+
+    monkeypatch.setattr(S, 'tick_attraction', controlled_tick)
     work_date = date.today().isoformat()
     pid = '9710000'
     with SessionLocal() as db:
@@ -54,6 +63,13 @@ def test_todo_count_and_personal_departure_share_availability(today):
             assert ok(member.get('/api/rotation-board/todo-count'))['rotation_todo_count'] == expected
             items = ok(member.get('/api/action-center'))['items']
             assert sum(item['count'] for item in items if item['type'] == 'rotation_step') == expected
+            if 'notBefore' in assignment_fields:
+                tick(today, formal=True)
+                updated = ok(member.get('/api/rotation-board/me'))
+                assert updated['rotation_todo_count'] == int(updated['person']['canDepart'])
+                assert ok(member.get('/api/rotation-board/todo-count'))['rotation_todo_count'] == updated['rotation_todo_count']
+                actions = ok(member.get('/api/action-center'))['items']
+                assert sum(item['count'] for item in actions if item['type'] == 'rotation_step') == updated['rotation_todo_count']
 
 
 def test_name_marks_are_display_only_and_shared_for_the_workday(today):

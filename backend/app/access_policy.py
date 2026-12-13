@@ -50,6 +50,8 @@ SUPERVISOR_SCORER_CODES = {"GSM", "TA_GSM"}
 
 def scoped_hr_attraction_ids(db: Session, user: V2User) -> set[int] | None:
     """Return the circle restriction for a scoped HR account; global roles remain unrestricted."""
+    if user.role.code == "ADMIN":
+        return user.admin_circles
     if user.role.code != SCOPED_HR_ROLE_CODE:
         return None
     if not user.employee.attraction_id:
@@ -73,11 +75,13 @@ def ensure_operational_target_scope(user: V2User, employee: Employee) -> None:
     Search UI is only a convenience: TA主管 is confined to its own circle;
     主管、TA GSM、GSM may support active frontline staff across circles.
     """
+    if user.role.code == "ADMIN" and user.admin_circles is not None and employee.attraction_id not in user.admin_circles:
+        raise HTTPException(403, "员工不在授权范围内")
     if employee.id == user.id:
         raise HTTPException(403, "不能对本人登记")
     if user.role.code == "TA_SUPERVISOR" and employee.attraction_id != user.employee.attraction_id:
         raise HTTPException(403, "TA主管仅可登记本景点圈CM/TR")
-    if user.role.code not in {"TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "HR_CIRCLE", "SYSTEM_ADMIN"}:
+    if user.role.code not in {"TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "HR_CIRCLE", "ADMIN", "SYSTEM_ADMIN"}:
         raise HTTPException(403, "当前角色无权登记该员工")
 
 

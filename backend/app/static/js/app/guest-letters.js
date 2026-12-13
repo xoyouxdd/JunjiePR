@@ -281,6 +281,10 @@ export async function renderGuestLetters() {
       <button type="button" data-guest-letter-tab="all">全部来信</button><button type="button" data-guest-letter-tab="saved">我的收藏</button>
       <button type="button" data-guest-letter-tab="rewards">我的奖励</button><button type="button" data-guest-letter-tab="receipts" data-guest-receipts>我的领取记录</button>
     </nav><div class="guest-pane" data-guest-letter-content></div></section></div>`)) return;
+  if(state.me.admin_features){
+    app.querySelectorAll('[data-guest-letter-tab="rewards"],[data-guest-letter-tab="receipts"]').forEach(el=>el.remove());
+    if(!['all','saved'].includes(pane))pane='all';
+  }
   const host = app.querySelector('[data-guest-letter-content]');
   const localTrial = ['local', 'test'].includes(document.body.dataset.runtimeEnvironment);
   const alive = serial => request.isCurrent() && host.isConnected && serial === sequence;
