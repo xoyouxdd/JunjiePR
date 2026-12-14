@@ -318,7 +318,7 @@ async function main(){try{
           await page.mouse.move(x,y,{steps:12});
           await page.mouse.move(x+2,y);
         }finally{await page.mouse.up();}
-        await page.getByRole('dialog').getByText('折叠拖拽测试 → 待确定休息',{exact:true}).waitFor();
+        await page.getByRole('dialog').getByText(`折叠拖拽测试 · ${moving.pid} → 待确定休息`,{exact:true}).waitFor();
         await confirmPoolMove.click();
         await page.waitForFunction(pid=>personOf(pid)?.state==='pending',moving.pid);
         await boardShift.getByText('刷新时加入同班',{exact:true}).waitFor();
