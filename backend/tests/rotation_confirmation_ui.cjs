@@ -9,7 +9,7 @@ const {openRotationPage}=require('./support/rotation-browser.cjs');
 async function checkRepeatMeal(page){
   await page.evaluate(()=>{
     me={kind:'supervisor',name:'测试主管',capabilities:{can_operate:true,can_manage:true}};
-    RT.data.day={date:'2026-10-11'};
+    RT.data.day={date:'2026-10-11',status:'live',lines:[],persons:[]};
     RT.render=()=>{};
     RT.load=async()=>{};
     window.mealPerson={pid:'1',name:'测试员工',ate:true,state:'pending',start:420,end:1000,
@@ -70,7 +70,7 @@ async function checkRepeatMeal(page){
   await dialog.getByRole('button',{name:'移动到人员池'}).click();
   await pool.selectOption('other');
   await next.click();
-  await dialog.getByText('测试员工 → 其他人员',{exact:true}).waitFor();
+  await dialog.getByText('测试员工 · 1 → 其他人员',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.mealPosts.length),2);
   await dialog.getByRole('button',{name:'取消',exact:true}).click();
   assert.equal(await pool.inputValue(),'other');

@@ -40,6 +40,7 @@ from app.rotation.policies import (
     sort_time_advances,
     eligible,
     readiness,
+    boarding_time_reached,
     can_resolve_exception,
     save_boarding_deadline,
     deadline,
@@ -236,7 +237,7 @@ def plan(eng, now, *, only_pid=None, preview_shift=False, protected=()):
     timed_owners = timed_relief_owners(eng, now)
     seven_owners = {a['target']: pid for pid, a in before.items()
                     if only_pid is not None and a and a.get('kind') == 'push7'
-                    and max(readiness(eng.P[pid]), a.get('notBefore', 0)) <= now + EPS}
+                    and boarding_time_reached(eng.P[pid], a, now)}
     for p in eng.P.values():
         p['assign'] = None
     reserved = set()
@@ -405,11 +406,9 @@ def can_depart(eng, p, now, *, has_task=None):
     a = p.get('assign')
     if eng.d['status'] != 'live' or not a or 'kind' not in a or not eligible(eng, p, now):
         return False
-    not_before = a.get('notBefore', 0)
-    ready = max(readiness(p), not_before)
-    if now + EPS < ready or now >= deadline(eng, p, now, not_before):
+    if not boarding_time_reached(p, a, now) or now >= deadline(eng, p, now, a.get('notBefore', 0)):
         return False
-    return has_task if has_task is not None else bool(_task_route(eng, a, max(now, ready)))
+    return has_task if has_task is not None else bool(_task_route(eng, a, max(now, readiness(p), a.get('notBefore', 0))))
 
 
 def task_view(eng, p, now):
@@ -475,7 +474,9 @@ def restore(p, now):
         p.update(manualRestored=True, manualRestoredAt=now)
     p['manualPaused'] = False
     p['role'] = 'rotation'
+    p.pop('plannedOther', None)
     p.pop('initialPool', None)
+    p.pop('initialAway', None)
     p.pop('initialPoolRemaining', None)
     p.pop('requestedExit', None)
     p.pop('requestedAway', None)
@@ -1122,6 +1123,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
     seats = {pid: key for key, pid in eng.d['plan']['crew'].items()}
     seven = {pid: key for key, pid in eng.d['plan']['seven'].items()}
     batch_updates = {}
+    opened_now = False
     for line in eng.d['lines']:
         opening_times = set()
         # Materialize all additions first so an earlier seat can push into them at the same boundary.
@@ -1131,6 +1133,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                 opening_times.add(_m(post['openAt']))
                 capture_batch_updates(eng, line, _m(post['openAt']), batch_updates)
                 open_scheduled_post(post)
+                opened_now = True
             elif post.get('open') and not post.get('manual') and post.get('openAt') and now == _m(post['openAt']):
                 # A batch may already have staffed the opening paired with this minute's closure.
                 opening_times.add(now)
@@ -1139,6 +1142,10 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                 if not post.get('hold') and not mode101.fixed(post):
                     capture_batch_updates(eng, line, _m(post['closeAt']), batch_updates)
                     schedule_closure(eng, line, i, now, preserve_sort=_m(post['closeAt']) in opening_times)
+    if opened_now:
+        from app.rotation import daily
+        if daily.prestart(eng.d, now):
+            daily.sync_prestart(eng.d)
     people = list(eng.P.values())
     opening_relief = None
     if now >= RELIEF_SHIFT and any(p['start'] == RELIEF_SHIFT and p['state'] == 'notyet' for p in people):
@@ -1158,14 +1165,17 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
             p['opDuty'] = 'TR'
             continue
         if p['state'] == 'notyet' and now >= p['start'] and not p.get('manualPaused'):
+            p.pop('plannedOther', None)
             initial = p.pop('initialPool', None)
+            away = p.pop('initialAway', None)
             deferred_move = 'initialPoolRemaining' in p
             remaining = p.pop('initialPoolRemaining', 15 if initial == 'rest' else None)
             if initial:
                 if initial == 'sick':
                     p.update(state='sick', manualPaused=True)
                 else:
-                    pool(eng, p['pid'], initial, p['start'] if deferred_move else now, 'system', remaining=remaining)
+                    pool(eng, p['pid'], initial, p['start'] if deferred_move else now, 'system', remaining=remaining,
+                         manual_away=away if initial == 'away' else None)
                     if initial=='away' and p.get('weeklyMark') and p.get('away'):
                         p['away']['reason']=p['weeklyMark']
                 continue
@@ -1382,6 +1392,13 @@ def close_post(eng, line, i, now, actor, *, update_sort=None, detail=None):
         worker = eng.P.get(post.get('occ'))
         moves = [{'pid': worker['pid'], 'from': post['key'], 'to': None}] if worker and worker['state'] == 'onpost' else []
         update_sort = sort_time_advances(line, {'kind': 'push'}, moves, now, closing=True)
+    from app.rotation import daily
+    if daily.prestart(eng.d, now):
+        previous = daily.seven_relief_slots(eng.d)
+        key = f"{line['id']}#{i}"
+        for kind in ('seven', 'crew'):
+            eng.d['plan'][kind].pop(key, None)
+        daily.normalize_seven_assignments(eng.d, previous)
     release_closed_post_worker(eng, post, now)
     post.update(open=False, occ=None, manual=True, closedAuto=True, draftClosed=True, openRequest=False)
     post.pop('closeAfterRelief', None)

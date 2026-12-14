@@ -95,7 +95,7 @@ function initialDraftView(data) {
   const draft=data.draft;
   if(!draft)return `<section class="panel"><h2>${esc(data.date)} · 生成预排</h2><button type="button" class="primary" data-d="generate">生成草稿</button></section>`;
   return `<section class="panel"><h2>${esc(draft.date)} · 预排看板</h2>
-    <p class="field-hint">${data.date===data.today?'请核对预排，确认发布后开始轮岗。岗位和人员可拖拽交换，双击岗位名称修改。':'未来日期只保存预排，不提前开始计时。岗位和人员可拖拽交换，双击岗位名称修改。'}</p>
+    <p class="field-hint">${data.date===data.today?'请核对预排，确认发布后开始轮岗。':'未来日期只保存预排，不提前开始计时。'}</p>
     ${dailyBoard(data,true)}
     <details class="rt-daily-settings"><summary>预排设置 · 岗位人员、闭园时间、任务与角色</summary>
       ${draftSettings(data)}
@@ -108,8 +108,9 @@ function initialDraftView(data) {
 function draftSettings(data) {
   const draft=data.draft;
   const plan=draft.plan,persons=Object.values(draft.persons).sort((a,b)=>a.start-b.start||a.name.localeCompare(b.name,'zh')),rot=persons.filter(p=>p.role==='rotation');
-  const option=(selected,list)=>'<option value="">（空）</option>'+list.map(p=>`<option value="${esc(p.pid)}" ${p.pid===selected?'selected':''}>${esc(p.name)} ${hm(p.start)}-${hm(p.end)}</option>`).join('');
-  const placements=draft.lines.filter(l=>!l.standby).map(l=>`<details><summary>${esc(l.id)}线 · 选择预排人员</summary>${l.posts.map((x,i)=>{const key=`${l.id}#${i}`,kind=x.seven||plan.seven[key]?'seven':'crew';return `<label>${esc(x.name)}${x.seven?'（7点岗位）':''}<select data-draft="${kind}" data-key="${esc(key)}">${option(plan.seven[key]||plan.crew[key],rot)}</select></label>`;}).join('')}</details>`).join('');
+  const held=new Set(draft.lines.flatMap(l=>l.posts.map(p=>p.draftHold?.pid).filter(Boolean)));
+  const option=(selected,list)=>'<option value="">（空）</option>'+list.map(p=>`<option value="${esc(p.pid)}" ${p.pid===selected?'selected':''}>${esc(p.name)} · ${esc(p.pid)} · ${hm(p.start)}-${hm(p.end)}</option>`).join('');
+  const placements=draft.lines.filter(l=>!l.standby).map(l=>`<details><summary>${esc(l.id)}线 · 选择预排人员</summary>${l.posts.map((x,i)=>{const key=`${l.id}#${i}`,kind=x.seven||plan.seven[key]?'seven':'crew';return `<label>${esc(x.name)}${x.seven?'（7点岗位）':''}<select data-draft="${kind}" data-key="${esc(key)}" ${x.draftHold||x.draftClosed?'disabled':''}>${option(plan.seven[key]||plan.crew[key],rot.filter(p=>!held.has(p.pid)||x.draftHold?.pid===p.pid))}</select></label>`;}).join('')}</details>`).join('');
   const early=rot.filter(p=>draft.ruleVersion===2?p.start===435&&!p.initialPool:p.start>=420&&p.start<=435),lates=rot.filter(p=>p.start>=720);
   const earlyKeys=Object.keys(plan.seven).sort((a,b)=>{const order=key=>{const [lid,i]=key.split('#');return draft.lines.find(l=>l.id===lid)?.posts[Number(i)]?.seven||9;};return order(a)-order(b);});
   const recommendations=data.push7_recommendations??earlyKeys.map((key,i)=>{
@@ -117,7 +118,7 @@ function draftSettings(data) {
     return {target,candidate:plan.push7Targets?plan.push7.find(pid=>plan.push7Targets[pid]===target):plan.push7[i]};
   });
   const push7Selects=recommendations.map(({target,candidate})=>`<label>${draft.ruleVersion===2?'早班候选 · ':'接替 '}${esc(draft.persons[target]?.name||target)}<select data-list="push7" data-target="${esc(target)}">${option(candidate,early)}</select></label>`).join(' ');
-  const roleSelect=p=>`<select data-role="${esc(p.pid)}">${[['rotation','轮岗'],['op','OP'],['excluded','不轮岗']].map(([v,t])=>`<option value="${v}" ${p.role===v?'selected':''}>${t}</option>`).join('')}</select>`;
+  const roleSelect=p=>`<select data-role="${esc(p.pid)}" ${held.has(p.pid)?'disabled':''}>${[['rotation','轮岗'],['op','OP'],['excluded','不轮岗']].map(([v,t])=>`<option value="${v}" ${p.role===v?'selected':''}>${t}</option>`).join('')}</select>`;
   return `${draft.draftAlerts.map(a=>`<div class="rt-warn">${esc(a)}</div>`).join('')}
       <div class="rt-row"><label class="rt-daily-field">营业闭园时间<input type="time" id="draftClose" value="${esc(draft.closeAt||'')}"></label></div>
       ${placements}
@@ -129,7 +130,7 @@ function draftSettings(data) {
 }
 
 const linkedDate=new URLSearchParams(location.search).get('date')||'';
-const daily={month:'',date:requestedTab==='draft'&&/^\d{4}-\d{2}-\d{2}$/.test(linkedDate)?linkedDate:'',calendar:null,calendarUnavailable:false,data:null,time:'',loading:false,error:'',request:0,busy:false,source:null,mode:'people'};
+const daily={month:'',date:requestedTab==='draft'&&/^\d{4}-\d{2}-\d{2}$/.test(linkedDate)?linkedDate:'',calendar:null,calendarUnavailable:false,data:null,time:'',loading:false,error:'',request:0,busy:false};
 function dailyPendingUI(){
   if(tab!=='draft')return;
   const position={x:window.scrollX,y:window.scrollY,parents:[]};
@@ -139,12 +140,12 @@ function dailyPendingUI(){
   const status=$app.querySelector('[data-daily-status]');
   const selection=$app.querySelector('[data-daily-selection]');
   if(status){status.hidden=!!selection||!daily.busy&&!daily.loading;status.textContent=daily.busy?'正在保存调整…':daily.loading?'正在读取班表…':'';}
-  if(selection&&!daily.source){selection.textContent=daily.error?daily.error+'，请刷新班表后重试。':daily.busy?'正在保存调整…':daily.loading?'正在读取班表…':'拖拽到目标位置交换';selection.title=selection.textContent;selection.setAttribute('role',daily.error?'alert':'status');}
+  if(selection){selection.textContent=daily.error?daily.error+'，请刷新班表后重试。':daily.busy?'正在保存调整…':daily.loading?'正在读取班表…':'';selection.title=selection.textContent;selection.setAttribute('role',daily.error?'alert':'status');}
   const error=$app.querySelector('[data-daily-error]');
   if(error){error.hidden=!!selection||!daily.error;error.textContent=daily.error?daily.error+'，请刷新班表后重试。':'';}
   const calendarWarning=$app.querySelector('[data-daily-calendar-warning]');
   if(calendarWarning)calendarWarning.hidden=!daily.calendarUnavailable;
-  for(const [el,disabled,draggable] of daily.pendingControls||[]){el.disabled=disabled;el.draggable=draggable;}
+  for(const [el,disabled,draggable] of daily.pendingControls||[]){el.disabled=disabled;el.draggable=draggable&&!forecastPhoneBoard();}
   daily.pendingControls=[];
   if(pending)$app.querySelectorAll('[data-op-pid],[data-daily-person],[data-daily-pid],[data-daily-post],[data-daily-rename],[data-draft],[data-list],[data-role],[data-d],#draftClose').forEach(el=>{
     daily.pendingControls.push([el,el.disabled,el.draggable]);el.disabled=true;el.draggable=false;
@@ -160,8 +161,9 @@ async function loadDaily(date=daily.date||RT.data.clock.date,time=daily.time,pre
   const readCalendar=refreshMonth||!cachedCalendar;
   const {version:liveVersion,syncEpoch:liveEpoch}=RT.data;
   const generation=++daily.request;
+  if(!retained)dailyFolded.clear();
   if(daily.month!==month)daily.calendarUnavailable=false;
-  Object.assign(daily,{date,month,time,calendar:cachedCalendar,source:null,loading:true,error:''});
+  Object.assign(daily,{date,month,time,calendar:cachedCalendar,loading:true,error:''});
   if(retained)dailyPendingUI();else RT.render(false,true);
   try{
     const [calendarResult,dayResult]=await Promise.allSettled([
@@ -259,7 +261,7 @@ function draftView(){
       ${rotationEndLabel(day)}${workflowBoardContent(day,day===live?nowMin():data.clock.minute,false,{viewOnly:true})}</section>`;
   }
   if(data.can_edit){
-    return controls+roster+`<section class="panel"><h3>调整当日预排</h3>${data.date>data.today&&!data.roster_changed?'<button type="button" data-daily-batch>批量调整岗位</button>':''}${data.roster_changed?'<p class="rt-warn" role="alert">班表已更新，旧预排已过期。请按新班表重新生成并核对。</p><button type="button" class="primary" data-d="generate">按新班表重新生成预排</button>':''}<p class="field-hint">拖拽人员或岗位进行交换，支持跨线；岗位连同预排人员移动，双击岗位名称修改。</p><span role="status" data-daily-selection class="rt-daily-selection">拖拽到目标位置交换</span></section>`+initialDraftView(data);
+    return controls+roster+`<section class="panel"><h3>调整当日预排</h3>${data.date>data.today&&!data.roster_changed?'<button type="button" data-daily-batch>批量调整岗位</button>':''}${data.roster_changed?'<p class="rt-warn" role="alert">班表已更新，旧预排已过期。请按新班表重新生成并核对。</p><button type="button" class="primary" data-d="generate">按新班表重新生成预排</button>':''}<p class="field-hint" data-daily-hint></p><span role="status" data-daily-selection class="rt-daily-selection"></span></section>`+initialDraftView(data);
   }
   if(data.day||data.times.length||data.legacy_history){
     return controls+roster+dailyHistory(data);
@@ -271,34 +273,117 @@ async function dailySend(body,onSaved){
   if(daily.busy||daily.loading||daily.error||!daily.data)return;
   daily.busy=true;dailyPendingUI();
   const date=daily.date,revision=daily.data.revision,planRevision=daily.data.plan_revision,request=daily.request;
+  const owner=document.querySelector('#rtModal .rt-overlay');
+  let saved=false;
   const swapping=['draft_swap_people','draft_swap_posts'].includes(body.action);
   try{
     await rtPost('/api/rotation-board/daily/'+date,{...body,revision,plan_revision:planRevision});
-    toast('每日班表已保存');
+    saved=true;toast('每日班表已保存');
     onSaved?.();
     if(daily.request===request&&daily.date===date)await loadDaily(date,'',body.action!=='draft_discard',{refreshMonth:!swapping});
     // Swaps do not change the month calendar or require a foreground live-board
     // reload. Existing SSE/polling continues to synchronize the live board.
     if(!swapping)await RT.load();
   }catch(error){
-    toast(error.message,true);
-    if(RT.data&&daily.request===request&&daily.date===date)await loadDaily(date,daily.time,false,{refreshMonth:false});
-  }finally{daily.busy=false;daily.source=null;dailyPendingUI();}
+    if(saved){toast('预排已保存，刷新失败：'+error.message,true);return;}
+    if(daily.request!==request||daily.date!==date)return;
+    return rotationSaveError(error,()=>loadDaily(date,daily.time,false,{refreshMonth:false}),owner);
+  }finally{daily.busy=false;dailyPendingUI();}
 }
 
+function dailyIdentity(person){
+  return person?person.name+' · '+person.pid:'';
+}
 function dailyLabel(key,mode,draft=daily.data?.draft){
-  if(key.startsWith('person:'))return draft?.persons[key.slice(7)]?.name||'待安排人员';
+  if(key.startsWith('person:'))return dailyIdentity(draft?.persons[key.slice(7)])||'待安排人员';
   const [line,index]=key.split('#'),post=draft?.lines.find(l=>l.id===line)?.posts[Number(index)];
   const pid=draft?.plan.seven[key]||draft?.plan.crew[key];
-  return `${line}线 · ${post?.name||key}${mode==='people'?' · '+(draft?.persons[pid]?.name||'空岗'):''}`;
+  return `${line}线 · ${post?.name||key}${mode==='people'?' · '+(dailyIdentity(draft?.persons[pid])||'空岗'):''}`;
+}
+function dailySchedulePost(raw){
+  if(raw.closedAuto)return {...raw,openAt:null,closeAt:null};
+  return raw.openExpired?{...raw,openAt:null}:raw;
 }
 function dailyLineMenu(lid){
+  if(!dailyEditable())return;
+  const data=daily.data,line=data.draft.lines.find(l=>l.id===lid);
+  if(!line)return;
+  const send=dailyMenuSend(),shown=data.day.lines.find(l=>l.id===lid).posts;
+  const rows=shown.map((post,i)=>({key:lid+'#'+i,i,post,raw:dailySchedulePost(line.posts[i])}));
+  const choices={
+    open:rows.filter(r=>!r.raw.draftHold&&!r.post.open),
+    close:rows.filter(r=>!r.raw.draftHold&&(r.post.open||r.raw.openAt||line.standby&&!r.raw.draftClosed)),
+    delete:rows.filter(r=>RT.data.structuralPosts&&r.post.canDeletePost),
+    transfer:rows.filter(r=>!r.raw.draftHold&&line.posts.length>1&&data.draft.lines.some(l=>l!==line))
+  };
+  if(RT.data.structuralPosts)choices.open.push({key:'create',post:{name:'新建岗位'},raw:{}});
+  const labels={open:'加岗',close:'撤岗',delete:'删除空岗',transfer:'跨线移岗'};
+  const buttons=Object.keys(labels).filter(k=>choices[k].length).map(k=>
+    `<button type="button" class="secondary" data-line-action="${k}">${labels[k]}</button>`).join('');
+  openModal(`<h3>${esc(lid)} · 线路操作</h3><p>${esc(data.date)} 预排</p><div class="rt-actions">${buttons}
+    ${line.standby?'<button class="secondary" data-line-enable>启用线路</button>':'<button class="danger" data-line-disable>停用线路</button>'}<button class="ghost" data-close>关闭</button></div>`,host=>{
+    host.querySelector('[data-line-enable],[data-line-disable]').onclick=()=>{
+      if(data!==daily.data||daily.date!==data.date){closeModal();toast('班表已变化，请重新打开线路设置',true);return;}
+      dailyToggleLine(lid);
+    };
+    host.querySelectorAll('[data-line-action]').forEach(button=>button.onclick=()=>{
+      const action=button.dataset.lineAction;
+      if(action==='transfer')return forecastTransferForm(lid,{data,send});
+      if(action==='open'||action==='close')return dailySchedule(line,choices[action],action,send);
+      rotationDeletePostPicker(choices.delete,({key},form)=>draftPostMenu(key,data,send,dailyToggleLine,'delete',form));
+    });
+  });
+}
+function dailySchedule(line,rows,action,send,fixed=false){
+  const opening=action==='open',create=rows.some(row=>row.key==='create');
+  const select=fixed?'':`<label>岗位<select name="post">${rows.map(r=>`<option value="${esc(r.key)}">${esc(r.post.name)}${r.raw.openAt?' · '+esc(r.raw.openAt)+' 加岗':''}</option>`).join('')}</select></label>`;
+  const selected=form=>fixed?rows[0]:rows.find(row=>row.key===form.elements.post.value);
+  const scheduleClose=fixed&&!opening&&!!rows[0].raw.openAt&&!rows[0].post.open;
+  const title=scheduleClose?'设置撤岗时间':fixed&&create?'预排新建岗位':opening?'预排加岗':'预排撤岗';
+  const okText=opening?'保存加岗预排':'保存撤岗预排';
+  const cancelling=row=>!opening&&!!row.raw.openAt&&!row.post.open&&!fixed;
+  formBox(title,select+(create?`<div data-create-fields>${newPostFields(line)}</div>`:'')+
+    `<div data-schedule-fields>${rotationScheduleFields(0,scheduleClose?'撤岗时间（须晚于加岗时间）':opening?'加岗时间（留空则开班即开放）':'撤岗时间（留空则开班时关闭此岗）')}</div>
+    <p class="field-hint" data-schedule-note></p>`,(v,form)=>{
+      if(scheduleClose&&!v.time){toast('请选择撤岗时间',true);return false;}
+      const row=selected(form),fields={time:v.time,day_offset:Number(v.day_offset)};
+      if(row.key==='create')return send({action:'draft_post_create',line:line.id,i:Number(v.position),name:v.name,...fields});
+      return send({action:'draft_post',post:row.key,change:action,...(cancelling(row)?{time:'',cancel_opening:true}:fields)});
+    },{okText,warn:!opening,onOpen:host=>{
+      const form=host.querySelector('form'),fields=form.querySelector('[data-schedule-fields]'),extra=form.querySelector('[data-create-fields]');
+      const update=()=>{
+        const row=selected(form),cancel=cancelling(row);
+        if(extra){
+          extra.hidden=row.key!=='create';
+          for(const input of extra.querySelectorAll('input,select'))input.disabled=extra.hidden;
+          form.elements.name.required=!extra.hidden;
+        }
+        fields.hidden=cancel;
+        form.elements.time.disabled=cancel;
+        form.elements.time.required=scheduleClose;
+        form.querySelector('[type=submit]').textContent=cancel?'取消待加岗':okText;
+        rotationScheduleValue(form,opening?row.raw.openAt:row.raw.closeAt);
+        form.querySelector('[data-schedule-note]').textContent=cancel?rotationCancelAddNotice(row.post,row.raw.openAt):
+          opening?(line.standby?'留空将启用该线。定时加岗到点时线路仍停用，这次计划失效。':'已有的撤岗时间将保留。'):
+          scheduleClose?'保留原加岗计划，到点直接下线。':'留空会将预排人员移回待安排区。定时撤岗到点直接下线。';
+      };
+      if(!fixed)form.elements.post.onchange=update;
+      update();
+    }});
+}
+function dailyCreatePost(line,send){
+  dailySchedule(line,[{key:'create',raw:{}}],'open',send,true);
+}
+function dailyEditable(){
+  return tab==='draft'&&!daily.busy&&!daily.loading&&!daily.error&&daily.data?.can_edit&&!daily.data.prestart_live&&daily.data.date===daily.date;
+}
+function dailyToggleLine(lid){
   if(daily.busy||daily.loading||daily.error||!daily.data?.can_edit)return;
   if(!me?.capabilities?.can_manage)return;
   const line=daily.data.draft?.lines.find(l=>l.id===lid);if(!line)return;
   const active=!line.standby,date=daily.date,{revision,plan_revision}=daily.data;
   confirmBox(`${active?'停用':'启用'} ${esc(lid)}线预排`,
-    `只保存 ${esc(date)} 的线路预排，不提前开始计时。${active?'该线路预排人员将返回待安排区，其他线路保持原安排。':'启用后可继续拖拽安排人员，按岗位配置及实际班次生效。'}`,
+    `只保存 ${esc(date)} 的线路预排，不提前开始计时。${active?'该线路预排人员将返回待安排区，其他线路保持原安排。':'启用后可继续安排人员，按岗位配置及实际班次生效。'}`,
     active?'停用线路':'启用线路',()=>{
       if(daily.date!==date||daily.data?.revision!==revision||daily.data?.plan_revision!==plan_revision){toast('班表已变化，请重新打开线路设置',true);return;}
       return dailySend({action:'draft_line',line:lid,active:!active});
@@ -316,40 +401,41 @@ function dailyMenuSend(){
 }
 function dailyPostMenu(key){
   if(daily.busy||daily.loading||daily.error||!daily.data?.can_edit)return;
-  draftPostMenu(key,daily.data,dailyMenuSend(),dailyLineMenu);
+  draftPostMenu(key,daily.data,dailyMenuSend(),dailyToggleLine);
 }
-function draftPostMenu(key,data,send,openLine){
+function draftPostMenu(key,data,send,openLine,action,returnToForm){
   const [lid,index]=key.split('#'),draft=data.draft;
-  const line=draft.lines.find(item=>item.id===lid),post=line?.posts[Number(index)];
-  if(!post||line.standby)return;
+  const line=draft.lines.find(item=>item.id===lid),raw=line?.posts[Number(index)];
+  if(!raw)return;
+  const post=dailySchedulePost(raw);
   const pid=draft.plan.seven[key]||draft.plan.crew[key],person=draft.persons[pid];
   const projected=data.day.lines.find(item=>item.id===lid)?.posts[Number(index)];
   const open=projected?.open;
   const hold=post.draftHold;
+  const rename=()=>formBox('修改岗位名称',`<label>岗位名称<input name="name" required maxlength="40" value="${esc(post.name)}"></label>`,
+    v=>{if(!v.name.trim()){toast('请输入岗位名称',true);return false;}return send({action:'draft_rename_post',post:key,expected_name:post.name,name:v.name.trim()});},{okText:'保存'});
   const change=(value,fields={})=>send({action:'draft_post',post:key,change:value,...fields});
+  const operations={
+    cancel:()=>confirmBox('取消待加岗',`${esc(lid)} · ${esc(post.name)}，取消 ${esc(post.openAt)} 加岗和关联的撤岗时间。${person?esc(dailyIdentity(person))+' 将移回待安排区。':''}`,
+      '确认取消',()=>change('close',{time:'',cancel_opening:true}),{warn:true,lockWhileSubmitting:true}),
+    open:()=>dailySchedule(line,[{key,raw:post,post:projected}],'open',send,true),
+    close:()=>dailySchedule(line,[{key,raw:post,post:projected}],'close',send,true),
+    delete:()=>rotationConfirmDeletePost(data.date,lid,Number(index),projected||post,()=>send({action:'draft_post_delete',post:key}),returnToForm)
+  };
+  if(action)return operations[action]();
   openModal(`<h3>${esc(lid)} · ${esc(post.name)}</h3><p>${esc(person?.name||(open?'空岗':'未开放'))} · ${esc(data.date)} 预排</p>${hold?`<p class="field-hint">上岗后定岗 · ${esc(hold.reason)}</p>`:''}<div class="rt-actions">
-    ${hold||person&&open&&!post.closeAt?`<button type="button" class="secondary" data-daily-hold>${hold?'取消预予定岗':'设置持续定岗'}</button>`:''}
-    ${!hold&&!open?`<button type="button" class="primary" data-daily-open>${post.openAt?'加岗 / 修改加岗时间':'加岗'}</button>`:''}
-    ${RT.data.structuralPosts?'<button type="button" class="secondary" data-daily-create-post>新建岗位</button>':''}
-    ${RT.data.structuralPosts&&projected?.canDeletePost?'<button type="button" class="danger" data-daily-delete-post>删除空岗</button>':''}
-    ${!hold&&(open||post.openAt)?'<button type="button" class="danger" data-daily-close>撤岗 / 修改撤岗时间</button>':''}
-    ${!hold&&post.closeAt?'<button type="button" class="secondary" data-daily-cancel-close>取消待撤岗</button>':''}
-    <button type="button" class="secondary" data-daily-stop-line>停用整条线</button>
-    ${person?'<button type="button" class="secondary" data-daily-open-person>人员操作</button>':''}<button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
-    host.querySelector('[data-daily-hold]')?.addEventListener('click',()=>{
-      if(hold){confirmBox('取消预予定岗','取消这一天的定岗安排。','确认取消',()=>change('resume'));return;}
-      formBox('设置持续定岗','<p class="field-hint">预排人员在此岗实际开始上岗后生效。</p><label>定岗说明（选填）<input name="reason" maxlength="100"></label>',values=>change('hold',{reason:values.reason}),{okText:'保存定岗预排'});
-    });
-    host.querySelector('[data-daily-open]')?.addEventListener('click',()=>formBox('预排加岗',`<label>加岗时间（留空则开班即开放）<input name="time" type="time" value="${esc(post.openAt||'')}"></label>`,values=>change('open',values),{okText:'保存加岗预排'}));
-    host.querySelector('[data-daily-create-post]')?.addEventListener('click',()=>formBox('预排新建岗位',
-      newPostFields(line)+'<label>加岗时间（留空则开班即开放）<input name="time" type="time" step="1"></label>',
-      v=>send({action:'draft_post_create',line:lid,i:Number(v.position),name:v.name,time:v.time}),{okText:'保存加岗预排'}));
-    host.querySelector('[data-daily-delete-post]')?.addEventListener('click',()=>confirmBox('删除空岗',
-      `<p>从 ${esc(data.date)} 的班表删除 ${esc(lid)} 线第 ${Number(index)+1} 岗「${esc(post.name)}」。${post.openAt||post.closeAt?'定时加撤岗安排也会取消。':''}</p>`,'确认删除',
-      ()=>send({action:'draft_post_delete',post:key}),{warn:true}));
-    host.querySelector('[data-daily-close]')?.addEventListener('click',()=>formBox('预排撤岗',`<label>撤岗时间（留空则开班时关闭此岗）<input name="time" type="time" value="${esc(post.closeAt||'')}"></label><p class="field-hint">留空会将此岗位的预排人员移回待安排区。定时撤岗到点直接下线。</p>`,values=>change('close',values),{warn:true,okText:'保存撤岗预排'}));
-    host.querySelector('[data-daily-cancel-close]')?.addEventListener('click',()=>confirmBox('取消待撤岗','保留这一天的岗位开放安排。','确认取消',()=>change('cancel_close')));
-    host.querySelector('[data-daily-stop-line]').onclick=()=>openLine(lid);
+    ${rotationPostButtons({daily:true,post:projected||post,person,pending:!open&&post.openAt,hold,
+      canHold:hold||person&&rotationPlanPerson(person,{...post,open},true).hold,
+      swap:!line.standby&&openLine===dailyToggleLine,structural:RT.data.structuralPosts})}<button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
+    host.querySelector('[data-daily-hold]')?.addEventListener('click',()=>dailyHold(key,hold,send));
+    host.querySelector('[data-daily-open]')?.addEventListener('click',operations.open);
+    host.querySelector('[data-daily-name]').onclick=rename;
+    host.querySelector('[data-swap-post]')?.addEventListener('click',()=>dailyPickTarget(key,'posts',data,send));
+    host.querySelector('[data-cancel-add]')?.addEventListener('click',operations.cancel);
+    host.querySelector('[data-daily-create-post]')?.addEventListener('click',()=>dailyCreatePost(line,send));
+    host.querySelector('[data-daily-delete-post]')?.addEventListener('click',operations.delete);
+    host.querySelector('[data-daily-close]')?.addEventListener('click',operations.close);
+    host.querySelector('[data-daily-cancel-close]')?.addEventListener('click',()=>rotationConfirmCancelClose(post,()=>change('cancel_close')));
     host.querySelector('[data-daily-open-person]')?.addEventListener('click',()=>draftPersonMenu(pid,key,data,send));
   });
 }
@@ -360,34 +446,116 @@ function dailyPersonMenu(pid,key){
 function draftPersonMenu(pid,key,data,send){
   const draft=data.draft,person=draft.persons[pid];
   if(!person)return;
-  const roles={rotation:'轮岗',op:'OP',excluded:'不轮岗'};
-  const options=draft.lines.filter(line=>!line.standby).flatMap(line=>line.posts.flatMap((post,index)=>{
-    const target=`${line.id}#${index}`;
-    return target===key||post.draftClosed||post.draftHold?[]:[`<option value="${esc(target)}">${esc(dailyLabel(target,'people',draft))}${post.seven?'（7点岗位）':''}</option>`];
-  })).join('');
-  openModal(`<h3>${esc(person.name)} · 人员操作</h3><p>${hm(person.start)}–${hm(person.end)} · ${roles[person.role]} · ${esc(data.date)} 预排</p><div class="rt-actions">
-    ${data.opening_duties?.some(x=>x.pid===pid&&x.editable)?'<button type="button" class="secondary" data-daily-op>调整 OP / TR</button>':''}
-    <button type="button" class="secondary" data-daily-shift>修改当天班次</button><button type="button" class="secondary" data-daily-person-sick>病假</button><button type="button" class="secondary" data-daily-person-away>出圈</button><button type="button" class="secondary" data-daily-person-back>回圈，休息15分钟</button>
-    ${person.role==='rotation'&&options?`<button type="button" class="secondary" data-daily-place>${key?'换岗 / 交换人员':'安排岗位'}</button>`:''}
-    ${key?'<button type="button" class="secondary" data-daily-unseat>移回待安排区</button>':''}
-    <button type="button" class="secondary" data-daily-role>修改当日角色</button><button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
-    host.querySelector('[data-daily-place]')?.addEventListener('click',()=>formBox('选择预排岗位',`<label>岗位<select name="target" required><option value="">请选择岗位</option>${options}</select></label>${person.initialPool?'<p class="field-hint">安排到岗后恢复轮岗。</p>':''}<p class="field-hint">目标已有人员时，有原岗位则交换，否则原人员回到待安排区。7点岗位按所选人员实际班次生效。</p>`,values=>send({action:'draft_swap_people',source:key||'person:'+pid,target:values.target}),{okText:'保存岗位安排'}));
+  const roles=ROTATION_DAY_ROLES;
+  const [lid,i]=key?.split('#')||[];
+  const post=draft.lines.find(l=>l.id===lid)?.posts[i];
+  const hold=post?.draftHold;
+  const {hold:canHold,movable,unseat,pool}=rotationPlanPerson(person,
+    post&&{...post,open:data.day.lines.find(l=>l.id===lid)?.posts[i]?.open},true);
+  const outside=['away','sick'].includes(person.initialPool);
+  const status={sick:'病假',away:'出圈',rest:'回圈休息',pending:'待确定休息',meal:'吃饭区'}[person.initialPool];
+  openModal(`<div class="rt-person-menu"><header class="rt-person-menu-head"><div><h3 id="rt-daily-person-title">${esc(person.name)} · 人员操作</h3>
+    <p>工号 ${esc(pid)} · ${hm(person.start)}–${hm(person.end)} · ${roles[person.role]} · ${esc(data.date)} 预排</p></div>
+    <button class="ghost rt-person-menu-close" aria-label="关闭" data-close>×</button></header>
+    <div class="rt-person-menu-status"><span class="rt-pill">${post?esc(lid+' · '+post.name):esc(status||roles[person.role])}</span>${hold?'<span class="rt-pill rt-person-menu-removable-pill">预予定岗<button type="button" class="ghost rt-person-menu-remove-status" aria-label="取消预予定岗" data-person-hold>×</button></span>':''}</div>
+    <div class="rt-person-menu-actions" role="group" aria-label="预排操作">
+    ${movable?'<button class="secondary" data-daily-place>安排到岗位</button><button class="secondary" data-daily-exchange>交换人员</button>':''}
+    ${movable?'<button class="secondary" data-daily-move-pool>移动到人员池</button>':''}
+    ${unseat?'<button class="secondary" data-daily-unseat>移回待安排区</button>':''}
+    ${canHold&&!hold?'<button class="secondary" data-person-hold>设置持续定岗</button>':''}
+    </div><div class="rt-person-menu-compact" role="group" aria-label="人员调整">
+    ${hold?'':`${data.opening_duties?.some(x=>x.pid===pid&&x.editable)?'<button type="button" class="ghost" data-daily-op>调整 OP / TR</button>':''}
+    <button type="button" class="ghost" data-daily-shift>修改当天班次</button>
+    ${person.role!=='excluded'&&person.initialPool!=='sick'?'<button type="button" class="ghost" data-daily-person-sick>病假</button>':''}
+    ${person.role==='excluded'?'':outside?'<button type="button" class="ghost" data-daily-person-back>回圈，休息15分钟</button>':
+      '<button type="button" class="ghost" data-daily-person-away>出圈</button>'}
+    <button type="button" class="ghost" data-daily-role>修改当日角色</button>`}</div></div>`,host=>{
+    host.querySelector('.rt-card').setAttribute('aria-labelledby','rt-daily-person-title');
+    host.querySelector('[data-person-hold]')?.addEventListener('click',()=>dailyHold(key,hold,send));
+    host.querySelector('[data-daily-move-pool]')?.addEventListener('click',()=>formBox('移动到人员池',
+      `<label>目标区域<select name="pool">${Object.entries(FORECAST_POOL_LABELS).filter(([k])=>k!=='away').map(([k,label])=>`<option value="${k}"${k===pool?' selected':''}>${esc(label)}</option>`).join('')}</select></label>`,
+      (v,form)=>{dailyPoolMove(person,v.pool,send,form);return false;},{okText:'下一步'}));
+    host.querySelector('[data-daily-place]')?.addEventListener('click',()=>dailyPickTarget(key||'person:'+pid,'people',data,send));
+    host.querySelector('[data-daily-exchange]')?.addEventListener('click',()=>dailyPickTarget(key||'person:'+pid,'exchange',data,send));
     host.querySelector('[data-daily-op]')?.addEventListener('click',()=>openingEditor(data,pid,send));
+    if(hold)return;
     host.querySelector('[data-daily-shift]').onclick=()=>formBox('修改当天班次',forecastShiftFields(person.start,person.end),v=>send({action:'draft_person',operation:'shift',pid,...v,start_day_offset:Number(v.start_day_offset)}));
     for(const operation of ['sick','away','back']){
       const button=host.querySelector('[data-daily-person-'+operation+']');
-      button.onclick=()=>send({action:'draft_person',operation,pid},()=>{
-        if(button.isConnected)closeModal();
-      });
+      if(!button)continue;
+      const label=button.textContent;
+      if(operation==='away'){
+        button.onclick=()=>formBox('出圈',`<p>${esc(dailyIdentity(person))} · ${esc(data.date)}${key?'，当前岗位预排将清除。':''}</p>`+forecastAwayReasonField(),
+          v=>send({action:'draft_person',operation,pid,reason:v.reason}),{warn:true,okText:'确认出圈'});
+        continue;
+      }
+      button.onclick=()=>confirmBox(label,`${esc(dailyIdentity(person))} · ${esc(data.date)}，确认${esc(label)}？${key?'当前岗位预排将清除。':''}`,
+        '确认'+label,()=>send({action:'draft_person',operation,pid}),{warn:operation!=='back'});
     }
-    host.querySelector('[data-daily-unseat]')?.addEventListener('click',()=>confirmBox('移回待安排区',`清除 ${esc(person.name)} 的当日岗位预排。`,'确认移除',()=>send({action:'draft_set',kind:draft.plan.seven[key]?'seven':'crew',key,pid:''})));
-    host.querySelector('[data-daily-role]').onclick=()=>formBox('修改当日角色',`<label>角色<select name="role">${Object.entries(roles).map(([value,label])=>`<option value="${value}" ${person.role===value?'selected':''}>${label}</option>`).join('')}</select></label><p class="field-hint">改为 OP 或不轮岗时，原岗位预排会清除。</p>`,values=>send({action:'draft_role',pid,role:values.role}),{okText:'保存角色'});
+    host.querySelector('[data-daily-unseat]')?.addEventListener('click',()=>dailyUnseat(key,draft,send));
+    host.querySelector('[data-daily-role]').onclick=()=>rotationRoleEditor(person,send);
   });
 }
+function dailyHold(key,hold,send){
+  const change=(change,reason)=>send({action:'draft_post',post:key,change,reason});
+  if(hold)return confirmBox('取消预予定岗','取消这一天的定岗安排。','确认取消',()=>change('resume'));
+  formBox('设置持续定岗','<p class="field-hint">预排人员实际到岗后生效。</p><label>定岗说明（选填）<input name="reason" maxlength="100"></label>',
+    v=>change('hold',v.reason),{okText:'保存定岗预排'});
+}
+function dailyPoolMove(person,pool,send,returnToForm){
+  const move=values=>send({action:'draft_person',operation:'pool',pid:person.pid,pool,...values});
+  const summary=rotationPoolSummary(person,pool,true);
+  if(pool==='away')return formBox('确认移入人员池',summary+forecastAwayReasonField(),move,{okText:'确认移动'});
+  confirmBox('确认移入人员池',summary,'确认移动',()=>move({}),{lockWhileSubmitting:true,returnToForm});
+}
+function dailyUnseat(key,draft,send){
+  const kind=draft.plan.seven[key]?'seven':'crew',pid=draft.plan[kind][key];
+  if(!pid)return;
+  const [lid,i]=key.split('#');
+  if(draft.lines.find(l=>l.id===lid)?.posts[i]?.draftHold){toast('请先取消预予定岗',true);return;}
+  rotationConfirmUnseat(draft.persons[pid],key,kind,send);
+}
+function dailyPickTarget(source,mode,data,send){
+  const draft=data.draft,posts=mode==='posts',exchange=mode==='exchange';
+  const groups=new Map(),assigned=new Set();
+  for(const line of draft.lines){
+    if(line.standby)continue;
+    const items=[];
+    line.posts.forEach((post,i)=>{
+      const key=line.id+'#'+i,pid=draft.plan.seven[key]||draft.plan.crew[key];
+      if(pid)assigned.add(pid);
+      if(key===source||post.draftHold||!posts&&(post.draftClosed||exchange&&!pid))return;
+      items.push([key,rotationTargetLabel(post,draft.persons[pid],mode)]);
+    });
+    if(items.length)groups.set('线路 '+line.id,items);
+  }
+  const pools=new Set();
+  if(exchange&&!source.startsWith('person:')){
+    for(const [kind,label,people] of forecastPoolData(data.day)){
+      if(kind==='exception')continue;
+      const items=people.filter(p=>draft.persons[p.pid]?.role==='rotation'&&!assigned.has(p.pid)&&!p.rosterSick&&!p.rosterAway)
+        .map(p=>['person:'+p.pid,dailyIdentity(p)]);
+      if(items.length){groups.set(label,items);pools.add(label);}
+    }
+  }
+  rotationTargetPicker(groups,posts?'交换岗位':exchange?'交换人员':'安排到岗位',dailyLabel(source,posts?'posts':'people',draft),exchange,
+    (v,form)=>{
+      const fromPool=v.target.startsWith('person:');
+      dailyConfirmMove(fromPool?v.target:source,fromPool?source:v.target,posts?'posts':'people',draft,send,form);
+      return false;
+    },pools);
+}
+function dailyCanDrag(element){
+  const {dailyPerson,dailyPost}=element.dataset,key=dailyPerson||dailyPost,draft=daily.data?.draft;
+  if(!key||!draft)return false;
+  if(key.startsWith('person:'))return draft.persons[key.slice(7)]?.role==='rotation';
+  const [lid,i]=key.split('#'),line=draft.lines.find(l=>l.id===lid),post=line?.posts[i];
+  return !!post&&!line.standby&&!post.draftHold&&(!dailyPerson||!post.draftClosed&&!!(draft.plan.seven[key]||draft.plan.crew[key]));
+}
 function dailyDragSource(element){
-  if(daily.busy||daily.loading||daily.error||!daily.data?.can_edit)return null;
+  if(!dailyEditable()||forecastPhoneBoard()||RT.modalOpen||!dailyCanDrag(element))return null;
   const {dailyPerson,dailyPost}=element.dataset;
-  return {kind:'daily',mode:dailyPerson?'people':'posts',key:dailyPerson||dailyPost,date:daily.date,
+  return {kind:'daily',sourcePool:element.closest('[data-daily-pool]')?.dataset.dailyPool,mode:dailyPerson?'people':'posts',key:dailyPerson||dailyPost,date:daily.date,
     revision:daily.data.revision,planRevision:daily.data.plan_revision};
 }
 function dailyDropSource(source,target){
@@ -395,25 +563,56 @@ function dailyDropSource(source,target){
   if(source.date!==daily.date||source.revision!==daily.data?.revision||source.planRevision!==daily.data?.plan_revision){
     toast('班表已变化，请重新拖拽',true);return;
   }
-  daily.source=source.key;daily.mode=source.mode;dailyChoose(target,source.mode);
+  if(!dailyEditable()||forecastPhoneBoard()||RT.modalOpen)return;
+  const draft=daily.data.draft;
+  if(target.startsWith('pool:')){
+    if(source.mode!=='people')return;
+    const pool=target.slice(5),key=source.key;
+    if(pool==='unseat'){
+      if(!key.startsWith('person:'))dailyUnseat(key,draft,dailyMenuSend());
+      return;
+    }
+    const pid=key.startsWith('person:')?key.slice(7):draft.plan.seven[key]||draft.plan.crew[key];
+    if(!rotationDropAllowed([],source.sourcePool,pool,true))return;
+    if(pid&&draft.persons[pid])dailyPoolMove(draft.persons[pid],pool,dailyMenuSend());
+    return;
+  }
+  dailyConfirmMove(source.key,target,source.mode,draft,dailyMenuSend());
 }
-function dailyChoose(key,mode=daily.mode){
-  if(daily.busy||daily.loading||daily.error||!daily.data?.can_edit)return;
-  if(!daily.source||daily.mode!==mode){daily.source=key;daily.mode=mode;$app.querySelectorAll('[data-daily-person],[data-daily-post]').forEach(b=>b.classList.toggle('is-selected',mode==='people'?b.dataset.dailyPerson===key:b.dataset.dailyPost===key));const text=$app.querySelector('[data-daily-selection]');if(text)text.textContent='已选 '+dailyLabel(key,mode)+'，请选择目标';return;}
-  const source=daily.source;daily.source=null;$app.querySelectorAll('.is-selected').forEach(b=>b.classList.remove('is-selected'));if(source===key)return;
-  const {revision,plan_revision}=daily.data,date=daily.date;
-  const sevenPosts=[source,key].filter(k=>!k.startsWith('person:')).map(k=>{const [lid,i]=k.split('#');return daily.data.draft?.lines.find(l=>l.id===lid)?.posts[Number(i)];}).filter(p=>p?.seven);
-  const reminder=sevenPosts.length?`<p class="field-hint" role="status">提醒：${sevenPosts.map(p=>esc(p.name)).join('、')}为7点岗位，可安排其他班次人员；按实际班次生效，不提前计时。</p>`:'';
-  confirmBox(mode==='posts'?'交换两个岗位':'交换两处人员',`${esc(dailyLabel(source,mode))} ↔ ${esc(dailyLabel(key,mode))}。${reminder}保存这一天的预排；今天首班前同步看板，未到班次不计时。`,'确认交换',()=>{
-    if(daily.date!==date||daily.data?.revision!==revision||daily.data?.plan_revision!==plan_revision){toast('班表已变化，请重新选择',true);return;}
-    return dailySend({action:mode==='posts'?'draft_swap_posts':'draft_swap_people',source,target:key});
+function dailyConfirmMove(source,target,mode,draft,send,returnToForm){
+  if(source===target)return;
+  const slots=[source,target].filter(k=>!k.startsWith('person:')).map(k=>{
+    const [lid,i]=k.split('#');return draft.lines.find(l=>l.id===lid)?.posts[i];
   });
+  if(slots.some(p=>!p)||!rotationDropAllowed(slots))return;
+  if(mode==='people'&&(slots.some(p=>p.draftClosed)||!source.startsWith('person:')&&!draft.plan.seven[source]&&!draft.plan.crew[source])){
+    toast('请从人员姓名拖到可安排的岗位',true);return;
+  }
+  const reminder=rotationSevenReminder(slots);
+  const label=k=>esc(dailyLabel(k,mode,draft));
+  if(mode==='posts'){
+    formBox('选择岗位交换方式',`<p>${label(source)} ↔ ${label(target)}</p>
+      <label>交换方式<select name="swapMode"><option value="posts">只交换岗位，人员留在原位置</option>
+      <option value="with_people">岗位和人员一起交换</option></select></label>${reminder}`,
+      v=>send({action:'draft_swap_posts',source,target,swapMode:v.swapMode}),{okText:'确认交换',returnToForm});
+    return;
+  }
+  const name=k=>dailyIdentity(draft.persons[draft.plan.seven[k]||draft.plan.crew[k]]);
+  const fromPool=source.startsWith('person:');
+  const destination=k=>esc(dailyLabel(k,'posts',draft));
+  const rows=[];
+  if(fromPool||name(source))rows.push(`${fromPool?label(source):esc(name(source))} → ${destination(target)}`);
+  if(name(target))rows.push(`${esc(name(target))} → ${fromPool?'待安排区':destination(source)}`);
+  if(!rows.length){toast('两个岗位都没有预排人员',true);return;}
+  const restore=fromPool&&draft.persons[source.slice(7)]?.initialPool?'<p>安排到岗后恢复轮岗。</p>':'';
+  confirmBox('调整预排人员',rows.join('<br>')+restore+reminder,'确认交换',
+    ()=>send({action:'draft_swap_people',source,target}),{lockWhileSubmitting:true,returnToForm});
 }
 function dailyRenamePost(button){
-  if(daily.busy||daily.loading||daily.error||!daily.data?.can_edit||RT.editingPost)return;
+  if(!dailyEditable()||RT.editingPost)return;
   const key=button.dataset.dailyRename,name=button.textContent,date=daily.date,request=daily.request;
   const input=document.createElement('input');input.type='text';input.className='rt-inline-post-name';input.value=name;input.maxLength=40;input.setAttribute('aria-label','岗位名称');
-  let finished=false;daily.source=null;RT.editingPost=true;button.replaceWith(input);input.focus();input.select();
+  let finished=false;RT.editingPost=true;button.replaceWith(input);input.focus();input.select();
   const finish=async save=>{
     if(finished)return;finished=true;const value=input.value.trim();
     try{
@@ -427,7 +626,50 @@ function dailyRenamePost(button){
   input.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key==='Escape'){event.preventDefault();event.stopPropagation();void finish(event.key==='Enter');}});
   input.addEventListener('blur',()=>void finish(true));
 }
+let dailyPostTimer;
+const dailyFolded=new Set();
+document.addEventListener('click',()=>clearTimeout(dailyPostTimer),true);
+function dailyLayout(){
+  if(tab!=='draft')return;
+  const phone=forecastPhoneBoard();
+  $app.querySelectorAll('[data-daily-person],[data-daily-post]').forEach(b=>{b.draggable=!phone&&!b.disabled&&dailyCanDrag(b);});
+  $app.querySelectorAll('[data-daily-toggle]').forEach(button=>{
+    const folded=phone&&dailyFolded.has(button.dataset.dailyToggle);
+    button.hidden=!phone;
+    button.textContent=folded?'展开':'收起';
+    button.setAttribute('aria-label',`${button.textContent} ${button.dataset.dailyToggle} 线路`);
+    button.setAttribute('aria-expanded',String(!folded));
+    button.closest('.rt-line').classList.toggle('rt-daily-folded',folded);
+  });
+  const hint=$app.querySelector('[data-daily-hint]');
+  if(hint)hint.textContent=phone?'点岗位名加撤岗、改名或交换岗位，点姓名安排或交换人员。':'点岗位名加撤岗，双击或 F2 改名。拖岗位可选交换方式，拖姓名换人或移回待安排区。';
+}
+if(typeof forecastPhoneLayout!=='undefined')forecastPhoneLayout.addEventListener('change',dailyLayout);
+function dailyPostClick(event,button){
+  clearTimeout(dailyPostTimer);
+  if(event.detail>1||!dailyEditable()||RT.modalOpen||RT.editingPost)return;
+  const key=button.dataset.dailyRename,data=daily.data;
+  const show=()=>{
+    if(!button.isConnected||data!==daily.data||!dailyEditable()||RT.modalOpen||RT.dragging||RT.editingPost)return;
+    const [lid,i]=key.split('#'),line=data.draft.lines.find(l=>l.id===lid),post=line.posts[i];
+    const open=data.day.lines.find(l=>l.id===lid)?.posts[i]?.open;
+    const assigned=data.draft.plan.seven[key]||data.draft.plan.crew[key];
+    const pending=!post.closedAuto&&!post.openExpired&&post.openAt&&!open;
+    const menu=forecastPhoneBoard()||line.standby||post.draftHold||pendingCloseTime(post)||assigned&&pending;
+    const action=menu?null:pending?'cancel':open?'close':'open';
+    draftPostMenu(key,data,dailyMenuSend(),dailyToggleLine,action);
+  };
+  if(forecastPhoneBoard()||event.detail===0||event.pointerType==='touch'||event.sourceCapabilities?.firesTouchEvents)show();
+  else dailyPostTimer=setTimeout(show,350);
+}
 function bindDraft(){
+  clearTimeout(dailyPostTimer);
+  $app.querySelectorAll('[data-daily-toggle]').forEach(button=>button.onclick=()=>{
+    const key=button.dataset.dailyToggle;
+    if(dailyFolded.has(key))dailyFolded.delete(key);else dailyFolded.add(key);
+    dailyLayout();
+  });
+  dailyLayout();
   $app.querySelectorAll('[data-op-pid]').forEach(button=>button.onclick=()=>{
     const data=daily.data;
     if(daily.busy||daily.loading||daily.error)return;
@@ -468,46 +710,96 @@ function bindDraft(){
   $app.querySelectorAll('[data-daily-date-button]').forEach(b=>b.onclick=()=>void loadDaily(b.dataset.dailyDateButton,''));
   $app.querySelector('[data-daily-time]')?.addEventListener('change',e=>void loadDaily(daily.date,e.target.value));
   $app.querySelector('[data-daily-latest]')?.addEventListener('click',()=>void loadDaily(daily.date,''));
-  $app.querySelectorAll('[data-daily-mode]').forEach(b=>b.onclick=()=>{daily.mode=b.dataset.dailyMode;daily.source=null;RT.render(false,true);});
+  let highlighted=null,dragSource=null;
+  const mark=target=>{
+    if(target&&dragSource){
+      const key=target.dataset.dailySlot;
+      const [lid,i]=key?.split('#')||[];
+      const post=key&&daily.data?.draft?.lines.find(l=>l.id===lid)?.posts[i];
+      if(key?(key===dragSource.key||!post||post.draftHold||dragSource.mode==='people'&&post.draftClosed):
+        dragSource.mode!=='people')target=null;
+    }
+    if(highlighted===target)return;
+    highlighted?.classList.remove('rt-touch-target');
+    highlighted=target;
+    target?.classList.add('rt-touch-target');
+  };
+  const dropSelector='[data-daily-slot],[data-daily-return],[data-daily-pool]';
+  const dropKey=el=>el.dataset.dailySlot||'pool:'+(el.dataset.dailyPool||'unseat');
   $app.querySelectorAll('[data-daily-person],[data-daily-post]').forEach(b=>{
-    const mode=b.dataset.dailyPerson?'people':'posts',key=b.dataset.dailyPerson||b.dataset.dailyPost;
-    let touchStart=null;
-    b.onclick=()=>{if(mode==='people'&&!key.startsWith('person:'))dailyPostMenu(key);};
-    b.onpointerdown=e=>{if(e.pointerType!=='touch'||daily.busy||daily.loading||daily.error)return;touchStart={x:e.clientX,y:e.clientY};RT.dragging=true;b.setPointerCapture(e.pointerId);};
-    const movedEnough=point=>touchStart&&Math.hypot(point.clientX-touchStart.x,point.clientY-touchStart.y)>12;
-    // Consume a drag before the browser starts a fling and uses the next tap to stop it.
-    b.addEventListener('touchmove',event=>{
-      if(event.cancelable&&event.touches.length===1&&movedEnough(event.touches[0]))event.preventDefault();
-    },{passive:false});
-    b.onpointerup=event=>{
-      if(!touchStart)return;
-      const moved=movedEnough(event);
-      touchStart=null;RT.dragging=false;RT.pressing=false;
-      if(!moved)return;
-      event.preventDefault();
-      const target=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-daily-slot]');
-      if(target){daily.source=key;daily.mode=mode;dailyChoose(target.dataset.dailySlot,mode);}
+    const key=b.dataset.dailyPerson;
+    if(key&&!key.startsWith('person:'))b.onclick=()=>{
+      if(!dailyEditable()||RT.modalOpen)return;
+      const plan=daily.data.draft.plan,pid=plan.seven[key]||plan.crew[key];
+      if(pid)dailyPersonMenu(pid,key);else dailyPostMenu(key);
     };
-    b.onpointercancel=()=>{touchStart=null;RT.dragging=false;RT.pressing=false;};
+    let touch=null,suppressClick=false;
+    b.addEventListener('click',e=>{
+      if(suppressClick&&e.detail){e.preventDefault();e.stopImmediatePropagation();}
+    },true);
+    b.onpointerdown=e=>{
+      clearTimeout(dailyPostTimer);
+      suppressClick=false;
+      if(e.pointerType!=='touch'||forecastPhoneBoard())return;
+      const source=dailyDragSource(b);
+      if(!source)return;
+      dragSource=source;touch={x:e.clientX,y:e.clientY,source};
+      RT.dragging=true;b.setPointerCapture(e.pointerId);
+    };
+    const moved=e=>touch&&Math.hypot(e.clientX-touch.x,e.clientY-touch.y)>12;
+    const hit=e=>document.elementFromPoint(e.clientX,e.clientY)?.closest(dropSelector);
+    const scrollTouch=()=>{
+      if(!touch)return;
+      touch.frame=0;
+      if(!b.isConnected||!scrollRotationEdge(touch.clientY))return;
+      mark(hit(touch));
+      touch.frame=requestAnimationFrame(scrollTouch);
+    };
+    b.onpointermove=e=>{
+      if(!moved(e))return;
+      touch.clientX=e.clientX;touch.clientY=e.clientY;
+      mark(hit(e));
+      if(!touch.frame)touch.frame=requestAnimationFrame(scrollTouch);
+    };
+    b.onpointerup=e=>{
+      if(!touch)return;
+      const source=touch.source,dragged=moved(e);
+      cancelAnimationFrame(touch.frame);
+      suppressClick=dragged;
+      touch=null;RT.dragging=false;RT.pressing=false;mark(null);
+      if(!dragged)return;
+      e.preventDefault();
+      const target=hit(e);
+      if(target)dailyDropSource(source,dropKey(target));
+    };
+    b.onpointercancel=()=>{if(!touch)return;cancelAnimationFrame(touch.frame);touch=null;RT.dragging=false;RT.pressing=false;mark(null);};
     b.ondragstart=event=>{
+      clearTimeout(dailyPostTimer);
       const source=rotationDragSourceAtStart(event,b);
-      if(source?.kind!=='daily'||daily.busy||daily.loading||daily.error){event.preventDefault();return;}
-      RT.dragging=true;event.dataTransfer.setData('text/plain',JSON.stringify(source));
+      if(source?.kind!=='daily'||!dailyEditable()||forecastPhoneBoard()){event.preventDefault();return;}
+      dragSource=source;RT.dragging=true;event.dataTransfer.setData('text/plain',JSON.stringify(source));
     };
-    b.ondragend=()=>{RT.dragging=false;RT.pressing=false;};
+    b.ondragend=()=>{dragSource=null;RT.dragging=false;RT.pressing=false;mark(null);};
   });
   $app.querySelectorAll('[data-daily-pid]').forEach(button=>button.onclick=()=>dailyPersonMenu(button.dataset.dailyPid));
   $app.querySelectorAll('[data-daily-rename]').forEach(button=>{
-    button.ondblclick=event=>{event.preventDefault();event.stopPropagation();dailyRenamePost(button);};
-    button.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();dailyRenamePost(button);}};
+    button.onclick=event=>dailyPostClick(event,button);
+    const rename=event=>{
+      clearTimeout(dailyPostTimer);
+      event.preventDefault();event.stopPropagation();
+      if(!RT.modalOpen)dailyRenamePost(button);
+    };
+    button.ondblclick=rename;
+    button.onkeydown=event=>{if(event.key==='F2')rename(event);};
   });
-  $app.querySelectorAll('[data-daily-slot]').forEach(el=>{
-    el.ondragover=e=>e.preventDefault();
+  $app.querySelectorAll(dropSelector).forEach(el=>{
+    el.ondragover=e=>{if(!forecastPhoneBoard()&&RT.dragging){e.preventDefault();mark(el);}};
+    el.ondragleave=e=>{if(!el.contains(e.relatedTarget))mark(null);};
     el.ondrop=event=>{
-      event.preventDefault();RT.dragging=false;RT.pressing=false;
+      event.preventDefault();RT.dragging=false;RT.pressing=false;mark(null);
       let source;
       try{source=JSON.parse(event.dataTransfer.getData('text/plain'));}catch{toast('请选择有效的岗位或人员',true);return;}
-      dailyDropSource(source,el.dataset.dailySlot);
+      dailyDropSource(source,dropKey(el));
     };
   });
   const send=body=>dailySend(body);
@@ -538,18 +830,17 @@ async function openOpeningSettings(){
     const save=async (body,onSaved)=>{
       if(saving)return false;
       saving=true;
+      const owner=document.querySelector('#rtModal .rt-overlay');
       try{
         await rtPost(path,{...body,revision:data.revision,plan_revision:data.plan_revision});
         toast('预排已保存');
+        await RT.load().catch(error=>toast(error.message,true));
         onSaved?.();
         return true;
-      }catch(error){toast(error.message,true);return false;}
-      finally{
-        await RT.load().catch(error=>toast(error.message,true));
-        saving=false;
-      }
+      }catch(error){return rotationSaveError(error,()=>RT.load(),owner);}
+      finally{saving=false;}
     };
-    const posts=data.draft.lines.filter(line=>!line.standby).map(line=>`<optgroup label="${esc(line.id)}线">${line.posts.map((post,index)=>
+    const posts=data.draft.lines.map(line=>`<optgroup label="${esc(line.id)}线">${line.posts.map((post,index)=>
       `<option value="${esc(line.id+'#'+index)}">${esc(post.name)}</option>`).join('')}</optgroup>`).join('');
     openModal(`<h3>预排设置</h3><label>岗位操作<select data-opening-post><option value="">选择岗位</option>${posts}</select></label>
       ${draftSettings(data)}<button type="button" class="secondary" data-close>关闭</button>`,host=>{
@@ -973,7 +1264,7 @@ RT.render = (fromTicker,forceDaily=false,{refreshSettings=false}={}) => {
     daily.date===RT.data.clock.date&&boardDay?.date===daily.date&&boardDay.status==='live';
   if(tab==='draft'&&!forceDaily&&(daily.data?.can_edit||daily.data?.prestart_live||newlyEnabled||weeklyChanged)&&!daily.loading&&!daily.busy&&!daily.error&&!editing()){
     const boundary=daily.date<RT.data.clock.date||(daily.data.prestart_live&&nowMin()>=daily.data.first_start);
-    if(newlyEnabled||boundary||!daily.source&&!fromTicker&&(Number(daily.liveVersion)<Number(RT.data.version)||daily.liveEpoch!==RT.data.syncEpoch)){void loadDaily(daily.date,'',false,{refreshMonth:false});return;}
+    if(newlyEnabled||boundary||!RT.modalOpen&&!fromTicker&&(Number(daily.liveVersion)<Number(RT.data.version)||daily.liveEpoch!==RT.data.syncEpoch)){void loadDaily(daily.date,'',false,{refreshMonth:false});return;}
   }
   // 每秒刷新只更新看板；表单页在正在输入或由计时器触发时不重绘
   if (fromTicker && tab !== 'board') return;

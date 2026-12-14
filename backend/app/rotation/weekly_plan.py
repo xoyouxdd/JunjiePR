@@ -2,13 +2,18 @@
 from app.rotation import daily, engine as E, forecast, service as S
 
 
-def eligible(person, post, kind, opening):
+def eligible(person, post, kind, opening, *, planning=True):
     if not person or person['role']!='rotation' or person.get('manualPaused') or person.get('initialPool'):
+        return False
+    if planning and post.get('closeAt') and person['start'] >= E._m(post['closeAt']):
         return False
     if kind == 'seven':
         return E.seven_crew_candidate(person) and E._m(post.get('openAt'), 420) <= 420
     if post.get('openAt'):
         at = E._m(post['openAt'])
+        if planning:
+            return daily.opens_by_shift(at, person) and not any(
+                a['start'] <= person['start'] < a['end'] for a in (person.get('absences') or ()))
         return person['start']<=at<person['end'] and not any(a['start']<=at<a['end'] for a in person.get('absences',[]))
     return E.opening_crew_candidate(person, opening)
 
@@ -41,8 +46,10 @@ def update_live_person(eng, pid, incoming, minute, actor):
                 absence['done'] = True
         if old.get('weeklyMark'):
             old.pop('initialPool', None)
+            old.pop('initialAway', None)
         old.pop('weeklyMark', None)
         old.update(incoming)
+        daily.check_planned_meal(eng, old)
     else:
         old.update(weeklyMark='休息', initialPool='away')
     old['confirmationSequence'] = old.get('confirmationSequence', 0) + 1
@@ -96,6 +103,7 @@ def refresh(db, aid, day, changed, cfg, uid, actor, *, minute, duties=None, rest
     eng.h.now=minute
     from app.rotation.opening_op import prepare, sync_duties
     if changed:
+        planning = not live or daily.prestart(state, minute)
         opening=E._m(settings['lineOpenAt'])
         roster=S.roster_for(db,aid,day)
         minutes=S.week_minutes(db,aid,day)
@@ -113,9 +121,10 @@ def refresh(db, aid, day, changed, cfg, uid, actor, *, minute, duties=None, rest
                 if old.get('forecastOrder'):
                     person['forecastOrder']=old['forecastOrder']
                 if old.get('initialPool') and not old.get('weeklyMark') and not person.get('initialPool'):
-                    for field in ('initialPool','initialPoolRemaining','manualPaused'):
+                    for field in ('plannedOther','initialPool','initialPoolRemaining','initialAway','manualPaused'):
                         if field in old:
                             person[field]=old[field]
+                daily.check_planned_meal(eng, person)
                 people[pid]=person
             else:
                 people.pop(pid,None)
@@ -134,7 +143,7 @@ def refresh(db, aid, day, changed, cfg, uid, actor, *, minute, duties=None, rest
                     continue
                 line,i,_=daily.slot(state,key)
                 post=line['posts'][i]
-                if pid not in updated or not eligible(people.get(pid),post,kind,opening):
+                if pid not in updated or not eligible(people.get(pid),post,kind,opening,planning=planning):
                     plan[kind].pop(key)
                     if (post.get('draftHold') or {}).get('pid')==pid:
                         post.pop('draftHold')
@@ -146,7 +155,7 @@ def refresh(db, aid, day, changed, cfg, uid, actor, *, minute, duties=None, rest
         for key,kind in sorted(vacancies.items(),key=lambda item:item[1]!='seven'):
             line,i,_=daily.slot(state,key)
             post=line['posts'][i]
-            choices=[p for p in people.values() if p['pid'] not in used and eligible(p,post,kind,opening)]
+            choices=[p for p in people.values() if p['pid'] not in used and eligible(p,post,kind,opening,planning=planning)]
             if not choices:
                 unresolved.append(post['key'])
                 continue

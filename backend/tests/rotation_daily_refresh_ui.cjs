@@ -68,7 +68,13 @@ let server,browser,log='';
    await page.waitForFunction(()=>!daily.busy&&!daily.loading&&!RT.modalOpen);
    // Drive the actual HTML drag handlers. This test measures the save and
    // scroll behavior independently of headless browser mouse drag synthesis.
-   await page.evaluate(mode=>{
+   if(await page.evaluate(()=>forecastPhoneBoard())){
+    await page.locator(mode==='post'?'[data-daily-post="A#0"]':'[data-daily-person="A#0"]').tap();
+    await page.locator(mode==='post'?'[data-swap-post]':'[data-daily-exchange]').tap();
+    await page.locator('#rtModal [name=group]').selectOption({label:'线路 B'});
+    await page.locator('#rtModal [name=target]').selectOption('B#0');
+    await page.getByRole('button',{name:'下一步'}).tap();
+   }else await page.evaluate(mode=>{
     const transfer=new DataTransfer();
     const source=document.querySelector(`[data-daily-${mode}="A#0"]`);
     const target=document.querySelector('[data-daily-slot="B#0"]');
@@ -77,6 +83,7 @@ let server,browser,log='';
     source.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:transfer}));
    },mode);
    await page.getByRole('button',{name:'确认交换',exact:true}).waitFor();
+   if(mode==='post')await page.locator('#rtModal [name=swapMode]').selectOption('with_people');
    await beforeConfirm?.();
    await page.evaluate(()=>{
     scrollTo({top:700,behavior:'instant'});

@@ -60,9 +60,7 @@ def supersede_affected_handoffs(eng, line_id, post):
             result['superseded'] = True
 
 
-def transfer(eng, body, now, actor):
-    from app.rotation import forecast as F
-
+def transfer_destination(eng, body):
     source = eng.line(body.get('line'))
     target = eng.line(body.get('target_line'))
     if source is target:
@@ -81,6 +79,18 @@ def transfer(eng, body, now, actor):
         raise ActionError('请先解除定岗或完成等待接替的撤岗')
     if any(p['name'] == post['name'] for p in target['posts']):
         raise ActionError('目标线路已有同名岗位，请先调整名称')
+    return source, target, post, index
+
+
+def move_planned_post(state, source, original, target, index, assignments):
+    target['posts'].insert(index, source['posts'].pop(original))
+    remap_post_plan(state, assignments)
+
+
+def transfer(eng, body, now, actor):
+    from app.rotation import forecast as F
+
+    source, target, post, index = transfer_destination(eng, body)
     person = eng.P.get(post.get('occ'))
     if post.get('occ') and (not person or person['state'] not in {'onpost', 'notyet'}):
         raise ActionError('岗位人员状态已变化，请刷新后重试')
@@ -114,13 +124,11 @@ def transfer(eng, body, now, actor):
         F.resume_line_post(post)
         if not person:
             post['since'] = None
-    source['posts'].pop(original)
-    target['posts'].insert(index, post)
-    remap_post_plan(eng.d, assignments)
-    if target_active and person:
+    move_planned_post(eng.d, source, original, target, index, assignments)
+    if target_active and person and person['state'] == 'onpost':
         # Accounting segments follow line membership, while displayed/continuous clocks stay intact.
         start = person.get('lineSegmentStart', person.get('lineStart'))
-        if person['state'] == 'onpost' and start is not None:
+        if start is not None:
             boundary = max(now, start)
             if boundary > start:
                 eng.h.segment(person['pid'], source['id'], start, boundary)
@@ -132,7 +140,7 @@ def transfer(eng, body, now, actor):
         person['confirmationSequence'] = person.get('confirmationSequence', 0) + 1
         if person.get('batchResult'):
             person['batchResult']['superseded'] = True
-        outcome = 'carried' if person['state'] == 'onpost' else 'reserved'
+        outcome = 'carried'
     elif target_active and worker:
         outcome = 'reserved'
     supersede_affected_handoffs(eng, source['id'], post)

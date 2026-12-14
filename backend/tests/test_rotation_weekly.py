@@ -344,3 +344,18 @@ def test_restore_does_not_temporarily_assign_tr_to_unqualified_holder(monkeypatc
     assert duties['trainer']=='OP1' and duties['1']=='OP7'
     assert state['openingCleared']==['spare']
     assert 'TR' not in duties.values()
+
+
+def test_weekly_scheduled_opening_respects_prestart_shift():
+    from app.rotation import weekly_plan
+    post = {'openAt': '09:30'}
+    person = {'role': 'rotation', 'start': 435, 'end': 975}
+    assert not weekly_plan.eligible(person, post, 'crew', 435)
+    assert weekly_plan.eligible(person, post, 'crew', 435, planning=False)
+    person['start'] = 570
+    assert weekly_plan.eligible(person, post, 'crew', 435)
+    person['start'] = 585
+    assert weekly_plan.eligible(person, post, 'crew', 435)
+    assert not weekly_plan.eligible(person, dict(post, closeAt='09:45'), 'crew', 435)
+    person['absences'] = [{'start': 580, 'end': 600}]
+    assert not weekly_plan.eligible(person, post, 'crew', 435)

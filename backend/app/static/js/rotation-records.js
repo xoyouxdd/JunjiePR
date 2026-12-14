@@ -9,7 +9,7 @@ const EVENT_NAME = {
   request_out:'申请出圈',request_sick:'申请病假',cancel_pending_away:'取消等待接替出圈',cancel_pending_sick:'取消等待接替休病假',cancel_fixed_absence:'取消固定出圈',post_schedule:'设置加撤岗时间',line_change:'调整线路状态',
   plan_place:'安排预排岗位',draft_person:'调整预排人员',draft_swap_people:'预排人员换岗',draft_swap_posts:'预排岗位互换',
   draft_set:'调整预排站位',draft_role:'修改预排角色',draft_post:'调整预排岗位',draft_rename_post:'预排岗位改名',
-  post_transfer:'跨线移岗',post_create:'新建岗位',post_delete:'删除岗位',draft_post_create:'预排新建岗位',draft_post_delete:'预排删除岗位',
+  post_transfer:'跨线移岗',draft_post_transfer:'预排跨线移岗',post_create:'新建岗位',post_delete:'删除岗位',draft_post_create:'预排新建岗位',draft_post_delete:'预排删除岗位',
   batch_check_in:'班前签到',correct_check_in:'补记已到',
   draft_fill_spares: '补齐备用岗位',draft_line:'预排线路启停',opening_tr:'指定早班 TR',opening_op:'调整早班 OP / TR',
   workflow_checkpoint:'操作恢复点',workflow_restore:'恢复线路上一步',rename_post:'岗位改名',hold101:'101定岗',resume101:'取消101定岗',delete_day_note:'删除当日备注',exception_report:'异常处理原因',forecast_timeout:'上岗超时',task_timeout:'任务超时',task_transfer:'任务转接',task_refresh:'任务刷新',
@@ -37,6 +37,7 @@ function detailText(item) {
   if (d.flag) parts.push(`${d.on ? '标记' : '取消'}${d.flag}`);
   if(item.type==='force_place'&&d.previous)parts.push(`${({meal:'吃饭',meal_rest:'饭后休息',rest:'休息'})[d.previous.kind]||'休息'}中断，剩余 ${Math.ceil(d.previous.remaining||0)} 分钟${d.replaced?'，原人员下线待确认休息':''}`);
   if(item.type==='post_order'&&d.target_line)parts.push(`跨线至 ${d.target_line}`);
+  if(item.type==='draft_post_transfer')parts.push(d.fromLine+' 第'+d.fromPosition+'岗 → '+d.toLine+' 第'+d.toPosition+'岗');
   if(item.type==='post_transfer'){
     parts.push(`${d.fromLine} 第${d.fromPosition}岗 → ${d.toLine} 第${d.toPosition}岗`);
     if(d.targetActive===false)parts.push('目标线路未开线');
@@ -92,11 +93,13 @@ function detailText(item) {
     if(d.operation==='shift'&&Number.isFinite(d.start)&&Number.isFinite(d.end)){
       const before=Array.isArray(d.before)?d.before.map(recordTime).join('–')+' → ':'';
       parts.push(before+[d.start,d.end].map(recordTime).join('–'));
-    }else if(adjustment[d.operation])parts.push(adjustment[d.operation]);
+    }else if(d.operation==='pool')parts.push('预排移入'+({pending:'待确定休息',meal:'吃饭区',rest:'休息区',away:'圈外人员',other:'其他人员'}[d.pool]||'人员池'));
+    else if(adjustment[d.operation])parts.push(adjustment[d.operation]);
   }
   if(item.type==='draft_set'||(item.type==='draft_swap_people'&&'after' in d)){
     if('after' in d)parts.push((d.before||'空岗')+' → '+(d.after||'空岗'));
   }else if(d.source&&d.target&&item.type.startsWith('draft_swap')){
+    if(d.swapMode)parts.push(d.swapMode==='posts'?'只交换岗位':'连人带岗');
     parts.push((d.source_label||d.source)+' ↔ '+(d.target_label||d.target));
   }
   if(item.type==='draft_list'&&Array.isArray(d.after)){
@@ -110,6 +113,7 @@ function detailText(item) {
   if(item.type==='line_change')parts.push(d.active?'启用':'停用');
   if((item.type==='post_schedule'||item.type==='post_create')&&typeof d.open==='boolean'){
     if(Number.isFinite(d.cancelled_open_at))parts.push('取消待加岗 · 原定 '+recordTime(d.cancelled_open_at));
+    else if(Number.isFinite(d.cancelled_close_at))parts.push('取消待撤岗 · 原定 '+recordTime(d.cancelled_close_at));
     else parts.push((d.open?'安排加岗':'安排撤岗')+(Number.isFinite(d.effective_at)?' · '+recordTime(d.effective_at):''));
   }
   if(item.type==='mode101_target')parts.push(d.target===null?'标记为待下线':d.target_name?'标记应到岗位：'+d.target_name:'修改应到岗位标记');

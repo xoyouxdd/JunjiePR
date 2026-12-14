@@ -412,9 +412,24 @@ button.rt-chip { cursor: pointer; }
 .rt-daily-slot :is(button,select) {width:100%;min-width:0;min-height:44px;white-space:normal;overflow-wrap:anywhere;}
 .rt-daily-post {cursor:grab;text-align:left;}
 .rt-daily-person {cursor:grab;text-align:left;border-color:#b8cfe8;}
+.rt-daily-person[draggable=false],.rt-daily-post[draggable=false] {cursor:pointer;touch-action:auto;}
+[data-daily-preview] .rt-task-slot {flex-wrap:wrap;overflow-wrap:anywhere;}
+[data-daily-preview] .rt-task-slot strong {white-space:normal;}
+[data-daily-preview] summary {cursor:pointer;}
 @media(max-width:480px){.rt-daily-calendar {gap:4px;}.rt-daily-calendar button {padding:4px 1px;}.rt-daily-calendar small {font-size:var(--fs-2xs);}}
 
-.rt-daily-slot button {touch-action:none;}
+.rt-daily-board button[draggable="true"] {touch-action:none;}
+.rt-daily-board .rt-phone-line-menu { display:flex; justify-content:space-between; min-height:40px; }
+.rt-daily-board .rt-daily-folded > .rt-post {display:none;}
+.rt-daily-return {
+  border:1px dashed var(--primary); border-radius:var(--radius-sm); color:var(--primary);
+  padding:12px; text-align:center; grid-column:1/-1; background:var(--panel);
+}
+@media (max-width:760px), (pointer:coarse) and (max-height:600px) {
+  .rotation-page .rt-workflow-board .rt-daily-board:has([data-daily-toggle]) .rt-lines {grid-template-columns:1fr;}
+  .rt-daily-return {display:none;}
+  .rt-daily-board .rt-daily-slot button,.rt-daily-board button[data-daily-pid] {touch-action:manipulation;cursor:pointer;}
+}
 .rt-workflow-board :is([data-f-post],[data-f-drag])[draggable="true"] {
   touch-action:pinch-zoom;
   -webkit-touch-callout:none;
@@ -1044,6 +1059,14 @@ html[data-skin="dark"] .rt-line-head:is(.g-A,.g-B,.g-C,.g-D,.g-E) { color: #1622
 .rt-manager-live .rt-post-person-main { display:grid; justify-items:end; gap:2px; }
 .rt-manager-live .rt-post-name { max-width:100%; }
 .rt-manager-live .rt-post-person-detail { justify-content:flex-end; }
+.rt-post-compact .rt-plan-time,
+.rt-workflow-board .rt-daily-slot.rt-has-plan-time .rt-mins {
+  color:var(--text-secondary); font-size:var(--fs-xs); font-weight:500;
+  white-space:normal; overflow-wrap:anywhere; max-width:100%; font-variant-numeric:tabular-nums;
+}
+.rt-workflow-board .rt-daily-slot.rt-has-plan-time .rt-mins {
+  grid-column:1 / -1; justify-self:end; line-height:1.25;
+}
 .rt-manager-live .rt-post-compact.closed .rt-who-name { color:var(--text-secondary); }
 
 /* 未开岗降低字重，保留已预排人员的姓名层级。 */

@@ -72,6 +72,20 @@ def test_mixed_opening_op_labels_and_tr_designation(rotation, identified):
         assert all(saved[pid]['opDuty']==people[pid]['opDuty'] for pid in members if pid!=p['pid'])
 
 
+def expected_manager_lines(display_lines, plan):
+    """Check every displayed field plus the manager-only seat type derived from the saved plan."""
+    expected = deepcopy(display_lines)
+    for line in expected:
+        for index, post in enumerate(line['posts']):
+            assert 'planKind' not in post and 'plannedHoldReason' not in post
+            slot = f"{line['id']}#{index}"
+            for kind in ('seven', 'crew'):
+                if plan[kind].get(slot):
+                    assert post['occ'] == plan[kind][slot]
+                    post['planKind'] = kind
+    return expected
+
+
 def test_board_and_screen_prearrange_at_exactly_0100_without_early_staffing(rotation):
     with rotation.factory() as db,S.transaction(db):
         cfg=S.load_config(db,rotation.attraction_id)
@@ -85,7 +99,9 @@ def test_board_and_screen_prearrange_at_exactly_0100_without_early_staffing(rota
     with rotation.factory() as db:
         board=S.board_payload(db,rotation.attraction_id)['day']
         screen=S.screen_payload(db,rotation.attraction_id)['day']
-        assert board['status']=='live' and board['lines']==screen['lines']
+        plan = S.day_state(S.day_row(db, rotation.attraction_id, DAY))['plan']
+        assert board['status']=='live'
+        assert board['lines'] == expected_manager_lines(screen['lines'], plan)
         assert all(p['state']=='notyet' and p.get('continuousStart') is None for p in board['persons'])
         assert all(line['sortAt']==0 for line in board['lines'])
         assert db.query(RotationSegment).count()==0
@@ -435,6 +451,9 @@ def test_post_menu_saves_only_the_selected_day_and_activates_at_the_planned_time
     original = read(rotation)['draft']
     pid = original['plan']['crew']['A#0']
     edit(rotation, action='draft_post', post='A#0', change='hold', reason='现场任务')
+    for op in ('sick', 'away', 'back', 'shift'):
+        with pytest.raises(S.ActionError, match='预予定岗'):
+            edit(rotation, action='draft_person', operation=op, pid=pid)
     with pytest.raises(S.ActionError, match='预予定岗'):
         edit(rotation, action='draft_swap_people', source='A#0', target='B#0')
     with pytest.raises(S.ActionError, match='取消定岗'):
@@ -570,6 +589,71 @@ def test_future_preview_swap_and_stale_revision_are_atomic(rotation):
     edit(rotation, action='draft_set', kind='crew', key='B#1', pid='')
     edit(rotation, action='draft_swap_people', source='A#0', target='B#1')
     assert 'A#0' not in read(rotation)['draft']['plan']['crew']
+
+
+def test_draft_post_only_swap_and_transfer_keep_planned_people_and_no_clocks(rotation):
+    prepare(rotation)
+    edit(rotation, action='draft_rename_post', post='A#0', expected_name=read(rotation)['draft']['lines'][0]['posts'][0]['name'], name='移动测试岗')
+    before = read(rotation)['draft']
+    edit(rotation, action='draft_swap_posts', source='A#0', target='A#1', swapMode='posts')
+    after = read(rotation)['draft']
+    assert after['plan'] == before['plan']
+    assert after['lines'][0]['posts'][1]['name'] == '移动测试岗'
+    key = after['lines'][0]['posts'][1]['key']
+    move = dict(action='draft_post_transfer', line='A', post_key=key, target_line='B', target_i=0)
+    for change in [dict(move, target_i=-1), dict(move, target_line='A'), dict(move, post_key='stale'),
+                   dict(action='draft_swap_posts', source='A#0', target='A#1', swapMode='bad')]:
+        with pytest.raises(S.ActionError):
+            edit(rotation, **change)
+        assert read(rotation)['draft'] == after
+    edit(rotation, **move)
+    moved = read(rotation)['draft']
+    assert moved['lines'][1]['posts'][0]['key'] == key
+    assert moved['plan']['crew']['B#0'] == after['plan']['crew']['A#1']
+    assert moved['plan']['crew']['B#1'] == after['plan']['crew']['B#0']
+    assert moved['status'] == 'draft'
+    with rotation.factory() as db:
+        assert not any(db.query(model).count() for model in (RotationDuty, RotationSegment, RotationNotice, RotationSnapshot))
+
+
+def test_draft_timed_transfer_keeps_schedule_and_rejects_stale_or_late_swaps(rotation):
+    prepare(rotation)
+    edit(rotation, action='draft_post_create', line='A', i=0, name='预约入口', time='09:30')
+    before = read(rotation)
+    post = before['draft']['lines'][0]['posts'][0]
+    with pytest.raises(S.ActionError, match='加岗时间'):
+        edit(rotation, action='draft_swap_posts', source='A#0', target='A#1', swapMode='posts')
+    assert read(rotation)['draft'] == before['draft']
+    move = dict(action='draft_post_transfer', line='A', post_key=post['key'], target_line='B', target_i=1)
+    edit(rotation, **move)
+    after = read(rotation)
+    assert after['draft']['lines'][1]['posts'][1] == post
+    with pytest.raises(S.ConfirmationConflict):
+        edit(rotation, revision=before['revision'], **move)
+    assert read(rotation)['draft'] == after['draft']
+
+
+def test_draft_post_only_swap_preserves_early_worker_and_rejects_holds(rotation):
+    prepare(rotation)
+    with rotation.factory() as db, S.transaction(db):
+        row = S.day_row(db, rotation.attraction_id, FUTURE)
+        state = S.day_state(row)
+        early = state['plan']['crew'].pop('A#0')
+        state['persons'][early]['start'] = 420
+        state['lines'][0]['posts'][0]['seven'] = 1
+        state['plan']['seven']['A#0'] = early
+        S.save_day(db,row,state)
+    swap = dict(action='draft_swap_posts', source='A#0', target='A#1', swapMode='posts')
+    edit(rotation, **swap)
+    assert read(rotation)['draft']['plan']['crew']['A#0'] == early
+    edit(rotation, **swap)
+    assert read(rotation)['draft']['plan']['seven']['A#0'] == early
+    edit(rotation, action='draft_post', post='A#0', change='hold')
+    before = read(rotation)['draft']
+    for mode in ('posts','with_people'):
+        with pytest.raises(S.ActionError):
+            edit(rotation, **dict(swap, swapMode=mode))
+    assert read(rotation)['draft'] == before
 
 
 def test_future_plan_starts_only_on_its_day_preserving_edits(rotation):
@@ -944,11 +1028,12 @@ def test_opening_freezes_whole_day_once_and_later_board_changes_do_not_touch_it(
     with rotation.factory() as db, S.transaction(db):
         row=S.day_row(db,rotation.attraction_id,DAY);state=S.day_state(row)
         state['persons']['5']['start']=720;S.save_day(db,row,state)
-    expected = read(rotation, DAY)['day']['lines']
+    before = read(rotation, DAY)
     set_clock(rotation, DAY, 435)
     opening = read(rotation, DAY)
     assert opening['frozen'] and not opening['can_edit'] and opening['opening_source']=='opening'
-    assert opening['as_of']==435 and opening['day']['lines']==expected
+    assert opening['as_of']==435
+    assert expected_manager_lines(opening['day']['lines'], before['draft']['plan']) == before['day']['lines']
     with rotation.factory() as db, S.transaction(db):
         row=S.day_row(db,rotation.attraction_id,DAY);state=S.day_state(row)
         state['lines'][0]['posts'][0]['name']='运行后的调整'
@@ -1166,3 +1251,181 @@ def test_saved_draft_changes_identify_the_operator_and_affected_posts(formal_rot
         assert by_type['draft_list']['detail']['after'] == ['3','4']
         assert by_type['draft_set']['post'] == '入口' and by_type['draft_discard']['actor'] == '预排主管'
         assert [r['detail']['after'] for r in edits if r['type'] == 'draft_close'] == ['22:30']
+
+
+def test_opening_conflict_all_placement_routes(rotation):
+    prepare(rotation)
+    edit(rotation, action='draft_post_create', line='A', i=0, name='晚开', time='09:30')
+    before = read(rotation)
+    state = before['draft']
+    pid = state['plan']['crew']['A#1']
+    move = dict(action='draft_swap_people', source='A#1', target='A#0')
+    waiting = next(no for no in state['persons'] if no not in state['plan']['crew'].values())
+    for body in (move, dict(move, source='person:'+waiting),
+                 dict(action='draft_set', kind='crew', key='A#0', pid=waiting),
+                 dict(action='draft_batch', changes=[dict(action='draft_post_create', line='B', i=0, name='临时'), move])):
+        with pytest.raises(S.ActionError, match='加岗时间不能晚于'):
+            edit(rotation, **body)
+        assert read(rotation)['revision'] == before['revision']
+    board = S.E.Engine(deepcopy(state), dict(S.E.DEFAULT_SETTINGS), Hooks({}))
+    forecast.initialize(board)
+    board.publish(419, 'board')
+    with pytest.raises(S.ActionError, match='加岗时间不能晚于'):
+        board.act_plan_place(pid, 'A', 0, 419, 'board')
+    edit(rotation, action='draft_person', pid=pid, operation='shift', start='09:30', end='17:30')
+    edit(rotation, **move)
+    with pytest.raises(S.ActionError, match='加岗时间不能晚于'):
+        edit(rotation, action='draft_person', pid=pid, operation='shift', start='09:29', end='17:30')
+
+
+def test_daily_status_transitions_and_reason(rotation):
+    prepare(rotation)
+    def change(op, **kw):
+        edit(rotation, action='draft_person', pid='1', operation=op, **kw)
+    with pytest.raises(S.ActionError, match='回圈'):
+        change('back')
+    with pytest.raises(S.ActionError, match='500'):
+        change('away', reason='长'*501)
+    change('away', reason=' 会议 ')
+    state = read(rotation)['draft']
+    assert state['persons']['1']['initialAway']['manual']['reason'] == '会议'
+    board = S.E.Engine(deepcopy(state), dict(S.E.DEFAULT_SETTINGS), Hooks({}))
+    forecast.initialize(board)
+    board.publish(419, 'board')
+    board.tick(435)
+    assert board.P['1']['away']['manual']['reason'] == '会议'
+    assert 'initialAway' not in board.P['1']
+    with pytest.raises(S.ActionError, match='回圈'):
+        change('away')
+    change('sick')
+    for op in ('away', 'sick'):
+        with pytest.raises(S.ActionError, match='回圈'):
+            change(op)
+    change('back')
+    p = read(rotation)['draft']['persons']['1']
+    assert p['initialPool'] == 'rest' and 'initialAway' not in p
+
+
+def test_plan_seconds_and_pool_changes(rotation):
+    prepare(rotation)
+    edit(rotation, action='draft_post_create', line='A', i=2, name='临时', time='07:10:30')
+    edit(rotation, action='draft_post', post='A#2', change='close', time='10:00:30')
+    edit(rotation, action='draft_post', post='A#2', change='open', time='07:12:45')
+    state = read(rotation)['draft']
+    post = state['lines'][0]['posts'][2]
+    assert (post['openAt'], post['closeAt']) == ('07:12:45', '10:00:30')
+    pid = state['plan']['crew']['A#0']
+    for pool in ('rest', 'meal', 'pending', 'away', 'other'):
+        edit(rotation, action='draft_person', operation='pool', pid=pid, pool=pool)
+        state = read(rotation)['draft']
+        assert state['persons'][pid].get('initialPool') == (None if pool == 'other' else pool)
+        assert pid not in state['plan']['crew'].values()
+    with pytest.raises(S.ActionError):
+        edit(rotation, action='draft_post', post='A#2', change='open', time='07:12', day_offset=3)
+
+
+def test_daily_standby_scheduling_and_next_day(rotation):
+    prepare(rotation)
+    edit(rotation, action='draft_line', line='A', active=False)
+    edit(rotation, action='draft_post', post='A#0', change='open', time='07:14:30')
+    state = read(rotation)['draft']
+    assert state['lines'][0]['standby'] and state['lines'][0]['posts'][0]['openAt'] == '07:14:30'
+    edit(rotation, action='draft_post', post='A#1', change='open')
+    assert not read(rotation)['draft']['lines'][0]['standby']
+    edit(rotation, action='draft_person', operation='shift', pid='1', start='16:30', end='01:30')
+    edit(rotation, action='draft_post', post='A#0', change='close', time='00:30:20', day_offset=1)
+    assert read(rotation)['draft']['lines'][0]['posts'][0]['closeAt'] == '24:30:20'
+    edit(rotation, action='draft_person', operation='pool', pool='meal', pid='1')
+    with pytest.raises(S.ActionError, match='用餐工时'):
+        edit(rotation, action='draft_person', operation='shift', pid='1', start='16:30', end='18:30')
+
+
+def test_daily_standby_transfer_unassigns_and_keeps_times(rotation):
+    prepare(rotation)
+    state = read(rotation)['draft']
+    post = state['lines'][0]['posts'][0]
+    pid = state['plan']['crew']['A#0']
+    edit(rotation, action='draft_rename_post', post='A#0', expected_name=post['name'], name='单独调动')
+    edit(rotation, action='draft_post', post='A#0', change='close', time='10:00')
+    edit(rotation, action='draft_line', line='B', active=False)
+    edit(rotation, action='draft_post_transfer', line='A', post_key=post['key'], target_line='B', target_i=0)
+    data = read(rotation)
+    moved = data['draft']['lines'][1]['posts'][0]
+    assert moved['key'] == post['key'] and moved['closeAt'] == '10:00'
+    assert pid not in data['draft']['plan']['crew'].values()
+    assert data['day']['lines'][1]['posts'][0]['occ'] is None
+    edit(rotation, action='draft_post_delete', post='B#0')
+    assert post['key'] not in [p['key'] for p in read(rotation)['draft']['lines'][1]['posts']]
+
+
+def test_daily_close_conflict_for_time_assignment_and_shift(rotation):
+    prepare(rotation)
+    before = read(rotation)
+    pid = before['draft']['plan']['crew']['A#0']
+    for time in ('07:05', '07:15'):
+        with pytest.raises(S.ActionError, match='撤岗时间须晚于预排'):
+            edit(rotation, action='draft_post', post='A#0', change='close', time=time)
+    assert read(rotation)['revision'] == before['revision']
+    edit(rotation, action='draft_post', post='A#0', change='close', time='07:15:01')
+    with pytest.raises(S.ActionError, match='撤岗时间须晚于预排'):
+        edit(rotation, action='draft_person', operation='shift', pid=pid, start='07:16', end='16:15')
+    edit(rotation, action='draft_set', key='A#0', kind='crew', pid='')
+    edit(rotation, action='draft_post', post='A#0', change='close', time='07:05')
+    for body in (dict(action='draft_set', key='A#0', kind='crew', pid=pid),
+                 dict(action='draft_swap_people', source='person:'+pid, target='A#0')):
+        with pytest.raises(S.ActionError, match='撤岗时间须晚于预排'):
+            edit(rotation, **body)
+
+
+def test_seven_slot_shift_round_trip_preserves_worker(rotation):
+    prepare(rotation)
+    with rotation.factory() as db, S.transaction(db):
+        row = S.day_row(db, rotation.attraction_id, FUTURE)
+        state = S.day_state(row)
+        pid = state['plan']['crew'].pop('A#0')
+        state['persons'][pid]['start'] = 420
+        state['lines'][0]['posts'][0]['seven'] = 1
+        state['plan']['seven']['A#0'] = pid
+        S.save_day(db, row, state)
+    for start, group in [('07:15', 'crew'), ('07:00', 'seven')]:
+        edit(rotation, action='draft_person', operation='shift', pid=pid, start=start, end='16:15')
+        state = read(rotation)['draft']
+        D.validate_plan(state)
+        assert state['plan'][group]['A#0'] == pid
+
+
+def test_scheduled_post_blank_withdrawal_requires_explicit_cancellation(rotation):
+    prepare(rotation)
+    edit(rotation, action='draft_post_create', line='A', i=2, name='预约新增', time='07:10')
+    edit(rotation, action='draft_swap_people', source='A#0', target='A#2')
+    before = read(rotation)['draft']
+    assert before['plan']['crew']['A#2']
+    with pytest.raises(S.ActionError, match='请选择撤岗时间'):
+        edit(rotation, action='draft_post', post='A#2', change='close', time='')
+    assert read(rotation)['draft'] == before
+    edit(rotation, action='draft_post', post='A#2', change='close', time='', cancel_opening=True)
+    after = read(rotation)['draft']
+    assert 'A#2' not in after['plan']['crew']
+    assert not after['lines'][0]['posts'][2]['openAt']
+
+
+def test_draft_transfer_preview_is_read_only_and_rejects_stale_revision(rotation):
+    prepare(rotation)
+    before = read(rotation)
+    post = before['draft']['lines'][0]['posts'][0]
+    body = dict(line='A', post_key=post['key'], target_line='B', target_i=1, revision=before['revision'])
+    with rotation.factory() as db, pytest.raises(S.ActionError, match='同名'):
+        D.draft_transfer_preview(db, rotation.attraction_id, FUTURE, body)
+    edit(rotation, action='draft_rename_post', post='A#0', name='独立入口', expected_name=post['name'])
+    before = read(rotation)
+    body['revision'] = before['revision']
+    with rotation.factory() as db:
+        result = D.draft_transfer_preview(db, rotation.attraction_id, FUTURE, body)
+    assert result['effect']['workerOutcome'] == 'reserved' and result['selectedIndex'] == 1
+    assert read(rotation)['draft'] == before['draft']
+    edit(rotation, action='draft_post_transfer', **body)
+    after = read(rotation)
+    assert after['draft']['lines'][1]['posts'][1]['key'] == post['key']
+    with rotation.factory() as db, pytest.raises(S.ConfirmationConflict):
+        D.draft_transfer_preview(db, rotation.attraction_id, FUTURE, body)
+    assert read(rotation)['revision'] == after['revision']

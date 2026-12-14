@@ -86,6 +86,8 @@ async function ok(r){assert(r.ok(),await r.text());return r.json();}
     const duplicate=await request.post(base+'/api/rotation-board/act',{data:submittedBody});
     assert.equal(duplicate.status(),409);
     const member=await browser.newContext();await ok(await member.request.post(base+'/api/login',{data:{employee_no:'9710000',password:'formal-fixture-2026'}}));
+    const draftDenied=await member.request.post(base+'/api/rotation-board/daily/'+after.date+'/post-transfer-preview',{data:{revision:0}});
+    assert.equal(draftDenied.status(),403);
     const previewDenied=await member.request.post(base+'/api/rotation-board/post-transfer-preview',{data:{line:'B',post_key:post.key,target_line:'A',expected_snapshot:after.forecastSnapshot}});assert.equal(previewDenied.status(),403);
     const denied=await member.request.post(base+'/api/rotation-board/act',{data:{action:'post_transfer',line:'B',post_key:post.key,target_line:'A',target_i:0,expected_snapshot:after.forecastSnapshot}});assert.equal(denied.status(),403);await member.close();
 

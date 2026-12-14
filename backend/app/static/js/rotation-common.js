@@ -225,6 +225,7 @@ function openingShift(p){
 }
 function plannedRestLabel(p){
   if(p.state!=='notyet')return null;
+  if(p.plannedOther)return null;
   const opening=openingShift(p)&&!p.initialPool&&!p.manualPaused&&
     !(p.absences||[]).some(a=>a.start<=p.start&&p.start<a.end);
   return p.initialPool==='rest'||opening?`${hm(p.start)} 开始休息`:null;
@@ -437,7 +438,68 @@ function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0,
   if (previousOverlay) activeRotationConfirmation = previousConfirmation;
 }
 
-function formBox(title, fields, run, { warn = false, okText = '确定', onOpen = null } = {}) {
+function rotationPoolSummary(person,pool,planning){
+  if(planning&&pool==='other')return `<p>${esc(person.name)} · ${esc(person.pid)} → 其他人员</p><p class="field-hint">清除原岗位预排，到班后按正常班次安排。</p>`;
+  return `<p>${esc(person.name)} · ${esc(person.pid)} → ${esc(FORECAST_POOL_LABELS[pool])}</p>${planning?'<p class="field-hint">清除原岗位预排，按班次生效。</p>':''}`;
+}
+function rotationScheduleFields(offset,label='计划时间（留空立即生效）'){
+  return `<label>计划日期<select name="day_offset">${['本工作日','次日','后日'].map((text,i)=>`<option value="${i}" ${i===offset?'selected':''}>${text}</option>`).join('')}</select></label>
+    <label>${label}<input type="time" name="time" step="1"></label>`;
+}
+function rotationScheduleValue(form,value,offset=0){
+  const [hours,...parts]=String(value||'').split(':');
+  form.elements.day_offset.value=String(value?Math.floor(Number(hours)/24):offset);
+  form.elements.time.value=value?[pad2(Number(hours)%24),...parts].join(':'):'';
+}
+function rotationDeletePostPicker(rows,choose){
+  formBox('删除空岗',`<label>选择岗位<select name="post" required><option value="">请选择岗位</option>${rows.map(({key,post,i})=>{
+    const time=rotationPostScheduleLabel(post);
+    return `<option value="${esc(key)}">第 ${i+1} 岗 · ${esc(post.name)}${time?' · '+esc(time):''}</option>`;
+  }).join('')}</select></label>`,(values,form)=>{
+    const row=rows.find(item=>item.key===values.post);
+    if(row)choose(row,form);
+    return false;
+  },{okText:'下一步'});
+}
+function rotationConfirmDeletePost(date,line,index,post,remove,returnToForm){
+  const schedule=rotationPostScheduleLabel(post);
+  confirmBox('删除空岗',`从 ${esc(date)} 的班表删除 ${esc(line)} 线第 ${index+1} 岗「${esc(post.name)}」。${schedule?'相关安排也会取消。'+esc(schedule):''}`,
+    '确认删除',remove,{warn:true,lockWhileSubmitting:true,returnToForm});
+}
+function rotationConfirmCancelClose(post,save){
+  confirmBox('取消待撤岗',`取消 ${esc(post.name)} 的 ${esc(post.closeAt)} 撤岗计划，保留开放安排。`,'确认取消',save,{lockWhileSubmitting:true});
+}
+function rotationCancelAddNotice(post,time){
+  return `将取消 ${time} 的加岗计划和关联的撤岗时间，岗位保留。${post.occ?(post.occName||'预排人员')+' 将移回待安排区。':''}`;
+}
+function rotationTargetLabel(post,person,mode,planning=true){
+  const seven=planning&&post.seven?'（7点岗位）':'';
+  const identity=person?person.name+' · '+person.pid:'';
+  if(mode==='posts')return post.name+seven+(identity?' · '+identity:'');
+  if(mode==='exchange'&&person)return person.name+' · '+post.name+' · '+person.pid+seven;
+  return post.name+' · '+(identity||'空岗')+seven;
+}
+function rotationTargetPicker(groups,title,label,exchange,choose,pools=new Set(),names={}){
+  const {groupName='group',targetName='target',labels=new Map()}=names;
+  if(!groups.size){toast('暂无可选目标',true);return;}
+  const options=[true,false].map(pool=>{
+    const items=[...groups.keys()].filter(key=>pools.has(key)===pool).map(g=>`<option value="${esc(g)}">${esc(labels.get(g)||g)}</option>`).join('');
+    return items?`<optgroup label="${pool?'人员区域':'线路'}">${items}</optgroup>`:'';
+  }).join('');
+  formBox(title,`<p>${esc(label)}</p>
+    <label>${exchange?'区域或线路':'目标线路'}<select name="${groupName}">${options}</select></label>
+    <label>${exchange?'目标人员':'目标岗位'}<select name="${targetName}" required></select></label>`,
+    choose,{okText:'下一步',onOpen:host=>{
+      const elements=host.querySelector('form').elements;
+      const group=elements[groupName],target=elements[targetName];
+      group.onchange=()=>target.replaceChildren(new Option(exchange?'请选择人员':'请选择岗位',''),...groups.get(group.value).map(([key,label])=>new Option(label,key)));
+      group.onchange();
+    }});
+}
+
+function formBox(title, fields, run, { warn = false, okText = '确定', onOpen = null, returnToForm } = {}) {
+  const previousOverlay = returnToForm?.closest('.rt-overlay');
+  const previousFocus = document.activeElement, previousCancel = cancelRotationModal, previousConfirmation = activeRotationConfirmation;
   let saving = false;
   openModal(`<h3>${title}</h3><form class="form-stack" data-form>${fields}<div class="modal-actions"><button type="button" class="secondary" data-close>取消</button><button type="submit" class="${warn ? 'danger' : 'primary'}">${esc(okText)}</button></div></form>`, host => {
     host.querySelector('[data-form]').onsubmit = async event => {
@@ -469,7 +531,14 @@ function formBox(title, fields, run, { warn = false, okText = '确定', onOpen =
       }
     };
     if (onOpen) onOpen(host);
-  }, () => { if (!saving) closeModal(); });
+  }, () => {
+    if (saving) return;
+    if (!previousOverlay) return closeModal();
+    document.getElementById('rtModal').replaceChildren(previousOverlay);
+    activeRotationConfirmation = previousConfirmation;
+    cancelRotationModal = previousCancel;
+    if (previousOverlay.contains(previousFocus)) previousFocus.focus();
+  });
 }
 
 async function act(path, body, okMessage) {
@@ -754,6 +823,14 @@ function connectLive() {
 
 // A wheel scroll between pointerdown and dragstart can put a different card under the mouse.
 let rotationMousePress=null;
+function scrollRotationEdge(y){
+  const edge=52;
+  const distance=y<edge?y-edge:Math.max(0,y-(innerHeight-edge));
+  if(!distance)return false;
+  const previous=window.scrollY;
+  window.scrollBy({top:Math.sign(distance)*Math.ceil(Math.abs(distance)/3),behavior:'instant'});
+  return window.scrollY!==previous;
+}
 function rotationDragSource(element){
   if(!element)return null;
   if(element.matches('[data-daily-person],[data-daily-post]'))return dailyDragSource(element);
@@ -775,6 +852,8 @@ function clearRotationMousePress(event){
   // Scrolling before the first mousemove can suppress the browser's native dragstart.
   if(event.type!=='pointerup'||press?.source?.kind!=='daily'||!press.element.isConnected||
      Math.hypot(event.clientX-press.x,event.clientY-press.y)<=12)return;
+  const pool=event.target.closest?.('[data-daily-return],[data-daily-pool]');
+  if(pool)return dailyDropSource(press.source,'pool:'+(pool.dataset.dailyPool||'unseat'));
   const target=event.target.closest?.('[data-daily-slot]');
   if(target&&press.source.key!==target.dataset.dailySlot)dailyDropSource(press.source,target.dataset.dailySlot);
 }
@@ -871,6 +950,82 @@ function rotationSevenBadge(person, planned = false){
   return (planned || flags.includes('7点岗')) && !flags.includes('推7点下来')
     ? '<span class="rt-badge p7">7点</span>' : '';
 }
+async function rotationSaveError(error,reload,owner){
+  const conflict=error.status===409;
+  const needsRead=!owner||(!owner.querySelector('form')&&(!error.status||error.status>=500));
+  if(!conflict&&!needsRead){
+    toast(error.message,true);
+    return false;
+  }
+  if(owner?.isConnected)closeModal();
+  toast(error.message+(conflict?'，请按最新安排重新选择':'，请核对最新安排'),true);
+  try{await reload();}catch(refreshError){toast(refreshError.message,true);}
+  return false;
+}
+function rotationDropAllowed(posts,sourcePool,targetPool,planning){
+  if(targetPool&&sourcePool===targetPool&&(planning||targetPool==='other'))return false;
+  if(posts.some(p=>p?.draftHold||p?.plannedHold||p?.hold)){
+    toast('岗位不可调整，请先检查定岗状态',true);
+    return false;
+  }
+  return true;
+}
+function rotationSevenReminder(posts){
+  const names=posts.filter(p=>p?.seven).map(p=>esc(p.name));
+  return names.length?`<p class="field-hint" role="status">提醒：${names.join('、')}为7点岗位，按实际班次生效，不提前计时。</p>`:'';
+}
+function pendingCloseTime(post){
+  return post?.closedAuto?null:post?.closeAt;
+}
+function rotationPostScheduleLabel(post){
+  const add=pendingAddTime(post);
+  return [post.openExpired?'加岗已失效':post.openingStatus?'等待接替':add?'待加 '+add:'',
+    pendingCloseTime(post)?post.closeAt+' 撤':''].filter(Boolean).join(' · ');
+}
+const ROTATION_DAY_ROLES={rotation:'轮岗',op:'OP',excluded:'不轮岗'};
+function rotationRoleEditor(person,send){
+  const roles=ROTATION_DAY_ROLES,pid=person.pid;
+  formBox('修改当日角色',`<label>角色<select name="role">${Object.entries(roles).map(([value,label])=>`<option value="${value}" ${person.role===value?'selected':''}>${label}</option>`).join('')}</select></label><p class="field-hint">改为 OP 或不轮岗时，原岗位预排会清除。</p>`,values=>send({action:'draft_role',pid,role:values.role}),{okText:'保存角色'});
+}
+function rotationPlanPerson(person,post,editable){
+  const held=!!(post?.draftHold||post?.plannedHold||post?.hold||post?.mode101);
+  const assigned=!!post&&editable;
+  return {
+    movable:editable&&!held&&person.role==='rotation',
+    unseat:assigned&&!held,
+    hold:assigned&&!held&&post.open&&!post.closeAt,
+    pool:outsideKind(person)==='病假'?'rest':'pending'
+  };
+}
+function rotationConfirmUnseat(person,key,kind,send){
+  confirmBox('移回待安排区',`清除 ${esc(person.name)} · ${esc(person.pid)} 的当日岗位预排。`,'确认移除',
+    ()=>send({action:'draft_set',kind,key,pid:''}),{lockWhileSubmitting:true});
+}
+function rotationPostButtons({daily,post,person,pending,hold,canHold,swap,structural,closing=false}){
+  const locked=hold||post.hold||post.mode101;
+  const items=[];
+  const add=(draft,board,label,style='secondary')=>{
+    items.push(`<button type="button" class="${style}" data-${daily?draft:'f-'+board}>${label}</button>`);
+  };
+  add('daily-name','rename-post','修改岗位名称');
+  if(!locked&&swap)add('swap-post','swap-post','交换岗位');
+  if(person)add('daily-open-person','open-person','人员操作');
+  if(canHold)add('daily-hold','plan-hold',hold?'取消预予定岗':'设置持续定岗');
+  if(structural){
+    add('daily-create-post','create-post','新建岗位');
+    if(!person&&post.canDeletePost)add('daily-delete-post','delete-post','删除空岗','danger');
+  }
+  if(!locked&&!closing){
+    if(pending){
+      add('daily-open','edit-add','修改加岗时间');
+      add('daily-close','plan-close','设置撤岗时间');
+      add('cancel-add','schedule-post','取消待加岗','danger');
+    }else if(post.open)add('daily-close','schedule-post',daily||pendingCloseTime(post)?'撤岗 / 修改撤岗时间':'撤岗','danger');
+    else add('daily-open','schedule-post',daily?'加岗':'顺推加岗','primary');
+    if(pendingCloseTime(post))add('daily-cancel-close','cancel-close','取消待撤岗');
+  }
+  return items.join('');
+}
 function pendingAddTime(post){
   return post.scheduledOpening!==false&&!post.openExpired&&!post.open&&!post.opened&&post.openAt?post.openAt:null;
 }
@@ -891,17 +1046,16 @@ function lineCard(L, n, ops, view = {}) {
     if(daily){
       cls+=' rt-daily-slot'+(!x.open?' closed':'');
       const key=L.id+'#'+i,p=lookup(x.occ);
-      const label=view.editable?`<button type="button" class="rt-pn rt-daily-post" data-daily-rename="${esc(key)}" ${editable?`draggable="true" data-daily-post="${esc(key)}"`:''} aria-label="${esc(x.name)}，双击改名${editable?'，拖拽交换岗位':''}">${esc(x.name)}</button>`:`<span class="rt-pn">${esc(x.name)}</span>`;
+      const label=view.editable?`<button type="button" class="rt-pn rt-daily-post" data-daily-rename="${esc(key)}" ${editable?`draggable="true" data-daily-post="${esc(key)}"`:''} aria-label="${esc(x.name)}，岗位操作">${esc(x.name)}</button>`:`<span class="rt-pn">${esc(x.name)}</span>`;
       const plannedSeven=p?.start===420&&!p.sevenReplaced;
-      const addTime=pendingAddTime(x);
+      const schedule=rotationPostScheduleLabel(x);
       let status=x.open?(p?'预排':'空岗'):p?'预排 · 未开岗':'';
       if(draftPosts?.[i]?.draftHold)status='预予定岗';
-      else if(editable&&x.closeAt)status=`${esc(x.closeAt)} 撤`;
-      else if(addTime)status=p?`待加 ${esc(addTime)}`:'待加';
+      else if(schedule){cls+=' rt-has-plan-time';status=esc(schedule);}
       else if(!x.open)cls+=p?' rt-unopened':' rt-unopened rt-unassigned';
-      const who=p?.name||(addTime?`${addTime} 加岗`:status?'空岗':'未开岗');
+      const who=p?.name||(status?'空岗':'未开岗');
       const personName=esc(who)+(p?.state==='onpost'?rotationPostEntryTime(p):'')+rotationPostShiftEnd(p)+rotationSevenBadge(p,plannedSeven);
-      const person=editable?`<button type="button" class="rt-who-name rt-daily-person" draggable="true" data-daily-person="${esc(key)}" aria-label="${esc(who)}，岗位操作" aria-haspopup="dialog">${personName}</button>`:`<span class="rt-who-name">${personName}</span>`;
+      const person=view.editable?`<button type="button" class="rt-who-name rt-daily-person" draggable="${!!p&&!x.plannedHold}" data-daily-person="${esc(key)}" aria-label="${esc(who)}，${p?'人员操作':'岗位操作'}" aria-haspopup="dialog">${personName}</button>`:`<span class="rt-who-name">${personName}</span>`;
       return rotationPostRow(cls,editable?` data-daily-slot="${esc(key)}"`:'',label,person,status);
     }
     if (!L.active) { cls += ' closed'; who = '待命'; }
@@ -925,7 +1079,13 @@ function lineCard(L, n, ops, view = {}) {
   }).join('');
   const occupied = L.posts.filter(x => x.open && x.occ).length;
   const opened = L.posts.filter(x => x.open).length;
-  const head = daily&&view.editable ? ` data-daily-line="${esc(L.id)}" tabindex="0" role="button" aria-label="${esc(L.id)}线预排${L.standby?'启用':'停用'}" title="点击或右键设置线路预排"` : '';
+  const head = daily&&view.editable ? ` data-daily-line="${esc(L.id)}" tabindex="0" role="button" aria-label="${esc(L.id)}线预排操作" title="点击或右键设置线路预排"` : '';
   const status = collapsed?'未开线':daily?`${opened}/${L.posts.length} 岗`:L.active?`${occupied}/${opened} 岗`:'待命线';
+  if(head&&!collapsed){
+    return `<div class="rt-line${L.active?'':' off'}"><div class="rt-line-head rt-phone-line-head g-${esc(L.group||'')}">
+      <div class="rt-phone-line-menu"${head}><span class="rt-lid">${rotationDutyIcon(L.id,'line-glyph')}${esc(L.id)}</span><span>${status}</span></div>
+      <button type="button" class="rt-phone-line-toggle" data-daily-toggle="${esc(L.id)}" aria-label="${esc(L.id)}线展开或收起" hidden></button>
+    </div>${rows}</div>`;
+  }
   return `<div class="rt-line${L.active ? '' : ' off'}${collapsed?' is-collapsed':''}"><div class="rt-line-head g-${esc(L.group || '')}"${head}><span class="rt-lid">${rotationDutyIcon(L.id, 'line-glyph')}${esc(L.id)}</span><span>${status}</span></div>${rows}</div>`;
 }

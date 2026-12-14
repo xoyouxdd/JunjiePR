@@ -18,6 +18,13 @@ def test_explicit_prestart_placement_replaces_starting_pool(rotation, initial, p
     prepare(rotation) if future else live(rotation)
     before = read(rotation, day)
     pid = before['draft']['plan']['crew']['A#0']
+    if initial == 'rest':
+        with rotation.factory() as db:
+            D.edit(db, rotation.attraction_id, 'test', day, {
+                'action': 'draft_person', 'pid': pid, 'operation': 'away',
+                'revision': before['revision'], 'plan_revision': before['plan_revision'],
+            })
+        before = read(rotation, day)
     with rotation.factory() as db:
         D.edit(db, rotation.attraction_id, 'test', day, {
             'action': 'draft_person', 'pid': pid,

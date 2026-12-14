@@ -158,6 +158,10 @@ def eligible(eng, p, at):
 def readiness(p):
     return float(p.get('readyAt') if p.get('readyAt') is not None else p['start'])
 
+def boarding_time_reached(p, assignment, now):
+    """Compare the rest and assignment limits consistently across clock calculations."""
+    return now + EPS >= max(readiness(p), assignment.get('notBefore', 0))
+
 def can_resolve_exception(eng, p, now):
     entered = (p.get('exception') or {}).get('at')
     return (eng.d.get('status') == 'live' and p.get('state') == 'exception'

@@ -236,6 +236,7 @@ def test_past_due_scheduled_withdrawal_follows_post_back_to_active_line(current)
     data = board(current)
     moved = data['lines'][0]['posts'][1]
     assert not moved['open'] and moved['closeAt'] == '10:05:00'
+    assert moved['closedAuto']
     assert data['postTransferOptions'][post['key']]['status'] == 'closed'
 
 

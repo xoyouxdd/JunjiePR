@@ -798,6 +798,7 @@ class Engine:
             raise ActionError('目标线路未启用')
         plan = self.d['plan']
         previous = daily.seven_relief_slots(self.d)
+        conflicts = daily.opening_conflicts(self.d)
         source = next((k for group in ('crew', 'seven') for k, value in plan[group].items() if value == pid), None)
         if source == key:
             return
@@ -814,7 +815,7 @@ class Engine:
         if target and source:
             daily.restore_planned_person(self.d, target)
         daily.normalize_seven_assignments(self.d, previous)
-        daily.validate_plan(self.d)
+        daily.validate_plan(self.d, conflicts)
         assigned = set(plan['crew'].values()) | set(plan['seven'].values())
         plan['push7'] = [value for value in plan['push7'] if value not in assigned]
         for changed in [key] + ([source] if source else []):
@@ -834,7 +835,9 @@ class Engine:
             return
         if swap_mode not in (None,'posts','with_people'):
             raise ActionError('请选择只交换岗位或岗位和人员一起交换')
-        if any(x.get('hold') or x.get('mode101') for x in L['posts'][min(i,target_i):max(i,target_i)+1]):
+        span = L['posts'][min(i,target_i):max(i,target_i)+1]
+        touched = (span[0], span[-1]) if swap_mode else span
+        if any(x.get('hold') or x.get('draftHold') for x in touched) or any(x.get('mode101') for x in span):
             raise ActionError('涉及定岗岗位，请先取消定岗')
         if swap_mode=='posts':
             self._swap_post_configs(L, i, L, target_i, now)
@@ -862,7 +865,7 @@ class Engine:
         R, target_i, right = self.post(target_lid, target_i)
         if mode not in ('posts', 'with_people'):
             raise ActionError('跨线交换请选择只交换岗位或岗位和人员一起交换')
-        if left.get('hold') or right.get('hold') or left.get('mode101') or right.get('mode101'):
+        if any(p.get('hold') or p.get('draftHold') or p.get('mode101') for p in (left, right)):
             raise ActionError('涉及定岗岗位，请先取消定岗')
         for line, index, incoming in ((L, i, right), (R, target_i, left)):
             if any(j != index and x['name'] == incoming['name'] for j, x in enumerate(line['posts'])):
@@ -895,10 +898,11 @@ class Engine:
     def _swap_post_configs(self, left_line, i, right_line, j, now):
         from app.rotation import daily as D
         left, right = left_line['posts'][i], right_line['posts'][j]
-        if left.get('open') != right.get('open') and (left.get('occ') or right.get('occ')):
+        planning = self.d['status'] == 'draft' or D.prestart(self.d, now)
+        if not planning and left.get('open') != right.get('open') and (left.get('occ') or right.get('occ')):
             raise ActionError('有人员时不能只交换开放状态不同的岗位')
         seven_order_changes = (left.get('seven') or 0) != (right.get('seven') or 0)
-        reclassify = seven_order_changes and D.prestart(self.d, now)
+        reclassify = seven_order_changes and planning
         previous_reliefs = D.seven_relief_slots(self.d) if reclassify else None
         plan = self.d['plan']
         if seven_order_changes and not reclassify and 'push7Targets' not in plan:
@@ -921,7 +925,10 @@ class Engine:
             # A relief follows its early worker. A post-only swap does not move that worker.
             plan.setdefault('push7Targets', {})
             D.normalize_seven_assignments(self.d, previous_reliefs)
+        if planning:
             D.validate_plan(self.d)
+            if self.d['status'] == 'live':
+                D.sync_prestart(self.d)
 
     def act_line(self, lid, active, now, actor):
         from app.rotation import daily

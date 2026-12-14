@@ -1,4 +1,7 @@
 [
+  {"version": "2026.12.15.1", "date": "2026-12-15", "status": "candidate", "items": [
+    {"summary": "轮岗预排与开班前调整", "detail": "每日班表与开班前看板同步人员、岗位和定时开撤岗安排。更新排班与移岗的冲突检查，并保留休息结束后的完整上岗确认窗口。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
   {"version": "2026.12.14.1", "date": "2026-12-14", "status": "candidate", "items": [
     {"summary": "轮岗开班与岗位历史", "detail": "更新开班安排。具备权限的人员可按岗位查看历史并导出 PDF。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
     {"summary": "额外管理员与权限委派", "detail": "最高管理员可设置额外管理员账号，并按职责委派权限。", "audiences": ["SYSTEM_ADMIN"], "permissions": ["SYSTEM_ADMIN"]}

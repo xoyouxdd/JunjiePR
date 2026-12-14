@@ -456,6 +456,11 @@ def daily(day: str, at: str | None = None, db: Session = Depends(formal_db), use
     return call(D.day_payload, db, board_attraction_id(db,user), parse_iso_date(day).isoformat(), at)
 
 
+@router.post('/daily/{day}/post-transfer-preview')
+def daily_transfer_preview(day: str, payload: dict, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    return call(D.draft_transfer_preview, db, board_attraction_id(db, user), parse_iso_date(day).isoformat(), payload)
+
+
 @router.post('/daily/{day}')
 def daily_edit(day: str, payload: dict, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
     call(D.edit, db, board_attraction_id(db,user), actor(user), parse_iso_date(day).isoformat(), payload)

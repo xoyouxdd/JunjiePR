@@ -868,7 +868,11 @@ def lines_view(eng: E.Engine, *, line_id: str | None = None, now: float | None =
     from app.rotation.replay import lines_view as project_lines
     from app.rotation import forecast as F
 
-    lines = project_lines(eng.d, line_id=line_id)
+    from app.rotation.daily import prestart
+
+    # Live transfer clients retain the executed withdrawal time. Planning views only expose pending times.
+    operating = now is not None and eng.d['status'] == 'live' and not prestart(eng.d, now)
+    lines = project_lines(eng.d, line_id=line_id, retain_completed_times=operating)
     if now is not None and eng.d.get('ruleVersion') == 2 and eng.d['status'] == 'live':
         for line in lines:
             for post in line['posts']:
@@ -915,6 +919,20 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
                         'postTransferOptions': transfer_options(eng, now)}
             projection['operation_previews'] = previews
         result.update(deepcopy(previews))
+        if result.get('prestartPlanRevision'):
+            # Attach editing metadata only to the manager copy, never the shared display cache.
+            for line, source in zip(result['lines'], state['lines']):
+                for index, post in enumerate(line['posts']):
+                    if not post['occ']:
+                        continue
+                    key = f"{line['id']}#{index}"
+                    for kind in ('seven', 'crew'):
+                        if state['plan'][kind].get(key) == post['occ']:
+                            post['planKind'] = kind
+                            break
+                    hold = source['posts'][index].get('draftHold')
+                    if hold:
+                        post['plannedHoldReason'] = hold.get('reason', '')
     return result
 
 
@@ -1529,6 +1547,11 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit
                 raise ActionError("名单里没有这个人")
             record_edit({'before': p['role'], 'after': body['role']}, body['pid'])
             p["role"] = body["role"]
+            if p["role"] == "excluded":
+                for field in ("initialPool", "initialAway", "initialPoolRemaining", "manualPaused"):
+                    p.pop(field, None)
+            if p["role"] != "rotation":
+                p.pop("plannedOther", None)
             if p["role"] != "rotation":
                 plan['push7'] = [pid for pid in plan['push7'] if pid != p['pid']]
                 plan.get('push7Targets', {}).pop(p['pid'], None)

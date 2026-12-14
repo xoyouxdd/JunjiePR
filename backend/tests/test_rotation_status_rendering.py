@@ -16,7 +16,7 @@ def test_forecast_shows_unclaimed_meal_badge_on_posts_and_pool_cards():
     script = r"""
 const fs=require('fs'),vm=require('vm'),files=JSON.parse(fs.readFileSync(0,'utf8'));
 const ctx=vm.createContext({window:{addEventListener:()=>{},matchMedia:()=>({matches:false,addEventListener:()=>{}})},location:{pathname:'/rotation-board'},localStorage:{getItem:()=>null},
-  document:{body:{classList:{contains:()=>false}},getElementById:()=>null,addEventListener:()=>{}},isManager:()=>true});
+  document:{body:{classList:{contains:()=>false}},querySelectorAll:()=>[],getElementById:()=>null,addEventListener:()=>{}},isManager:()=>true});
 for(const file of files)vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(`
   const p={pid:'1',name:'员工',state:'onpost',start:435,end:826,flags:[],tags:[],canMarkUnclaimedMeal:true};
@@ -74,7 +74,7 @@ const fs=require('fs'),vm=require('vm');
 const input=JSON.parse(fs.readFileSync(0,'utf8'));
 let screen=false;
 const ctx=vm.createContext({console,window:{addEventListener:()=>{},matchMedia:()=>({matches:false,addEventListener:()=>{}})},location:{pathname:'/rotation-board'},
-  sessionStorage:{getItem:()=>null},document:{body:{classList:{contains:()=>screen}},getElementById:()=>null,addEventListener:()=>{}},input,isManager:()=>true});
+  sessionStorage:{getItem:()=>null},document:{body:{classList:{contains:()=>screen}},querySelectorAll:()=>[],getElementById:()=>null,addEventListener:()=>{}},input,isManager:()=>true});
 for(const file of input.files)vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 vm.runInContext(`
 const post={name:'new-post',key:'new-key',open:!['future','cancelled'].includes(input.state),

@@ -52,7 +52,7 @@ async function ok(response){response=await response;assert(response.ok(),respons
 
   await begin();await drop('[data-f-pool=rest]');
   const beforeCancel=(await board()).persons.find(person=>person.pid===pid);
-  await moveConfirmation.getByText(`${beforeCancel.name} → 休息区`,{exact:true}).waitFor();
+  await moveConfirmation.getByText(`${beforeCancel.name} · ${pid} → 休息区`,{exact:true}).waitFor();
   await page.setViewportSize({width:320,height:844});
   assert(await moveConfirmation.evaluate(element=>element.scrollWidth<=element.clientWidth+1));
   await moveConfirmation.getByRole('button',{name:'取消',exact:true}).click();
@@ -70,7 +70,7 @@ async function ok(response){response=await response;assert(response.ok(),respons
   await place();const rejected=page.waitForResponse(response=>response.url().endsWith('/api/rotation-board/act')&&response.request().postDataJSON()?.action==='pool');
   await confirmMove();assert.equal((await rejected).status(),409);
   assert.equal((await board()).persons.find(person=>person.pid===pid).state,'onpost');
-  await moveConfirmation.getByRole('button',{name:'取消',exact:true}).click();
+  await moveConfirmation.waitFor({state:'hidden'});
   releaseRead();await page.unrouteAll({behavior:'wait'});await page.evaluate(()=>RT.load());results.staleDragRejectedByServer=true;
   // Serialized metadata permits an actual current gesture without relying on a local variable.
   await begin();await page.evaluate(()=>{forecastDrag=null;});

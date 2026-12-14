@@ -86,7 +86,8 @@ document.addEventListener('click',event=>{
 function workflowPools(n,view){
   if(!view.daily&&!view.readOnly)return forecastPools(n,view);
   const {day}=view,posted=new Set(day.lines.flatMap(l=>l.posts.map(x=>x.occ).filter(Boolean))),ps=day.persons.filter(p=>!posted.has(p.pid)),seen=new Set();
-  const section=(title,list,chip,cls='')=>{list.forEach(p=>seen.add(p.pid));const contents=cls==='rt-others'?workflowShiftGroups(list,chip,day,view):`<div class="rt-chips${list.length?'':' empty'}">${list.length?list.map(chip).join(''):'暂无'}</div>`;return `<section class="rt-sect ${cls}${list.length?'':' is-empty'}"><h2>${title}<span class="rt-n">${list.length}</span></h2>${contents}</section>`;};
+  const destinations={'rt-arrivals':'pending','rt-resting':'rest','rt-meals':'meal','rt-outside':'away','rt-others':'other'};
+  const section=(title,list,chip,cls='')=>{list.forEach(p=>seen.add(p.pid));const contents=cls==='rt-others'?workflowShiftGroups(list,chip,day,view):`<div class="rt-chips${list.length?'':' empty'}">${list.length?list.map(chip).join(''):'暂无'}</div>`;return `<section class="rt-sect ${cls}${list.length?'':' is-empty'}"${view.editable&&destinations[cls]?` data-daily-pool="${destinations[cls]}"`:''}><h2>${title}<span class="rt-n">${list.length}</span></h2>${contents}</section>`;};
   if(view.readOnly)return section('未占岗人员',[...ps,...rosterSickPeople(day),...weeklyOffPeople(day)],p=>`<div class="rt-chip"><span class="rt-nm">${esc(p.name)}</span><span class="rt-sub">${esc(outsideKind(p)||STATE_NAME[p.state]||'')}</span></div>`);
   const card=(p,body,cls='')=>{
     if(p.rosterSick||p.rosterAway)return `<div class="rt-chip dim"><span class="rt-nm">${esc(p.name)}</span>${body}</div>`;
@@ -96,11 +97,11 @@ function workflowPools(n,view){
     return `<${tag}${action} class="rt-chip ${cls}">${rotationName(p,{showOpDuty:p.role!=='op'})}${rotationSevenBadge(p,p.start===420&&!p.sevenReplaced)}${body}</${tag}>`;
   };
   const inside=ps.filter(p=>!outsideKind(p));
-  const pending=p=>!plannedRestLabel(p)&&(['walkback','pending','op'].includes(p.state)||opWaiting(p));
+  const pending=p=>p.initialPool==='pending'||!p.initialPool&&!plannedRestLabel(p)&&(['walkback','pending','op'].includes(p.state)||opWaiting(p));
   const chip=p=>card(p,`<span class="rt-sub">${p.role==='op'?esc(p.opDuty||'OP'):p.role==='excluded'?'不轮岗':p.state==='notyet'?(view.frozen?'开班预排':'班次未开始'):esc(STATE_NAME[p.state]||'待安排')}</span>`);
   let html=section('待出发',inside.filter(p=>p.state==='ready'),chip,'rt-ready');
   html+=section('待确定休息',inside.filter(pending),chip,'rt-arrivals');
-  html+=section(rotationPoolTitle('meal', '吃饭区'),inside.filter(p=>p.state==='meal'),chip,'rt-meals');
+  html+=section(rotationPoolTitle('meal', '吃饭区'),inside.filter(p=>p.state==='meal'||p.initialPool==='meal'),chip,'rt-meals');
   html+=section(rotationPoolTitle('rest', '休息区'),inside.filter(p=>p.state==='rest'||plannedRestLabel(p)),p=>{
     const label=plannedRestLabel(p);
     return label?card(p,`<span class="rt-sub">${esc(label)}</span>`):chip(p);
@@ -112,7 +113,8 @@ function workflowPools(n,view){
 function workflowBoardContent(day,n,ops,view={}){
   const context={...view,day};
   const notes=!view.daily&&!view.readOnly&&!view.viewOnly&&typeof boardDayNotes==='function'?boardDayNotes(day.date):'';
-  return `<div class="rt-board${view.daily?' rt-daily-board':''}"><div class="rt-lines">${day.lines.map(line=>lineCard(line,n,ops,context)).join('')}${notes}</div><div class="rt-pool">${workflowPools(n,context)}</div></div>`;
+  const unseat=view.daily&&view.editable?'<div class="rt-daily-return" data-daily-return>拖入姓名移回待安排区</div>':'';
+  return `<div class="rt-board${view.daily?' rt-daily-board':''}"><div class="rt-lines">${day.lines.map(line=>lineCard(line,n,ops,context)).join('')}${notes}</div><div class="rt-pool">${unseat}${workflowPools(n,context)}</div></div>`;
 }
 function workflowBoardView(n,ops,canManage=false){
   const d=RT.data.day,pre=d.persons.length&&n<Math.min(...d.persons.map(p=>p.start));

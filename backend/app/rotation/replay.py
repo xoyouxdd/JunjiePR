@@ -23,7 +23,7 @@ def opening_status(state, line, index):
     return 'matching'
 
 
-def lines_view(state, *, line_id=None):
+def lines_view(state, *, line_id=None, retain_completed_times=False):
     from app.rotation.forecast import scheduled_opening, sort_time
     from app.rotation.engine import removable_empty_post, reserved_post_pid
 
@@ -42,12 +42,15 @@ def lines_view(state, *, line_id=None):
                 'name': post['name'], 'open': post.get('open'), 'occ': pid, 'key': post.get('key'),
                 'occName': person.get('name'), 'since': post.get('since'), 'hold': post.get('hold') or post.get('hold101'),
                 **({'plannedHold': True} if post.get('draftHold') else {}),
+                **({'draftClosed': True} if line.get('standby') and post.get('draftClosed') else {}),
                 'prearranged': person.get('state') == 'notyet', 'hold101': bool(post.get('hold101')),
                 'hold101Role': post.get('hold101Role'), 'manualHold': post.get('hold'),
                 'mode101': post.get('mode101'),
                 'continuousStart': person.get('continuousStart'), 'entrySortAt': person.get('entrySortAt'),
                 'openingStatus': opening_status(state, line, index),
-                'openAt': post.get('openAt'), 'openExpired': bool(post.get('openExpired')), 'closeAt': post.get('closeAt'),
+                'openAt': post.get('openAt'), 'openExpired': bool(post.get('openExpired')),
+                'closeAt': post.get('closeAt') if retain_completed_times or not post.get('closedAuto') else None,
+                **({'closedAuto': True} if post.get('closedAuto') else {}),
                 'scheduledOpening': scheduled_opening(post),
                 'closeMode': post.get('closeMode'), 'opened': post.get('opened'), 'seven': post.get('seven'),
                 'canDeletePost': state.get('status') == 'live' and removable_empty_post(state, line, index),
@@ -86,7 +89,7 @@ _PERSON_FIELDS = (
     'pid', 'name', 'state', 'role', 'label', 'note', 'start', 'end', 'line', 'lineStart', 'readyAt',
     'breakKind', 'breakStart', 'flags', 'tags', 'away', 'leaveReason', 'interruptedBreak', 'entryHold',
     'walkbackSince', 'arriveAt', 'ate', 'lastDeparture', 'downReason', 'after', 'visited', 'mark',
-    'absences', 'continuousStart', 'entrySortAt', 'timingUnverified', 'sevenReplaced', 'requestedExit', 'initialPool', 'type', 'weeklyMark',
+    'absences', 'continuousStart', 'entrySortAt', 'timingUnverified', 'sevenReplaced', 'requestedExit', 'plannedOther', 'initialPool', 'type', 'weeklyMark',
     'lineSegmentStart', 'scheduledRestStart', 'batchCheckedIn', 'batchResult', 'awaitingShiftEntry', 'opDuty',
 )
 

@@ -96,7 +96,7 @@ async function main() {
     assert(await action(board, '病假').isVisible());
     assert.equal(await dialog(board).getByText('更多操作', {exact: true}).count(),0);
     assert.deepEqual(await dialog(board).getByRole('group', {name: '现场操作'}).getByRole('button').allTextContents(),
-      ['出圈', '移动到人员池']);
+      ['出圈', '移动到人员池', '交换人员', '安排到岗位']);
     assert.deepEqual(await dialog(board).getByRole('group', {name: '次要操作'}).getByRole('button').allTextContents(),
       ['修改当天班次', '设置持续定岗', '病假']);
     await capture(board, '姓名弹窗-桌面.png');
