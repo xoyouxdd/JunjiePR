@@ -388,6 +388,44 @@ def test_runtime_drift_after_snapshot_aborts_before_swapping_or_pip(live):
     assert actions.events[-2:] == ["start:" + OLD, "watchdog_enable"]
 
 
+def test_candidate_lock_is_retried_before_stop(live, monkeypatch):
+    original = Path.rename
+    actions = OfflineActions(live)
+    attempts = []
+
+    def busy_once(path, target):
+        if path.name == "candidate":
+            assert "stop" not in actions.events
+            attempts.append(path)
+            if len(attempts) == 1:
+                error = PermissionError("busy")
+                error.winerror = 5
+                raise error
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "rename", busy_once)
+    deploy(live, actions)
+    assert len(attempts) == 2
+    assert actions.events.count("stop") == 1
+    assert "start:" + NEW in actions.events
+
+
+def test_candidate_rename_failure_preserves_running_app(live, monkeypatch):
+    original = Path.rename
+    actions = OfflineActions(live)
+
+    def fail_preparation(path, target):
+        if path.name == "candidate":
+            raise PermissionError("candidate blocked")
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_preparation)
+    with pytest.raises(PermissionError, match="candidate blocked"):
+        deploy(live, actions)
+    assert_old_release(live)
+    assert actions.events == ["backup"]
+
+
 def test_second_rename_failure_still_restores_original_app(live, monkeypatch):
     original = Path.rename
 

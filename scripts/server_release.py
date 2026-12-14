@@ -418,19 +418,37 @@ def deploy_release(package: Path, commit: str, package_sha: str, *, root=None, a
         return _deploy_verified(root, verified, actions)
 
 
+def _rename_candidate(root: Path, source: Path, destination: Path, timeout: float):
+    deadline = time.monotonic() + timeout
+    while True:
+        src = approved_path(root, source)
+        dst = approved_path(root, destination)
+        try:
+            src.rename(dst)
+            return
+        except PermissionError as exc:
+            if (getattr(exc, "winerror", None) not in (5, 32) or dst.exists()
+                    or not src.is_dir() or time.monotonic() >= deadline):
+                raise
+            time.sleep(0.25)
+
+
 def _deploy_verified(root: Path, verified: dict, actions: DeploymentActions):
     manifest, content = verified["manifest"], verified["content"]
     stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
     stage = approved_path(root, root / ".deploy-staging" / stamp)
     stage.mkdir(parents=True)
     for name, data in content.items():
-        target = approved_path(root, stage.joinpath(*name.split("/")))
+        staged_name = name.replace("backend/app/", "backend/candidate/", 1) if name.startswith("backend/app/") else name
+        target = approved_path(root, stage.joinpath(*staged_name.split("/")))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     backups = approved_path(root, root / "backups")
     backups.mkdir(exist_ok=True)
     db_backup = approved_path(root, backups / ("recognition_v2-" + stamp + ".db"))
     actions.backup_database(approved_path(root, root / "data_v2/recognition_v2.db"), db_backup)
+    # Check that Windows has released the staged tree while the old app is serving.
+    _rename_candidate(root, stage / "backend/candidate", stage / "backend/app", timeout=60)
     rollback = approved_path(root, root / ".deploy-rollbacks" / stamp)
     rollback.mkdir(parents=True)
     for name in METADATA_FILES:
@@ -481,7 +499,7 @@ def _deploy_verified(root: Path, verified: dict, actions: DeploymentActions):
             actions.verify_environment(environment, snapshot)
         approved_path(root, root / "app").rename(approved_path(root, rollback / "app"))
         app_moved = True
-        approved_path(root, stage / "backend/app").rename(approved_path(root, root / "app"))
+        _rename_candidate(root, stage / "backend/app", root / "app", timeout=3)
         shutil.copy2(approved_path(root, stage / "backend/requirements.txt"), approved_path(root, root / "requirements.txt"))
         if verified["requirements_changed"]:
             pip_started = True  # pip may partially mutate dependencies before returning an error.
