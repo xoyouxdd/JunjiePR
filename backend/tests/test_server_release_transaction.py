@@ -465,6 +465,49 @@ def test_lock_rejects_concurrent_transaction_and_releases_after_failure(live):
         pass
 
 
+def test_online_backup_keeps_one_snapshot_during_wal_writes(offline_base, live):
+    source = offline_base / "active.db"
+    destination = offline_base / "snapshot.db"
+    package, digest = build_package(live)
+    verified = release.validate_package(package, COMMIT, digest, live)
+    backup = release._load_backup_writer(verified["content"])
+    remaining_pages = []
+
+    def write_between_batches(status, remaining, total):
+        remaining_pages.append(remaining)
+        if remaining and len(remaining_pages) <= 8:
+            writer.execute("UPDATE state SET value=value+1")
+            writer.commit()
+
+    class ActiveReader(sqlite3.Connection):
+        def backup(self, target, **kwargs):
+            super().backup(target, progress=write_between_batches, **kwargs)
+
+    def open_reader(path):
+        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, factory=ActiveReader)
+
+    backup.__globals__["_open_source"] = open_reader
+    writer = sqlite3.connect(source)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("CREATE TABLE state(value INTEGER)")
+        writer.execute("INSERT INTO state VALUES(0)")
+        writer.execute("CREATE TABLE payload(data BLOB)")
+        writer.execute("INSERT INTO payload VALUES(zeroblob(3145728))")
+        writer.commit()
+        assert backup(source, destination)["quick_check"] == "ok"
+        assert writer.execute("SELECT value FROM state").fetchone()[0] > 0
+    finally:
+        writer.close()
+    assert remaining_pages[-1] == 0
+    assert all(before > after for before, after in zip(remaining_pages, remaining_pages[1:]))
+    snapshot = sqlite3.connect(destination)
+    try:
+        assert snapshot.execute("SELECT value FROM state").fetchone() == (0,)
+    finally:
+        snapshot.close()
+
+
 def test_online_backup_reads_existing_database_using_the_verified_candidate(offline_base, live):
     source, destination = offline_base / "live.db", offline_base / "backup.db"
     with sqlite3.connect(source) as connection:
