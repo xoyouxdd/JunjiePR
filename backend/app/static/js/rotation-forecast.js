@@ -443,6 +443,12 @@ function forecastHead(line){
   openModal(`<h3>${esc(line)} · 线路操作</h3><div class="rt-actions"><button type="button" class="secondary" data-f-sort>修改排序时间</button><button type="button" class="secondary" data-f-open>顺推加岗</button><button type="button" class="secondary" data-f-close>撤岗</button>${RT.data.day.postTransferFairnessAvailable?'<button type="button" class="secondary" data-f-transfer>跨线移岗</button>':''}${emptyPosts.length?'<button type="button" class="danger" data-f-delete-post>删除空岗</button>':''}<button type="button" class="secondary" data-f-line>${L.active?'停用':'启用'}线路</button><button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
     host.querySelector('[data-f-sort]').onclick=()=>formBox('修改排序时间',`<label>日期<select name="day_offset">${[0,1,2].map(day=>`<option value="${day}" ${Math.floor((L.sortAt||0)/1440)===day?'selected':''}>${['本工作日','次日','后日'][day]}</option>`).join('')}</select></label><label>排序时间<input type="time" name="time" step="1" value="${forecastClock(L.sortAt||0).split(' ').at(-1)}" required></label>`,v=>forecastRun({action:'sort_time',line,...v,day_offset:Number(v.day_offset)}));
     host.querySelector('[data-f-open]').onclick=()=>forecastPostSchedule(line,true);
+    if(typeof rotationReview!=='undefined'&&me?.capabilities?.can_records){
+      const review=document.createElement('button');
+      review.type='button';review.className='secondary';review.textContent='查看线路历史';
+      review.onclick=()=>rotationReview.openLine(line);
+      host.querySelector('[data-f-line]').after(review);
+    }
     host.querySelector('[data-f-close]').onclick=()=>forecastPostSchedule(line,false);
     host.querySelector('[data-f-transfer]')?.addEventListener('click',()=>forecastTransferForm(line));
     host.querySelector('[data-f-delete-post]')?.addEventListener('click',()=>formBox('删除空岗',

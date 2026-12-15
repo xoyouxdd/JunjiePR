@@ -39,6 +39,19 @@ def test_effective_role_entry_and_target_circle(today,index,other,operate,manage
         else:
             assert client.post('/api/rotation-board/act',json={'action':'pool','pid':'9710000','pool':'rest'}).status_code==403
         assert client.get('/api/rotation-board/config').status_code==(200 if manage else 403)
+        review = client.get('/api/rotation-board/review', params={'date': date.today().isoformat()})
+        assert review.status_code == (200 if manage else 403)
+        query = {'period': {'start': date.today().isoformat(), 'end': date.today().isoformat()}}
+        for body in (query, dict(query, detail={'metric':'timeouts'})):
+            analytics=client.post('/api/rotation-board/analytics',json=body)
+            assert analytics.status_code==(200 if manage else 403), analytics.text
+            if manage:
+                assert 'no-store' in analytics.headers['cache-control']
+        if manage:
+            assert client.post('/api/rotation-board/analytics',json=dict(query,attraction_id=99)).status_code==422
+        if manage:
+            assert review.json()['frames']
+            assert client.get('/api/rotation-board/review?date=2026-02-31').status_code == 400
 
 
 def test_base_gsm_from_another_circle_can_manage_screen_when_assigned_heat_pursuit():
@@ -163,6 +176,9 @@ def test_screen_rejects_every_non_confirmation_action_without_writes(today):
         state=ok(screen.get('/api/rotation-screen/state'))
         assert state['formal'] and state['day']['date']==date.today().isoformat()
         before=state['day']
+        assert screen.get('/api/rotation-board/review', params={'date':before['date']}).status_code in (401,403)
+        assert screen.post('/api/rotation-board/analytics',json={'period':{'start':before['date'],
+                                                                        'end':before['date']}}).status_code in (401,403)
         with SessionLocal() as db:count=db.query(F.RotationEvent).count()
         for action in S.LIVE_ACTIONS-S.SCREEN_ACTIONS:
             response=screen.post('/api/rotation-screen/act',json={'action':action,'pid':'9710000',

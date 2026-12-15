@@ -354,7 +354,13 @@ function acceptLiveData(data) {
   if(formalRotation&&typeof me!=='undefined'&&me&&data.capabilities){
     const changed=JSON.stringify(me.capabilities)!==JSON.stringify(data.capabilities);
     Object.assign(me,data.identity||{},{capabilities:data.capabilities});
-    if(changed){if(!me.capabilities.can_manage)tab='board';if(!me.capabilities.can_operate&&RT.modalOpen)closeModal();renderWho();renderTabs();}
+    if(changed){
+      if(!me.capabilities.can_records&&typeof rotationReview!=='undefined')rotationReview.revoke();
+      if(!me.capabilities.can_records&&typeof rotationAnalytics!=='undefined')rotationAnalytics.revoke();
+      if(!me.capabilities.can_manage)tab='board';
+      if(!me.capabilities.can_operate&&RT.modalOpen)closeModal();
+      renderWho();renderTabs();
+    }
   }
   RT.data = data;
   RT.fetchedAt = Date.now();

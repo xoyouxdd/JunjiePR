@@ -3,6 +3,7 @@ import {esc, portalPath} from './format.js';
 import {newSubmissionKey} from './submission.js';
 import {compressWarehousePhoto,warehousePhotoTime} from './warehouse-drafts.js';
 import {renderWarehouseEntry} from './warehouse-entry.js';
+import {warehouseNavigation} from './warehouse-navigation.js';
 import {warehouseMatches, warehouseSuggestionButtons} from './warehouse-search.js';
 
 const moduleActions = [['out','出库'],['in','入库'],['query','查物资'],['assessment','物资评估']];
@@ -20,6 +21,14 @@ const button = (label, action, id = '', tone = 'plain') => `<button type="button
 const ownerShortcut = (label, action) => `<button type="button" class="wh-owner-shortcut wh-owner-shortcut--${action}" ${actionAttrs(action)}><span class="wh-owner-shortcut-icon" aria-hidden="true"></span><strong>${esc(label)}</strong><span class="wh-owner-shortcut-arrow" aria-hidden="true">›</span></button>`;
 const empty = (title, detail = '') => `<div class="wh-empty"><strong>${esc(title)}</strong>${detail ? `<p>${esc(detail)}</p>` : ''}</div>`;
 const tag = (text, tone = 'neutral') => `<span class="wh-tag wh-tag--${esc(tone)}">${esc(text)}</span>`;
+const queryIcons = {
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+  filter:'M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm8 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  arrow:'m9 6 6 6-6 6', expand:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
+  photo:'M3 4h18v16H3zM3 17l5-5 4 4 3-3 6 5M17 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z',
+  warning:'M12 3 2 21h20L12 3Zm0 6v5m0 3h.01',
+};
+const queryIcon = name => `<svg class="wh-query-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${queryIcons[name]}"/></svg>`;
 
 function options(rows, current) {
   return rows.map(([value,label]) => `<option value="${esc(value)}"${same(value,current) ? ' selected' : ''}>${esc(label)}</option>`).join('');
@@ -57,6 +66,8 @@ export async function renderWarehouse(root, context = {}) {
   let view = 'home';
   let revision = 0;
   let entryCleanup;
+  let navigation;
+  let committing = false;
   let dialogRevision = 0;
   let quickLocation = '';
   let quickRequest = 0;
@@ -108,6 +119,7 @@ export async function renderWarehouse(root, context = {}) {
   }
 
   function openDialog(title, content) {
+    if (!dialog.open) navigation.enter('dialog');
     dialogRevision += 1;
     dialogBody.innerHTML = `<div class="wh-dialog-heading"><h3>${esc(title)}</h3><button type="button" class="wh-icon-button" aria-label="关闭" ${actionAttrs('close-dialog')}>×</button></div><div class="wh-dialog-error" role="alert" hidden></div>${content}`;
     if (!dialog.open) dialog.showModal();
@@ -121,8 +133,10 @@ export async function renderWarehouse(root, context = {}) {
 
   function heading(title, description, extras = '') {
     header.hidden = view === 'out' || view === 'in';
+    header.classList.toggle('wh-header--query',view === 'query');
     header.classList.toggle('wh-header--catalog',view === 'catalog');
-    header.innerHTML = `<div class="wh-heading-text">${view === 'home' ? '' : button('‹ 物资管理','home')}<h2>${esc(title)}</h2>${description ? `<p>${esc(description)}</p>` : ''}</div>${extras ? `<div class="wh-header-actions">${extras}</div>` : ''}`;
+    const parent = navigation?.parent() === 'catalog' ? '物资档案与库存' : '物资管理';
+    header.innerHTML = `<div class="wh-heading-text">${view === 'home' ? '' : button('‹ ' + parent,'home')}<h2>${esc(title)}</h2>${description ? `<p>${esc(description)}</p>` : ''}</div>${extras ? `<div class="wh-header-actions">${extras}</div>` : ''}`;
   }
 
   function renderHome() {
@@ -204,7 +218,7 @@ export async function renderWarehouse(root, context = {}) {
     panel.hidden = !place;
     if (!place) { panel.replaceChildren(); return; }
     panel.innerHTML = loading ? '<div class="wh-quick-heading"><h3>' + esc(locationName(place)) + '</h3></div><p>正在读取库存…</p>'
-      : locationDetails(place,rowsAt(place),true);
+      : quickLocationDetails(place,rowsAt(place));
   }
 
   async function selectQuickLocation(id) {
@@ -228,55 +242,87 @@ export async function renderWarehouse(root, context = {}) {
 
   function renderQuery() {
     heading('查物资','');
+    body.innerHTML = `<div class="wh-query-filters">
+      <div class="wh-query-name">${queryIcon('search')}
+        <input type="search" aria-label="物资名称" autocomplete="off" data-wh-field="query-word" placeholder="搜索物资名称或关键词" value="${esc(finder.word)}">
+        <button type="button" class="wh-query-clear" aria-label="清空搜索" ${actionAttrs('query-clear')}>×</button>
+      </div>
+      <button type="button" class="wh-button wh-filter-button" ${actionAttrs('query-filter')} aria-haspopup="dialog">${queryIcon('filter')}筛选<span data-wh-filter-count></span></button>
+      <div class="wh-name-options" data-wh-query-options role="group" aria-label="已有物资建议" hidden></div>
+    </div><div data-wh-query-results></div>`;
+    renderQueryResults();
+  }
+
+  function filterOptions(field, choices, selected) {
+    return choices.map(([value,label]) => `<label><input type="radio" class="wh-visually-hidden" name="${field}" value="${esc(value)}"${same(value,selected) ? ' checked' : ''}><span>${esc(label)}</span></label>`).join('');
+  }
+
+  function filterLayers(form, shelf, selected = '') {
+    const layers = shelf ? locations().filter(place => same(shelfOf(place),shelf) && !ground(place)) : [];
+    const group = form.querySelector('[data-wh-query-layers]');
+    group.hidden = !layers.length;
+    group.innerHTML = layers.length ? '<legend>层位</legend>' + filterOptions('location',
+      [['','全部层位'],...layers.map(place => [locationId(place),`第 ${place.level} 层`])],selected) : '';
+  }
+
+  function queryFilterDialog() {
     const categories = Array.from(new Set(activeItems().map(item => item.category).filter(Boolean))).sort();
     const shelves = new Map(locations().map(place => [shelfOf(place), ground(place) ? locationName(place) : shelfOf(place) + ' 架']));
-    body.innerHTML = '<div class="wh-query-filters">' +
-      '<div class="wh-query-name"><label>物资名称<input type="search" autocomplete="off" data-wh-field="query-word" placeholder="名称或关键词" value="' + esc(finder.word) + '"></label>' +
-      '<div class="wh-name-options" data-wh-query-options role="group" aria-label="已有物资建议" hidden></div></div>' +
-      '<div class="wh-query-selects"><label>货架<select data-wh-field="query-shelf">' + options([['','全部货架'], ...shelves],finder.shelf) + '</select></label>' +
-      '<label>类目<select data-wh-field="query-category">' + options([['','全部类目'], ...categories.map(category => [category,category])],finder.category) + '</select></label>' +
-      '<label data-wh-query-layers hidden>层位<select data-wh-field="query-location"></select></label></div></div><div data-wh-query-results></div>';
-    renderQueryResults();
+    openDialog('筛选物资',`<form class="wh-form wh-query-sheet wh-filter-form" data-wh-form="query-filter">
+      <fieldset><legend>货架</legend>${filterOptions('shelf',[['','全部货架'],...shelves],finder.shelf)}</fieldset>
+      <fieldset data-wh-query-layers hidden></fieldset>
+      <fieldset><legend>类目</legend>${filterOptions('category',[['','全部类目'],...categories.map(category => [category,category])],finder.category)}</fieldset>
+      <div class="wh-filter-actions">${button('重置','query-reset','','secondary')}<button class="wh-button wh-button--primary">查看结果</button></div>
+    </form>`);
+    const form = dialogBody.querySelector('form');
+    filterLayers(form,finder.shelf,finder.location);
+    form.addEventListener('change',event => {
+      if (event.target.name === 'shelf') filterLayers(form,event.target.value);
+    });
   }
 
   function renderQueryResults() {
     const region = body.querySelector('[data-wh-query-results]');
-    const layers = body.querySelector('[data-wh-query-layers]');
-    if (!region || !layers) return;
-    const activeLocations = locations().filter(place => !finder.shelf || same(finder.shelf,shelfOf(place)));
-    layers.hidden = !finder.shelf || !activeLocations.some(place => !ground(place));
-    if (!layers.hidden) layers.querySelector('select').innerHTML =
-      options([['','全部层位'], ...activeLocations.map(place => [locationId(place),'第 ' + place.level + ' 层'])],finder.location);
+    if (!region) return;
+    const layer = locById(finder.location);
+    const count = [finder.category,finder.shelf,layer && !ground(layer)].filter(Boolean).length;
+    const counter = body.querySelector('[data-wh-filter-count]');
+    counter.hidden = !count;
+    counter.textContent = count || '';
+    const activeLocations = locations().filter(place => layer ? place === layer : !finder.shelf || same(finder.shelf,shelfOf(place)));
     const term = normalize(finder.word);
     const results = warehouseMatches(catalog(),finder.word,finder.category).filter(item =>
       (!finder.selected || same(itemId(item),finder.selected)) && ((!finder.shelf && !finder.location) ||
-      binsOf(item).some(entry => visibleBalance(entry.row) && activeLocations.includes(entry.location) &&
-        (!finder.location || same(finder.location,entry.id)))));
+      binsOf(item).some(entry => visibleBalance(entry.row) && activeLocations.includes(entry.location))));
     const suggestions = body.querySelector('[data-wh-query-options]');
     suggestions.hidden = !term || Boolean(finder.selected) || !results.length;
     suggestions.innerHTML = suggestions.hidden ? '' : warehouseSuggestionButtons(results,'data-wh-query-pick');
-    const layer = locById(finder.location);
-    if (layer) {
-      region.innerHTML = '<div class="wh-panel wh-shared-location">' + locationDetails(layer,rowsAt(layer,results)) + '</div>';
+    if (layer && (!term || !results.length)) {
+      region.innerHTML = queryLayer(layer,rowsAt(layer,results));
       return;
     }
     region.innerHTML = results.length ? '<div class="wh-results">' + results.map(item => queryItem(item,activeLocations,results.length === 1)).join('') + '</div>'
       : empty(term ? '未找到匹配的物资' : '此处暂无在库物资',term ? '换个关键词或清除筛选后再试。' : '');
   }
 
-  function locationPhoto(location) {
+  function photoActions(location) {
+    if (!dispatch()) return '';
+    const id = locationId(location);
+    return (location.needs_photo ? button('补拍','photo-complete',id) : '') +
+      (photoOf(location)?.id ? button('照片报错','photo-report',id) : '');
+  }
+
+  function locationPhoto(location, heading = false) {
     const photo = photoOf(location);
     const image = photoMarkup(photo,locationName(location) + '现场照片',{id:locationId(location),label:locationName(location)});
-    if (!image && !location.needs_photo) return '<p class="wh-location-empty-photo">暂无整层照</p>';
+    const missing = '<p class="wh-location-empty-photo">暂无整层照</p>';
+    if (!heading && !image && !location.needs_photo) return missing;
     const photoTime = photo?.updated_at ?? photo?.captured_at;
     const status = location.needs_photo ? tag('待补最新现场照','near') : photo?.stale ? tag('拍照后库存有变动','near') : '';
-    const actions = dispatch() ? [
-      location.needs_photo ? button('补拍','photo-complete',locationId(location)) : '',
-      photo?.id ? button('照片报错','photo-report',locationId(location)) : '',
-    ].join('') : '';
-    return '<div class="wh-location-photo"><div><strong>' + esc(locationName(location)) + '现场照片</strong>' + status +
+    const title = heading ? `<h3>${esc(locationName(location))}</h3>` : `<strong>${esc(locationName(location))}现场照片</strong>`;
+    return '<div class="wh-location-photo"><div>' + title + status + (!image && !status ? missing : '') +
       (photoTime ? '<small>更新于 ' + esc(timeLabel(photoTime)) + (photo?.updated_by ? ' · ' + esc(photo.updated_by) : '') + '</small>' : '') +
-      actions + '</div>' + image + '</div>';
+      photoActions(location) + '</div>' + image + '</div>';
   }
 
   function receiptPhoto(item) {
@@ -287,35 +333,133 @@ export async function renderWarehouse(root, context = {}) {
     return '<div class="wh-receipt-photo">' + image + '<div><strong>最近入库照</strong><small>' + esc(date) + '</small></div></div>';
   }
 
-  function locationDetails(place, rows, quick = false, nested = false, showQuantity = true) {
+  function binAction(item, place, label, action, tone = 'plain') {
+    return `<button type="button" class="wh-button wh-button--${tone}" ${actionAttrs(action,itemId(item))} data-wh-location="${esc(locationId(place))}">${esc(label)}</button>`;
+  }
+
+  function outboundButton(item, place, row, label = '去出库') {
+    return dispatch() && row.quantity > 0 ? binAction(item,place,label,'out-bin','primary') : '';
+  }
+
+  function binMore(item, place, row, showReport = true) {
+    const actions = [
+      showReport && dispatch() ? binAction(item,place,'报错','report') : '',
+      manager() && row.quantity > 0 ? binAction(item,place,'移位','move') : '',
+      manager() ? button('盘点与校准','calibrate',locationId(place)) : '',
+    ].join('');
+    return actions ? `<details class="wh-bin-more"><summary>更多</summary><div>${actions}</div></details>` : '';
+  }
+
+  function stockMinimum(item) {
+    return shortStock(item.stock_level) && item.minimum != null ?
+      `<small>全仓 ${esc(quantity(item,stockOf(item)))} · 最低 ${esc(quantity(item,item.minimum))}</small>` : '';
+  }
+
+  function quickLocationDetails(place, rows) {
     const id = locationId(place);
-    const title = nested ? 'h4' : 'h3';
-    const headerAction = quick ? button('查看详情','quick-query',id) : '';
-    const count = quick ? rows.slice(0,4) : rows;
+    const headerAction = button('查看详情','quick-query',id);
+    const count = rows.slice(0,4);
     const items = count.map(({item,row}) => {
-      const itemKey = itemId(item);
-      const action = (label,type,tone = 'plain') => '<button type="button" class="wh-button wh-button--' + tone + '" ' +
-        actionAttrs(type,itemKey) + ' data-wh-location="' + esc(id) + '">' + label + '</button>';
-      const actions = [
-        dispatch() ? action('报错','report') : '',
-        manager() && row.quantity > 0 ? action('移位','move') : '',
-        manager() ? button('盘点与校准','calibrate',id) : '',
-      ].filter(Boolean);
-      const minimum = shortStock(item.stock_level) && item.minimum != null ?
-        '<small>全仓 ' + esc(quantity(item,stockOf(item))) + ' · 最低 ' + esc(quantity(item,item.minimum)) + '</small>' : '';
       return '<li class="wh-bin"><div class="wh-location-item-head"><div><strong>' + esc(item.name) + '</strong>' +
-        (row.reported ? tag('待核对','near') : '') + (shortStock(item.stock_level) ? tag(levels[item.stock_level],item.stock_level) : '') + minimum +
-        '</div>' + (showQuantity ? '<strong class="wh-bin-stock"><small>' + (ground(place) ? '本区 ' : '本层 ') + '</small>' + esc(quantity(item,row.quantity)) + '</strong>' : '') +
+        (row.reported ? tag('待核对','near') : '') + (shortStock(item.stock_level) ? tag(levels[item.stock_level],item.stock_level) : '') + stockMinimum(item) +
+        '</div><span class="wh-bin-stock"><small>' + (ground(place) ? '本区 ' : '本层 ') + '</small>' + queryQuantity(item,row.quantity) + '</span>' +
         '</div>' + receiptPhoto(item) +
-        '<div class="wh-location-actions">' + (dispatch() && row.quantity > 0 ? action('去出库','out-bin','primary') : '') +
-        (actions.length ? '<details class="wh-bin-more"><summary>更多</summary><div>' + actions.join('') + '</div></details>' : '') +
+        '<div class="wh-location-actions">' + outboundButton(item,place,row) + binMore(item,place,row) +
         '</div></li>';
     }).join('');
     const emptyAction = manager() && !rows.length ? button('盘点与校准','calibrate',id) : '';
-    return '<div class="wh-quick-heading"><' + title + '>' + esc(locationName(place)) + '</' + title + '>' + headerAction + '</div>' +
+    return '<div class="wh-quick-heading"><h3>' + esc(locationName(place)) + '</h3>' + headerAction + '</div>' +
       locationPhoto(place) + (items ? '<ul class="wh-location-list" aria-label="账面余量">' + items + '</ul>' :
         '<div class="wh-location-empty"><p>此处暂无在库物资</p>' + emptyAction + '</div>') +
       (rows.length > count.length ? '<p>共 ' + fmt(rows.length) + ' 种物资</p>' : '');
+  }
+
+  function queryQuantity(item, amount) {
+    const number = fmt(amount);
+    return `<strong class="wh-number${number.length > 6 ? ' wh-number--long' : ''}">${esc(number)}</strong>${item.unit && amount != null ? ' ' + esc(item.unit) : ''}`;
+  }
+
+  function stockList(rows, title, scope, renderRow) {
+    const hasActions = dispatch() && rows.some(({row}) => row.quantity > 0);
+    return `<div class="wh-stock-list${hasActions ? ' wh-stock-list--actions' : ''}">
+      <div class="wh-stock-columns"><span>${title}</span><span>${scope}</span>${hasActions ? '<span>操作</span>' : ''}</div>
+      <ul aria-label="货位清单">${rows.map(renderRow).join('')}</ul>
+    </div>`;
+  }
+
+  function queryLayer(place, rows) {
+    const id = locationId(place);
+    const list = rows.length ? stockList(rows,'物资 / 最近入库照',ground(place) ? '本区余量' : '本层余量',({item,row}) => {
+      const receipt = trustedPhotoPath(item.receipt_photo);
+      return `<li class="wh-stock-row">
+        <div class="wh-layer-item">
+          ${receipt ? `<button type="button" class="wh-stock-thumb" ${actionAttrs('query-receipt',itemId(item))} aria-haspopup="dialog">
+            <img src="${esc(receipt)}" alt="${esc(item.name)}最近入库照" loading="lazy" decoding="async">${queryIcon('expand')}</button>` : ''}
+          <button type="button" class="wh-stock-place" ${actionAttrs('query-bin',itemId(item))} data-wh-location="${esc(id)}" aria-haspopup="dialog">
+            <span class="wh-stock-label"><strong>${esc(item.name)}${queryIcon('arrow')}</strong>
+              ${row.reported ? tag('待核对','near') : ''}${shortStock(item.stock_level) ? tag(levels[item.stock_level],item.stock_level) : ''}${stockMinimum(item)}
+            </span>
+          </button>
+        </div>
+        <span class="wh-stock-amount">${queryQuantity(item,row.quantity)}</span>
+        ${outboundButton(item,place,row,'出库')}
+      </li>`;
+    }) : `<div class="wh-location-empty"><p>${finder.word.trim() || finder.category ? '此处没有匹配的物资' : '此处暂无在库物资'}</p>
+      ${manager() ? button('盘点与校准','calibrate',id) : ''}</div>`;
+    return `<section class="wh-goods-main wh-query-layer">${locationPhoto(place,true)}${list}</section>`;
+  }
+
+  function queryBin(item, {location, row, id}) {
+    const photo = photoOf(location);
+    const path = trustedPhotoPath(photo);
+    const label = locationName(location);
+    const date = timeLabel(photo?.updated_at ?? photo?.captured_at);
+    const warning = location.needs_photo ? '待补最新现场照' : photo?.stale ? '拍照后库存有变动' : '';
+    const stamp = path ? (date ? date.slice(5,10).replace('-','/') + ' 更新' : '查看现场照') : '暂无整层照';
+    const thumb = path ? `<img src="${esc(path)}" alt="${esc(label)}现场照片" loading="lazy" decoding="async">${queryIcon('expand')}` : queryIcon('photo');
+    return `<li class="wh-stock-row">
+      <button type="button" class="wh-stock-place" ${actionAttrs('query-bin',itemId(item))} data-wh-location="${esc(id)}" aria-haspopup="dialog">
+        <span class="wh-stock-thumb">${thumb}</span>
+        <span class="wh-stock-label"><strong>${esc(label)}${queryIcon('arrow')}</strong>
+          ${row.reported ? tag('待核对','near') : ''}
+          ${warning ? `<span class="wh-stock-warning">${queryIcon('warning')}${warning}</span>` : `<small>${esc(stamp)}</small>`}
+        </span>
+      </button>
+      <span class="wh-stock-amount">${queryQuantity(item,row.quantity)}</span>
+      ${outboundButton(item,location,row,'出库')}
+    </li>`;
+  }
+
+  function queryReceipt(item) {
+    const photo = item.receipt_photo;
+    const path = trustedPhotoPath(photo);
+    if (!path) return '';
+    const date = timeLabel(photo.captured_at || photo.posted_at).slice(5).replace('-','/');
+    return `<button type="button" class="wh-query-receipt" ${actionAttrs('query-receipt',itemId(item))} aria-haspopup="dialog">
+      <img src="${esc(path)}" alt="${esc(item.name)}最近入库照" loading="lazy" decoding="async">
+      <strong>最近入库照</strong><small>${esc(date)}</small>${queryIcon('arrow')}
+    </button>`;
+  }
+
+  function queryBinDialog(id, placeId) {
+    const item = itemById(id);
+    const bin = item && binsOf(item).find(entry => same(entry.id,placeId) && visibleBalance(entry.row));
+    if (!bin) return;
+    const {location, row} = bin;
+    const label = locationName(location);
+    const photo = photoOf(location);
+    const path = trustedPhotoPath(photo);
+    const date = timeLabel(photo?.updated_at ?? photo?.captured_at);
+    const warning = location.needs_photo ? '待补最新现场照' : photo?.stale ? '拍照后库存有变动，请核对实物。' : '';
+    openDialog(`${label} · 货位详情`,`<div class="wh-query-sheet wh-stock-detail">
+      ${path ? `<a class="wh-photo-full" href="${esc(path)}" target="_blank" rel="noopener"><img src="${esc(path)}" alt="${esc(label)}现场照片"></a>
+        <p class="wh-annotation">${date ? '更新于 ' + esc(date) : ''}${photo.updated_by ? ' · ' + esc(photo.updated_by) : ''}</p>` : '<p class="wh-location-empty-photo">暂无整层照</p>'}
+      ${warning ? `<p class="wh-stock-warning">${queryIcon('warning')}${warning}</p>` : ''}
+      <div class="wh-location-item-head"><div><strong>${esc(item.name)}</strong>${row.reported ? tag('待核对','near') : ''}${stockMinimum(item)}</div>
+        <span class="wh-stock-amount">${ground(location) ? '本区' : '本层'} ${queryQuantity(item,row.quantity)}</span></div>
+      <div class="wh-location-actions">${photoActions(location)}${dispatch() ? binAction(item,location,'货位报错','report') : ''}${binMore(item,location,row,false)}</div>
+      ${outboundButton(item,location,row)}
+    </div>`);
   }
 
   function queryItem(item, activeLocations, onlyResult) {
@@ -325,14 +469,23 @@ export async function renderWarehouse(root, context = {}) {
     const isOpen = same(finder.item,id) || (finder.item === '' && onlyResult && !!finder.word.trim());
     const total = finder.shelf ? bins.reduce((sum,entry) => sum + Number(entry.row.quantity ?? 0),0) : stockOf(item);
     const stateLabel = levels[item.stock_level];
-    const detail = bins.length ? bins.map(({row,location}) => '<div class="wh-shared-location">' +
-      locationDetails(location,[{item,row}],false,true) + '</div>').join('') : empty('暂无在库货位');
-    return '<article class="wh-goods"><button type="button" class="wh-goods-summary" aria-expanded="' + isOpen + '" ' +
-      actionAttrs('query-item',id) + '><span><strong>' + esc(item.name) + '</strong>' +
-      (stateLabel ? tag(stateLabel,item.stock_level) : '') + '</span><span class="wh-goods-quantity"><small>' +
-      (finder.shelf ? '本货架余量' : '全仓余量') + '</small><strong>' + esc(quantity(item,total)) + '</strong></span>' +
-      '<span class="wh-goods-arrow" aria-hidden="true">' + (isOpen ? '⌃' : '⌄') + '</span></button>' +
-      (isOpen ? '<div class="wh-goods-detail">' + detail + '</div>' : '') + '</article>';
+    const layer = locById(finder.location);
+    const scope = layer ? (ground(layer) ? '本区余量' : '本层余量') : finder.shelf ? '本货架余量' : '全仓余量';
+    const summary = layer ? '全仓共 ' + quantity(item,stockOf(item)) : `分布在 ${bins.length} 个货位`;
+    const detail = isOpen && bins.length ? stockList(bins,'货位 / 现场照',
+      bins.some(({location}) => ground(location)) ? '货位余量' : '本层余量',bin => queryBin(item,bin)) : '';
+    return `<article class="wh-goods">
+      <div class="wh-goods-main">
+        <button type="button" class="wh-goods-summary" aria-expanded="${isOpen}" ${actionAttrs('query-item',id)}>
+          <span><span class="wh-goods-name"><strong>${esc(item.name)}</strong>${stateLabel ? tag(stateLabel,item.stock_level) : ''}</span>
+            ${isOpen && bins.length ? `<small>${esc(summary)}</small>` : ''}${isOpen ? stockMinimum(item) : ''}</span>
+          <span class="wh-goods-quantity"><small>${scope}</small>${queryQuantity(item,total)}</span>
+          <span class="wh-goods-arrow" aria-hidden="true">${queryIcon('arrow')}</span>
+        </button>
+        ${detail || (isOpen ? '<p class="wh-stock-empty">暂无在库货位</p>' : '')}
+      </div>
+      ${isOpen ? queryReceipt(item) : ''}
+    </article>`;
   }
 
   function ownerDialog() {
@@ -429,11 +582,53 @@ export async function renderWarehouse(root, context = {}) {
     const place = locById(id);
     if (!dispatch() || !place) return;
     const currentView = revision;
+    const ticket = dialogRevision;
     const result = await api('/photo-tasks');
-    if (!active() || revision !== currentView) return;
+    if (!active() || revision !== currentView || ticket !== dialogRevision) return;
     const task = result.items.find(row => same(row.position_id,id));
-    if (!task) { await refresh(); if (active() && revision === currentView) await show(view); return; }
-    openDialog(`补拍 · ${locationName(place)}`,`<form class="wh-form" data-wh-form="photo-task" data-wh-id="${esc(id)}" data-wh-version="${task.version}" data-wh-requested="${esc(task.requested_at)}"><p>拍清货位标识和整层现况。</p><label>现场照片<input type="file" accept="image/*" capture="environment" name="file" required></label><button class="wh-button wh-button--primary">保存现场照</button></form>`);
+    if (!task) {
+      await refresh();
+      if (!active() || revision !== currentView || ticket !== dialogRevision) return;
+      if (dialog.open) await navigation.back();
+      await restorePage(snapshot());
+      return;
+    }
+    openDialog(`补拍 · ${locationName(place)}`,`<form class="wh-form" data-wh-form="photo-task" data-wh-id="${esc(id)}" data-wh-version="${task.version}" data-wh-requested="${esc(task.requested_at)}">
+      <p>拍清货位标识和整层现况。</p>
+      <div class="wh-photo-picker" role="group" aria-label="现场照片">
+        <input type="file" accept="image/*" capture="environment" name="file" hidden>
+        <input type="file" accept="image/*" name="album" hidden>
+        <button type="button" class="wh-button wh-take-photo" data-wh-pick="file">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <span>拍照</span>
+        </button>
+        <button type="button" class="wh-button" data-wh-pick="album">从相册选择</button>
+      </div>
+      <div class="wh-photo-preview" aria-live="polite"></div>
+      <button type="submit" class="wh-button wh-button--primary" disabled>保存现场照</button>
+    </form>`);
+    const form = dialogBody.querySelector('form');
+    for (const pick of form.querySelectorAll('[data-wh-pick]')) {
+      pick.addEventListener('click',() => form.elements[pick.dataset.whPick].click());
+    }
+    form.addEventListener('change',event => {
+      const input = event.target;
+      const file = input.files?.[0];
+      if (!file) return;
+      const {file:camera,album} = form.elements;
+      (input === camera ? album : camera).value = '';
+      delete form.dataset.whPhotoId;
+      dialogError('');
+      const preview = form.querySelector('.wh-photo-preview');
+      const image = new Image();
+      image.alt = '待保存的现场照';
+      const url = URL.createObjectURL(file);
+      image.onload = image.onerror = () => URL.revokeObjectURL(url);
+      image.src = url;
+      preview.replaceChildren(image);
+      form.querySelector('.wh-take-photo span').textContent = '重拍';
+      form.querySelector('[type="submit"]').disabled = false;
+    });
   }
 
   function issueCard(issue) {
@@ -501,7 +696,7 @@ export async function renderWarehouse(root, context = {}) {
       return `<article class="wh-item-card wh-catalog-card">
         <div class="wh-catalog-item"><h3>${esc(item.name)}</h3>${item.active === false ? tag('已归档') : ''}<small>${[item.spec,item.category].filter(Boolean).map(esc).join(' · ')}</small></div>
         <div class="wh-catalog-places">${bins.length ? `<ul aria-label="货位余量">${bins.map(({location,row}) => `<li><span>${esc(locationName(location))}</span><strong>${esc(quantity(item,row.quantity))}</strong>${row.reported ? '<span class="wh-catalog-review">待核对</span>' : ''}</li>`).join('')}</ul>` : '<small>暂无在库货位</small>'}</div>
-        <div class="wh-catalog-stock"><small>账面库存</small><strong>${fmt(stockOf(item))} <span>${esc(item.unit)}</span></strong></div>
+        <div class="wh-catalog-stock"><small>账面库存</small><div>${queryQuantity(item,stockOf(item))}</div></div>
         <div class="wh-catalog-row-actions">${button('编辑资料','edit-item',id)}${item.active !== false && bins.some(({row}) => row.quantity > 0) ? button('移位','move',id) : ''}
           ${item.active === false ? button('恢复使用','restore-item',id) : stockOf(item) === 0 ? button('归档物资','archive-item',id) : ''}</div>
       </article>`;
@@ -537,9 +732,9 @@ export async function renderWarehouse(root, context = {}) {
 
   async function moveDialog(id, fromId) {
     if (!manager()) return;
-    const sourceView = view;
+    const ticket = dialogRevision;
     await refresh();
-    if (!active() || view !== sourceView) return;
+    if (!active() || ticket !== dialogRevision) return;
     const item = itemById(id);
     if (!item) return;
     const stocked = binsOf(item).filter(({row}) => row.quantity > 0);
@@ -555,9 +750,9 @@ export async function renderWarehouse(root, context = {}) {
 
   async function calibrationDialog(id) {
     if (!manager()) return;
-    const source = view;
+    const ticket = dialogRevision;
     await refresh();
-    if (!active() || source !== view) return;
+    if (!active() || ticket !== dialogRevision) return;
     const choices = locations().map(place => [locationId(place),locationName(place)]);
     openDialog('盘点与校准',`<form class="wh-form" data-wh-form="calibration">
       <label>货位<select name="position_id" data-wh-field="calibration-position" required>${options([['','请选择实际货位'], ...choices],id)}</select></label>
@@ -592,7 +787,7 @@ export async function renderWarehouse(root, context = {}) {
   }
 
   async function renderHistory(stillHere) {
-    heading('收发与调整记录','',button('物资档案与库存','catalog'));
+    heading('收发与调整记录','',navigation.parent() === 'catalog' ? '' : button('物资档案与库存','catalog'));
     const report = await api('/transactions');
     if (!stillHere()) return;
     const labels = {inbound:'入库',outbound:'出库',opening:'期初盘点',adjustment:'库存调整',correction:'单据纠错',calibration:'货位校准',photo:'更新现场照',move:'货位移位'};
@@ -645,12 +840,71 @@ export async function renderWarehouse(root, context = {}) {
     openDialog('纠正原单数量',`<form class="wh-form" data-wh-form="correct" data-wh-id="${esc(row.id)}" data-wh-item="${esc(itemValue)}" data-wh-location="${esc(placeValue)}" data-wh-version="${esc(place?.version)}"><p>原单 ${esc(row.id)} · ${esc(item.name)} · ${esc(place ? locationName(place) : '到货直用')}</p><label>纠正后的单据总量（${esc(item.unit)}）<input type="number" name="quantity" min="0" step="1" inputmode="numeric" required></label><label>纠正原因<textarea name="reason" rows="3" required maxlength="240"></textarea></label><button class="wh-button wh-button--primary">确认纠错</button></form>`);
   }
 
+  const scroller = shell.closest('.app-shell');
+
+  function snapshot() {
+    const details = Array.from(body.querySelectorAll('details'));
+    return {
+      view, quickLocation, finder:view === 'query' ? {...finder} : undefined,
+      scroll:scroller?.scrollTop || 0, windowScroll:window.scrollY,
+      expanded:details.flatMap((node,index) => node.open ? [index] : []),
+    };
+  }
+
+  function restoreScroll(position) {
+    const ticket = revision;
+    const apply = () => {
+      if (!active() || ticket !== revision) return;
+      scroller?.scrollTo(0,position.scroll || 0);
+      window.scrollTo(0,position.windowScroll || 0);
+    };
+    apply();
+    requestAnimationFrame(apply);
+  }
+
+  async function restorePage(position) {
+    if (position.finder) Object.assign(finder,position.finder);
+    await show(position.view);
+    if (!active() || view !== position.view) return;
+    if (view === 'home' && position.quickLocation && locById(position.quickLocation)) {
+      quickLocation = position.quickLocation;
+      renderQuickLocation(locById(quickLocation));
+    }
+    const details = body.querySelectorAll('details');
+    for (const index of position.expanded ?? []) if (details[index]) details[index].open = true;
+    restoreScroll(position);
+  }
+
+  async function returnLayer({kind,from}) {
+    if (kind === 'dialog') {
+      closeDialog();
+      restoreScroll(from);
+      return;
+    }
+    if (kind === 'step') {
+      const done = body.querySelector('[data-we-complete]');
+      if (done) { done.click(); return; }
+      const edit = body.querySelector('[data-we-edit]');
+      if (edit?.disabled) return navigation.back();
+      edit?.click();
+      restoreScroll(from);
+      return;
+    }
+    await restorePage(from);
+  }
+
+  function visit(next, prefill) {
+    if (next === 'home') return navigation.top() ? navigation.back() : show('home');
+    navigation.enter('page',next);
+    return show(next,prefill);
+  }
+
   async function show(next, prefill) {
     if (!active()) return;
     if (['catalog','history','in'].includes(next) && !manager()) next = 'home';
     if (next === 'tasks' && !dispatch()) next = 'home';
     if (next === 'out' && !dispatch() || ['query','assessment'].includes(next) && !canRead()) next = 'home';
-    const openOwnerView = view !== next && ['tasks','catalog','history'].includes(next);
+    const previous = view;
     if (entryCleanup) { entryCleanup(); entryCleanup = undefined; }
     quickLocation = '';
     quickRequest += 1;
@@ -659,14 +913,14 @@ export async function renderWarehouse(root, context = {}) {
     const renderId = ++revision;
     const stillHere = () => active() && renderId === revision;
     tell('');
+    if (previous !== next) {
+      scroller?.scrollTo(0,0);
+      window.scrollTo(0,0);
+    }
     if (next === 'home') { renderHome(); return; }
     if (next === 'query') { renderQuery(); return; }
     heading({assessment:'物资评估',tasks:manager() ? '负责人待办' : '货位待补照',catalog:'物资档案与库存',history:'收发与调整记录',in:'入库',out:'出库'}[next] || '物资管理','');
     body.innerHTML = empty('正在载入');
-    if (openOwnerView) {
-      shell.closest('.app-shell')?.scrollTo(0,0);
-      window.scrollTo(0,0);
-    }
     if (next === 'assessment') return renderAssessment(stillHere);
     if (next === 'tasks') return renderTasks(stillHere);
     if (next === 'catalog') { renderCatalog(); return; }
@@ -675,14 +929,34 @@ export async function renderWarehouse(root, context = {}) {
       header.querySelector('h2').classList.add('wh-visually-hidden');
       const host = document.createElement('div');
       body.replaceChildren(host);
-      const clean = await renderWarehouseEntry(host,{mode:next,state,api,prefill,onBack:() => show('home').catch(handleError),onComplete:async result => {
-        if (!stillHere()) return;
-        await refresh();
-        if (!stillHere()) return;
-        await show('home');
-        tell(result?.status === 'pending' ? `已提交差异待办，原出库单 ${result.id} 待核对。` : result?.deferred_photo_positions?.length ? `已确认${next === 'out' ? '出库' : '入库'}，${result.deferred_photo_positions.length} 个货位待补照。` : result?.id ? `已确认单据 ${result.id}` : '单据已提交。');
-        changed();
-      }});
+      const leaveEntry = () => navigation.back(navigation.top() === 'step' ? 2 : 1);
+      const clean = await renderWarehouseEntry(host,{mode:next,state,api,prefill,
+        backLabel:previous === 'query' ? '查物资' : '物资管理',
+        onBack:() => leaveEntry().catch(handleError),
+        onCheckout:() => { if (stillHere()) navigation.enter('step'); },
+        onEdit:() => { if (stillHere() && navigation.top() === 'step') navigation.back().catch(handleError); },
+        onComplete:async result => {
+          if (!stillHere()) return;
+          const done = host.querySelector('[data-we-complete]');
+          if (done.disabled) return;
+          done.disabled = true;
+          done.setAttribute('data-we-busy','');
+          try {
+            await refresh();
+          } catch {
+            if (stillHere()) tell('单据已提交，库存刷新失败。请点“完成”重新读取库存。','error');
+            return;
+          } finally {
+            done.disabled = false;
+            done.removeAttribute('data-we-busy');
+          }
+          if (!stillHere()) return;
+          changed();
+          await leaveEntry();
+          if (!active()) return;
+          tell(result?.status === 'pending' ? `已提交差异待办，原出库单 ${result.id} 待核对。` : result?.deferred_photo_positions?.length ? `已确认${next === 'out' ? '出库' : '入库'}，${result.deferred_photo_positions.length} 个货位待补照。` : result?.id ? `已确认单据 ${result.id}` : '单据已提交。');
+        },
+      });
       if (typeof clean === 'function') {
         if (stillHere()) entryCleanup = clean;
         else clean();
@@ -704,22 +978,46 @@ export async function renderWarehouse(root, context = {}) {
     const result = await api(path,payload === undefined ? {method} : json(method,payload));
     if (!active()) return;
     const current = view;
-    const selected = current === 'home' ? quickLocation : '';
+    const position = snapshot();
     await refresh();
     if (!active() || view !== current) return;
-    await show(current);
-    if (selected) {
-      quickLocation = selected;
-      renderQuickLocation(locById(selected));
-    }
+    if (dialog.open) await navigation.back();
+    if (!active() || view !== current) return;
+    await restorePage(position);
     tell(typeof message === 'function' ? message(result) : message);
     changed();
   }
 
   async function click(control) {
     const {whAction:action,whId:id,whLocation:locationIdValue} = control.dataset;
-    if (['home','out','in','query','assessment','tasks','catalog','history'].includes(action)) return show(action);
+    if (['home','out','in','query','assessment','tasks','catalog','history'].includes(action)) return visit(action);
     if (action === 'quick-location' && canRead()) return selectQuickLocation(id);
+    if (action === 'query-filter' && canRead()) return queryFilterDialog();
+    if (action === 'query-clear') {
+      const input = body.querySelector('[data-wh-field="query-word"]');
+      input.value = '';
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      input.focus();
+      return;
+    }
+    if (action === 'query-reset') {
+      const form = control.form;
+      for (const input of form.querySelectorAll('input[value=""]')) input.checked = true;
+      filterLayers(form,'');
+      return;
+    }
+    if (action === 'query-bin' && canRead()) return queryBinDialog(id,locationIdValue);
+    if (action === 'query-receipt' && canRead()) {
+      const item = itemById(id);
+      const photo = item?.receipt_photo;
+      const path = trustedPhotoPath(photo);
+      if (!path) return;
+      const date = photo.captured_at ? '拍摄于 ' + timeLabel(photo.captured_at) : '入库于 ' + timeLabel(photo.posted_at);
+      openDialog(`${item.name} · 最近入库照`,`<div class="wh-query-sheet wh-stock-detail">
+        <a class="wh-photo-full" href="${esc(path)}" target="_blank" rel="noopener"><img src="${esc(path)}" alt="${esc(item.name)}最近入库照"></a>
+        <p class="wh-annotation">${esc(date)}</p>${button('返回货位','close-dialog','','secondary')}</div>`);
+      return;
+    }
     if (action === 'location-photo' && canRead()) {
       const place = locById(id);
       const photo = place && photoOf(place);
@@ -734,17 +1032,17 @@ export async function renderWarehouse(root, context = {}) {
       const place = locById(id);
       if (!place) return;
       Object.assign(finder,{word:'',category:'',shelf:shelfOf(place),location:id,item:'',selected:''});
-      return show('query');
+      return visit('query');
     }
     if (action === 'query-stock-item' && canRead()) {
       const item = itemById(id);
       if (!item) return;
       Object.assign(finder,{word:item.name,category:'',shelf:'',location:'',item:id,selected:id});
-      return show('query');
+      return visit('query');
     }
-    if (action === 'out-bin') return show('out',{itemId:Number(id),locationId:Number(locationIdValue)});
+    if (action === 'out-bin') return visit('out',{itemId:Number(id),locationId:Number(locationIdValue)});
     if (action === 'query-item') { finder.item = control.getAttribute('aria-expanded') === 'true' ? null : id; renderQueryResults(); body.querySelector(`[data-wh-action="query-item"][data-wh-id="${CSS.escape(id)}"]`)?.focus(); return; }
-    if (action === 'close-dialog') { closeDialog(); return; }
+    if (action === 'close-dialog' && !committing) return navigation.back();
     if (action === 'owner-dialog') { ownerDialog(); return; }
     if (action === 'owner-add' && hr()) return commit('/managers','POST',{employee_id:Number(id)},'已添加仓库负责人。');
     if (action === 'owner-remove' && hr()) {
@@ -788,6 +1086,18 @@ export async function renderWarehouse(root, context = {}) {
     const {whForm:type,whItem:item,whLocation:location,whId:id} = form.dataset;
     const fields = new FormData(form);
     const get = name => fields.get(name);
+    if (type === 'query-filter') {
+      const shelf = get('shelf') || '';
+      const floor = locations().find(place => ground(place) && shelfOf(place) === shelf);
+      finder.shelf = shelf;
+      finder.location = floor ? key(locationId(floor)) : get('location') || '';
+      finder.category = get('category') || '';
+      finder.item = finder.selected || '';
+      await navigation.back();
+      if (!active() || view !== 'query') return;
+      renderQueryResults();
+      return;
+    }
     if (type === 'owner-search') {
       const query = key(get('query')).trim();
       if (!query) return;
@@ -855,7 +1165,7 @@ export async function renderWarehouse(root, context = {}) {
       }
     }
     if (type === 'photo-task') {
-      const file = get('file');
+      const file = get('file')?.size ? get('file') : get('album');
       if (!file?.size) throw new Error('请先拍摄照片。');
       if (!form.dataset.whPhotoId) {
         const photo = await uploadPositionPhoto(file);
@@ -916,10 +1226,12 @@ export async function renderWarehouse(root, context = {}) {
     const submitButton = form.querySelector('button:not([type="button"])');
     if (submitButton?.disabled) return;
     if (submitButton) submitButton.disabled = true;
-    const calibrating = form.dataset.whForm === 'calibration';
-    if (calibrating) form.inert = true;
+    committing = true;
+    const lockPhoto = ['calibration','photo-task'].includes(form.dataset.whForm);
+    if (lockPhoto) form.inert = true;
     submit(form).catch(handleError).finally(() => {
-      if (calibrating) form.inert = false;
+      committing = false;
+      if (lockPhoto) form.inert = false;
       if (submitButton) submitButton.disabled = false;
     });
   });
@@ -932,22 +1244,27 @@ export async function renderWarehouse(root, context = {}) {
       resetCalibrationPhoto(event.target.form);
       renderCalibrationItems(event.target.form,event.target.value);
     }
-    if (event.target.matches('[name="file"]') && ['calibration','photo-task'].includes(event.target.form?.dataset.whForm)) {
+    if (event.target.matches('[name="file"]') && event.target.form?.dataset.whForm === 'calibration') {
       delete event.target.form.dataset.whPhotoId;
     }
-    if (field === 'query-category') { finder.category = event.target.value; finder.item = ''; renderQueryResults(); }
-    if (field === 'query-shelf') {
-      const floor = locations().find(place => ground(place) && shelfOf(place) === event.target.value);
-      finder.shelf = event.target.value; finder.location = floor ? key(locationId(floor)) : ''; finder.item = '';
-      renderQueryResults();
-    }
-    if (field === 'query-location') { finder.location = event.target.value; finder.item = ''; renderQueryResults(); }
   });
 
   heading('物资管理','');
   body.innerHTML = empty('正在载入物资管理');
   try {
     await refresh();
-    if (active()) await show(initialView === 'tasks' || openTaskId ? 'tasks' : 'home');
+    if (!active()) return;
+    navigation = warehouseNavigation({
+      owner:operator().id, active, capture:snapshot, restore:returnLayer,
+      busy:() => committing || Boolean(body.querySelector('[data-we-busy]')),
+      onError:handleError, cleanup:() => entryCleanup?.(),
+    });
+    dialog.addEventListener('cancel',event => {
+      event.preventDefault();
+      if (!committing) navigation.back().catch(handleError);
+    });
+    if (initialView === 'tasks' || openTaskId) await visit('tasks');
+    else if (navigation.initial?.view === 'query') await restorePage(navigation.initial);
+    else await show('home');
   } catch (error) { body.replaceChildren(); handleError(error); }
 }

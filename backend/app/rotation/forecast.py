@@ -750,7 +750,7 @@ def resolve_exception_report(eng, p, evidence, now):
         report.update(status='manager_resolved', resolvedAt=now)
 
 
-def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False):
+def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False, *, confirmed=False):
     if destination not in POOLS:
         raise ActionError('人员池不正确')
     p = eng.person(pid)
@@ -786,6 +786,19 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
                         and now < p['start'] and destination in ('pending', 'rest', 'meal'))
     if start_with_shift and destination == 'rest' and p['start'] == RELIEF_SHIFT and remaining is None:
         duration = MORNING_REST_END - RELIEF_SHIFT
+    departure = (p.get('lastDeparture') or {}) if p['state'] in WAITING_TO_REST else {}
+    if not isinstance(departure, dict):
+        departure = {}
+    origin = 'automatic' if automatic or actor == 'system' else 'adjustment'
+    if confirmed:
+        origin = 'confirmation'
+    elif p.get('exception') and getattr(actor, 'kind', None) == 'member':
+        origin = 'self_recovery'
+    transition = {'version': 1, 'from': p['state'], 'fromLine': p.get('line') or departure.get('line'),
+                  'fromPost': departure.get('post'),
+                  'origin': origin,
+                  'downAt': p.get('walkbackSince') if p['state'] in WAITING_TO_REST else None,
+                  'previousReadyAt': p.get('readyAt'), 'shift': [p['start'], p['end']]}
     old_exception = p.pop('exception', None)
     resolve_exception_report(eng, p, old_exception, now)
     if not automatic:
@@ -811,7 +824,9 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
         p['away'] = {'reason': '出圈', 'until': None}
     elif destination == 'other':
         p['manualPaused'] = True
-    detail = {'pool': destination, 'remaining': remaining, 'endedException': old_exception}
+    transition.update(readyAt=p.get('readyAt'), breakStart=p.get('breakStart'))
+    detail = {'pool': destination, 'remaining': remaining, 'endedException': old_exception,
+              'observation': transition}
     if start_with_shift:
         detail['scheduledAt'] = p['start']
     if credited_rest is not None:
@@ -862,8 +877,12 @@ def transfer_moves(eng, line, moves, now, stamp):
 
 
 def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_key=None, *, base=None):
+    from app.rotation.observations import observe_route
     line = eng.line(assignment['line'])
     ix = indexes(line, now)
+    observation = observe_route(eng, p, assignment, now,
+                                'manual' if manual else 'batch' if base is not None else 'confirmed',
+                                line=line, participating=len(ix))
     target_index = next((i for i in ix if line['posts'][i].get('occ') == assignment.get('target')), None)
     update_sort = assignment['kind'] != 'opening' and (not assignment.get('target') or target_index == ix[-1])
     if mode101.returned_index(line, moves) is not None:
@@ -892,11 +911,20 @@ def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_ke
     filled_opening = settle_openings(line, moves, source_key)
     evidence = p.pop('exception', None)
     resolve_exception_report(eng, p, evidence, now)
-    detail = {'purpose': assignment['kind'], 'moves': moves, 'timeout': evidence, 'effectiveAt': stamp}
+    detail = {'purpose': assignment['kind'], 'moves': moves, 'timeout': evidence, 'effectiveAt': stamp,
+              'observation': observation}
     if completion:
         detail.update(push7_execution=completion, target=assignment['target'])
     if manual:
         detail['update_sort_time'] = bool(assignment.get('update_sort_time') and not filled_opening)
+        # The source was already vacated, and a reciprocal swap applied, before
+        # execute_moves. Preserve both legs for review without executing them again.
+        if assignment.get('sourceKey'):
+            detail['fromLine'] = assignment['sourceLine']
+            detail['moves'] = [{**moves[0], 'from': assignment['sourceKey']}, *moves[1:]]
+            if assignment.get('exchangedPid'):
+                detail['moves'].append({'pid': assignment['exchangedPid'], 'from': moves[0]['to'],
+                                        'to': assignment['sourceKey']})
     eng.h.log('manual_forecast_complete' if manual else 'depart', actor, p['pid'], line['id'], None, detail)
     p['confirmationSequence'] = p.get('confirmationSequence', 0) + 1
     p.pop('timeoutAt', None)
@@ -1310,6 +1338,8 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                     save_boarding_deadline(p, now + BOARDING_TIMEOUT_MINUTES)
             expires = deadline(eng, p, now)
             if assignment and now + EPS >= assignment.get('notBefore', 0) and now + EPS >= expires:
+                from app.rotation.observations import observe_route
+                observation = observe_route(eng, p, assignment, now, 'timeout')
                 p['exception'] = {'at': now, 'deadlineAt': expires, 'timeoutWindowMinutes': BOARDING_TIMEOUT_MINUTES,
                                   'assignment': deepcopy(p['assign']), 'allowedAt': readiness(p)}
                 p.update(state='exception', assign=None)
@@ -1317,7 +1347,8 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                     'pid': p['pid'], 'name': p['name'], 'at': now,
                     'line': p['exception']['assignment']['line'], 'status': 'pending',
                 })
-                eng.h.log('forecast_timeout', 'system', p['pid'], p['exception']['assignment']['line'], None, p['exception'])
+                eng.h.log('forecast_timeout', 'system', p['pid'], p['exception']['assignment']['line'], None,
+                          {**p['exception'], 'observation': observation})
         plan(eng, now)
     return initialized or before != json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
 
@@ -1486,6 +1517,9 @@ def manual_place(eng, pid, lid, i, mode, now, actor, *, update_sort_time=False):
             assignment.update(kind='push7', target=target['pid'])
     before_heads = head_occupants(eng, now)
     source_key = source_line['posts'][source_i]['key'] if source_line is not None else None
+    if source_line is not None:
+        assignment.update(sourceLine=source_line['id'], sourceKey=source_key,
+                          exchangedPid=original if exchange else None)
     continuous_start = p.get('continuousStart') if p.get('state') == 'onpost' else None
     cancel_active_absences(eng, p, now, actor)
     remove(eng, p, now)

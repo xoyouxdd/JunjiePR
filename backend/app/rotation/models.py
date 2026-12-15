@@ -231,3 +231,27 @@ class RotationSnapshot(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     payload: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime,default=datetime.now)
+
+
+class RotationAnalysisDay(Base):
+    """Rebuildable daily reduction. Source events and snapshots stay authoritative."""
+    __tablename__ = 'rotation_analysis_days'
+    __table_args__ = (UniqueConstraint('attraction_id', 'work_date', name='uq_rotation_analysis_day'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    attraction_id: Mapped[int] = mapped_column(ForeignKey('attractions.id'))
+    work_date: Mapped[str] = mapped_column(String(10))
+    signature: Mapped[str] = mapped_column(String(120))
+    payload: Mapped[str] = mapped_column(Text)
+
+
+class RotationCapacitySample(Base):
+    """First observed staffing state per five-minute workday bucket."""
+    __tablename__ = 'rotation_capacity_samples'
+    __table_args__ = (UniqueConstraint('attraction_id', 'work_date', 'bucket',
+                                      name='uq_rotation_capacity_bucket'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    attraction_id: Mapped[int] = mapped_column(ForeignKey('attractions.id'))
+    work_date: Mapped[str] = mapped_column(String(10))
+    bucket: Mapped[int] = mapped_column(Integer)
+    minute: Mapped[float] = mapped_column(Float)
+    detail_json: Mapped[str] = mapped_column(Text)

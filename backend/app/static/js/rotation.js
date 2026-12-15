@@ -49,7 +49,7 @@ function renderTabs() {
 function openTab() {
   if(!RT.data)return;
   if(tab==='draft')void loadDaily(daily.date||RT.data.clock.date,daily.time);
-  if (tab === 'records' && !view.log) loadLog(view.logDate || RT.data.clock.date);
+  if (tab === 'records' && !rotationReview.active() && !rotationAnalytics.active() && !view.log) loadLog(view.logDate || RT.data.clock.date);
   if (tab === 'roster' && !view.roster) loadRoster(view.rosterDate || RT.data.clock.date);
   if (tab === 'settings') loadSettings();
   RT.render();
@@ -572,12 +572,19 @@ async function loadLog(day) {
 async function loadRecord(no) { return historyLoad(no); }
 
 function recordsView() {
-  return historyView()+`
+  if(!me.capabilities.can_records)return '';
+  if(rotationAnalytics.active())return rotationReview.nav()+rotationAnalytics.panel();
+  if(rotationReview.active())return rotationReview.nav()+rotationReview.panel();
+  return rotationReview.nav()+historyView()+`
     <section class="panel"><h2>操作日志</h2><div class="rt-row"><label><span class="rt-label-text">日期</span><input type="date" id="logDate" value="${esc(view.logDate || RT.data.clock.date)}"></label><button type="button" class="secondary" id="logLoad">查看</button></div>
     <div class="rt-scroll tall"><table class="rt-table"><thead><tr><th>时间</th><th>操作</th><th>人员</th><th>线/岗位</th><th>说明</th><th>操作人</th></tr></thead><tbody>${(view.log || []).map(item => `<tr><td>${esc(item.time)}</td><td>${esc(EVENT_NAME[item.type] || item.type)}</td><td>${esc(item.name || '')}${(item.identity_labels?.length?item.identity_labels:item.temporary?['临时']:[]).map(label=>`（${esc(label)}）`).join('')}</td><td>${esc([item.line, item.post].filter(Boolean).join(' '))}</td><td>${esc(detailText(item))}</td><td>${esc(item.actor)}${item.actor_temporary?'（临时）':''}</td></tr>`).join('') || '<tr><td colspan="6">暂无记录</td></tr>'}</tbody></table></div></section>`;
 }
 
 function bindRecords() {
+  if(!me.capabilities.can_records)return;
+  rotationReview.bind();
+  if(rotationAnalytics.active()){rotationAnalytics.bind();return;}
+  if(rotationReview.active())return;
   historyBind();
   document.getElementById('logLoad').onclick = () => loadLog(document.getElementById('logDate').value);
 }
@@ -748,6 +755,9 @@ RT.render = (fromTicker,forceDaily=false) => {
   }
   // 每秒刷新只更新看板；表单页在正在输入或由计时器触发时不重绘
   if (fromTicker && tab !== 'board') return;
+  // Live sync must not replace the manager's historical timeline or in-progress filters.
+  if(tab==='records' && rotationReview.active() && $app.querySelector('[data-review-root]'))return;
+  if(tab==='records' && rotationAnalytics.active() && $app.querySelector('[data-analytics-root]'))return;
   const rosterPanel = tab === 'roster' ? $app.querySelector('[data-roster-list]') : null;
   if (rosterPanel) {
     // Keep the upload input mounted, including while the file picker is open.
@@ -768,6 +778,7 @@ RT.render = (fromTicker,forceDaily=false) => {
   const expanded = tab==='draft'?[...$app.querySelectorAll('details')].map(el=>el.open):[];
   const scroll = [...$app.querySelectorAll('.rt-chips, .rt-scroll')].map(el => el.scrollTop);
   $app.innerHTML = html;
+  if(typeof rotationAnalytics!=='undefined')rotationAnalytics.layout(!!$app.querySelector('[data-analytics-root]'));
   if(tab!=='draft')$app.removeAttribute('aria-busy');
   [...$app.querySelectorAll('.rt-chips, .rt-scroll')].forEach((el, i) => { el.scrollTop = scroll[i] || 0; });
   if(!isManager()&&!personalRotation)$app.querySelectorAll('[data-pid],[data-post],[data-line],[draggable]').forEach(el=>{el.removeAttribute('tabindex');el.draggable=false;if(el.tagName==='BUTTON')el.disabled=true;});

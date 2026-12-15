@@ -683,25 +683,28 @@ class Engine:
     def meal_deadline(self, p):
         return p['end']
 
-    def meal_options(self, p, now, *, meal_minutes=None):
+    def meal_reserve(self, now, exclude=None):
         from app.rotation import forecast as F
 
         S = self.S
-        supply = 0
         for q in self.P.values():
             ready = q.get('readyAt')
-            if (q['pid'] == p['pid'] or q['role'] not in ('rotation', 'op')
+            if (q['pid'] == exclude or q['role'] not in ('rotation', 'op')
                     or q.get('exception') or q.get('manualPaused')):
                 continue
             if q['state'] in F.WAITING_TO_REST or F.preparing_shift_start(q, now):
-                supply += 1
+                yield q['pid']
                 continue
             if q['state'] not in ('rest', 'ready', 'meal') or ready is None or ready - now > S['mealReserveLeft']:
                 continue
             if not q.get('manualRestored') and (not q['start'] <= now < q['end']
                                                 or not self.can_board(q, max(now, ready), now)):
                 continue
-            supply += 1
+            yield q['pid']
+
+    def meal_options(self, p, now, *, meal_minutes=None):
+        S = self.S
+        supply = sum(1 for _ in self.meal_reserve(now, p['pid']))
         result = {'canChoose': False, 'forced': False, 'supply': supply,
                   'required': S.get('mealReserveMinPeople', DEFAULT_SETTINGS['mealReserveMinPeople']), 'reserveWithin': S['mealReserveLeft'],
                   'lines': sum(1 for L in self.d['lines'] if L.get('active') and any(x.get('open') for x in L['posts']))}

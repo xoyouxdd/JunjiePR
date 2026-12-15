@@ -6,7 +6,8 @@ from app.database.connection import Base
 from app.rotation import models
 
 NAMES = ('RotationConfig', 'RotationRosterUpload', 'RotationRosterEntry', 'RotationDay',
-         'RotationEvent', 'RotationSegment', 'RotationDuty', 'RotationNotice', 'RotationSnapshot')
+         'RotationEvent', 'RotationSegment', 'RotationDuty', 'RotationNotice', 'RotationSnapshot',
+         'RotationCapacitySample', 'RotationAnalysisDay')
 TEST_TABLES = SimpleNamespace(**{name: getattr(models, name) for name in NAMES})
 FORMAL_TABLES = SimpleNamespace()
 targets = {getattr(models, name).__tablename__: 'formal_' + getattr(models, name).__tablename__ for name in NAMES}

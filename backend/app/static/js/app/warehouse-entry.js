@@ -609,6 +609,9 @@ function refreshCheckout(work) {
   }).length;
   const confirm = work.root.querySelector('[data-we-confirm]');
   if (!confirm) return;
+  confirm.toggleAttribute('data-we-busy',Boolean(busy));
+  const back = work.root.querySelector('[data-we-back]');
+  if (back) back.disabled = busy;
   confirm.disabled = busy || work.noticeCode === 'INBOUND_BATCH_POSTED' || (!work.draft.attempted &&
     (missingNote || !required || (!deferred && (Boolean(work.draft.review.length) || ready !== required))));
   confirm.textContent = busy ? '正在核对…' : work.draft.attempted ? '查询提交结果' : work.noticeCode === 'INSUFFICIENT_STOCK' ? '提交报错并保留原单' : `确认${work.outbound ? '出库' : '入库'}`;
@@ -635,7 +638,7 @@ function draw(work) {
   const categories = [...new Set([...work.items.values()].map(item => item.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
   work.root.innerHTML = `<section class="we-page" data-direction="${outbound ? 'out' : 'in'}" aria-label="${title}登记">
     <header class="we-heading">
-      ${work.onBack ? '<button type="button" class="we-back" data-we-back>‹ 物资管理</button>' : ''}
+      ${work.onBack ? `<button type="button" class="we-back" data-we-back>‹ ${esc(work.backLabel)}</button>` : ''}
       <h2 tabindex="-1">${title}</h2>
       <ol class="we-steps" aria-label="登记进度"><li ${work.draft.checkout ? 'class="is-complete"' : 'aria-current="step"'}>物资和数量</li><li ${work.draft.checkout ? 'aria-current="step"' : ''}>拍照与确认</li></ol>
     </header>
@@ -923,7 +926,7 @@ async function submit(work) {
   }
 }
 
-export async function renderWarehouseEntry(root, { mode, state, api, onComplete, onBack, prefill }) {
+export async function renderWarehouseEntry(root, { mode, state, api, onComplete, onBack, backLabel = '物资管理', onCheckout, onEdit, prefill }) {
   mounted.get(root)?.abort();
   const controller = new AbortController();
   mounted.set(root, controller);
@@ -936,7 +939,7 @@ export async function renderWarehouseEntry(root, { mode, state, api, onComplete,
   const session = await warehouseDraft(state.operator.id, mode);
   if (!root.isConnected || signal.aborted) return;
   const work = {
-    root, outbound, api, onComplete, onBack, session, draft: session.draft, operator: state.operator,
+    root, outbound, api, onComplete, onBack, backLabel, session, draft: session.draft, operator: state.operator,
     ...warehouseEntryData(state),
     previews: new Map(), query: '', category: '', message: '', noticeCode: '', busy: false,
   };
@@ -966,6 +969,7 @@ export async function renderWarehouseEntry(root, { mode, state, api, onComplete,
     }
   }
   draw(work);
+  if (work.draft.checkout) onCheckout?.();
   if (work.draft.attempted && !session.submitting) {
     work.busy = true;
     refreshCheckout(work);
@@ -1150,10 +1154,14 @@ export async function renderWarehouseEntry(root, { mode, state, api, onComplete,
       item.allocations.push({ locationId: 0, quantity: '' });
       if (!outbound) focusLocation = `[data-we-item="${item.id}"] [data-we-location="${item.allocations.length - 1}"]`;
     } else if (button.matches('[data-we-remove-allocation]')) item.allocations.splice(Number(button.dataset.weRemoveAllocation), 1);
-    else if (button.matches('[data-we-edit]')) work.draft.checkout = false;
+    else if (button.matches('[data-we-edit]')) {
+      work.draft.checkout = false;
+      onEdit?.();
+    }
     else if (button.matches('[data-we-next]')) {
       const issue = formIssue(work);
       if (issue) { work.message = issue; draw(work); return; }
+      onCheckout?.();
       work.draft.checkout = true;
       prepareCheckout(work);
     } else return;

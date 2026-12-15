@@ -8,7 +8,7 @@ from io import BytesIO
 import json
 import zipfile
 from weakref import WeakKeyDictionary
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from app.rotation import contacts
 from app.rotation import service as S
 from app.rotation import daily as D
 from app.rotation import forecast as F
+from app.rotation.analytics import AnalysisRequest, analyze
 from app.rotation.access import RotationActor, ROTATION_ATTRACTION_NAME, rotation_attraction_id
 from app.rotation.namespace import runtime_for
 from app.rotation.roster import classify, parse_any
@@ -534,6 +535,20 @@ def _save_uploaded_roster(parsed, scope, date, preview, expected_digest, filenam
         except Exception:
             db.rollback()
             raise
+
+
+@router.get('/review')
+def review(date: str, response: Response, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    from app.rotation.review import payload
+    response.headers['Cache-Control'] = 'private, no-store'
+    return payload(db, board_attraction_id(db, user), parse_iso_date(date).isoformat())
+
+
+@router.post('/analytics')
+def rotation_analytics(query: AnalysisRequest, response: Response,
+                       db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    return call(analyze, db, board_attraction_id(db, user), query)
 
 
 @router.get('/log')

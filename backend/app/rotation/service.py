@@ -647,6 +647,10 @@ def start_rotation_ticker() -> None:
                     logger.exception("formal rotation tick failed for attraction %s", attraction_id)
 
     threading.Thread(target=run, name="rotation-ticker", daemon=True).start()
+    from app.rotation.analysis_store import start_summary_worker
+    from app.rotation.observations import start_capacity_worker
+    start_capacity_worker(SessionLocal, _ticker_stop)
+    start_summary_worker(SessionLocal, _ticker_stop)
 
 
 # ---------------------------------------------------------------- 待办（测试阶段只在轮岗页显示）
@@ -1140,7 +1144,8 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                 raise ActionError(f"{day} 还没有上传名单")
             if row is not None:
                 # 必须先清掉当日计时，避免重新预排仍被刚撤回的本周累计影响。
-                for model in (RotationEvent, RotationSegment, RotationNotice, RotationDuty, RotationSnapshot):
+                for model in (RotationEvent, RotationSegment, RotationNotice, RotationDuty, RotationSnapshot,
+                              tables_for(db).RotationCapacitySample, tables_for(db).RotationAnalysisDay):
                     db.query(model).filter(model.attraction_id == attraction_id, model.work_date == day).delete(synchronize_session=False)
             if body.get("restore_initial") and prior.get("initialDraft"):
                 state = json.loads(_dumps(prior["initialDraft"]))

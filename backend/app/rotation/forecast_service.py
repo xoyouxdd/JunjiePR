@@ -440,7 +440,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             choice = 'meal'
         elif choice == 'meal' and not options['canChoose']:
             raise ActionError('当前不满足吃饭条件或轮岗储备不足；人工安排请拖入吃饭区')
-        F.pool(eng, pid, choice, now, actor, repeat_meal=body.get('repeat_meal') is True)
+        F.pool(eng, pid, choice, now, actor, repeat_meal=body.get('repeat_meal') is True, confirmed=True)
     elif act == 'pool':
         if 'roster_sick' in body:
             restore_roster_sick(db, eng, pid, body['roster_sick'], now, actor)
