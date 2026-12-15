@@ -51,6 +51,10 @@ form.addEventListener('submit', async event => {
       panel.classList.add('is-error');
       return;
     }
+    if(window.BroadcastChannel){
+      const notice=new BroadcastChannel('rotation-session-change');
+      notice.postMessage('login');notice.close();
+    }
     try {
       localStorage.setItem(LAST_ACCOUNT_KEY, String(data.employee_no || '').trim());
     } catch (_error) {

@@ -13,13 +13,13 @@ import { esc } from './app/format.js';
 import { renderGuestLetters } from './app/guest-letters.js';
 import { renderGuestLetterManage, renderGuestLetterManagers } from './app/guest-letter-manager.js';
 import { renderHome } from './app/home.js';
-import { renderActivityPoints } from './app/activity-points.js';
+import { renderActivityPoints, renderActivityPointsGrant } from './app/activity-points.js';
 import { renderActivities } from './app/activities.js';
 import { renderCircleTransfers, renderHrGroups, renderHrScores, renderLogs, renderMonthClose } from './app/hr.js';
 import { renderHrEmployees } from './app/hr-employees.js';
 import { renderMembers } from './app/members.js';
 import { renderHrMonthlyReport } from './app/monthly-report.js';
-import { menuItems, refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
+import { gotoTab, menuItems, refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
 import { renderActionCenter, renderChangelog, renderOperations } from './app/operations.js';
 import { renderPrRankings } from './app/rankings.js';
 import { renderRegister } from './app/registration.js';
@@ -50,11 +50,13 @@ configureViews({
   guestLetterManage: renderGuestLetterManage,
   guestLetterManagers: renderGuestLetterManagers,
   activityPoints: renderActivityPoints,
+  activityPointsGrant: renderActivityPointsGrant,
   activities: renderActivities,
   actionCenter: renderActionCenter,
   warehouse: openWarehouse,
   operations: renderOperations,
   register: renderRegister,
+  quarterlyEfficiency: async()=> (await import('./app/quarterly-efficiency.js')).renderQuarterlyEfficiency(),
   absence: renderAbsence,
   entries: renderEntries,
   review: renderFrontlineReview,
@@ -102,7 +104,28 @@ async function initializeApp(){
     }
     if(state.me.must_change_password){renderPasswordChangeRequired();return;}
     state.options=await api('/api/options');
-    startExportTasks(state.me);
+    if(state.me.role_code==='ADMIN'){
+      state.tab=menuItems().find(([id])=>id!=='rotationTest')[0];
+      let checking=false;
+      const refreshAccess=async()=>{
+        if(checking||document.hidden)return;
+        checking=true;
+        try{
+          const current=await api('/api/me');
+          if(current.id!==state.me.id||current.admin_revision!==state.me.admin_revision||
+             JSON.stringify(current.admin_circles)!==JSON.stringify(state.me.admin_circles))location.reload();
+        }catch(error){if(error.status===403)location.reload();}
+        finally{checking=false;}
+      };
+      setInterval(refreshAccess,5000);
+      document.addEventListener('visibilitychange',refreshAccess);
+    }
+    if(!state.me.admin_features||state.me.admin_features.some(x=>['export','rank_export','declare_export','report'].includes(x)))startExportTasks(state.me, draft => {
+      if (!menuItems().some(([id]) => id === 'hrMonthlyReport')) return false;
+      state.hrReportRecovery = draft;
+      gotoTab('hrMonthlyReport');
+      return true;
+    });
     const params=statisticsDetailContext(),view=params.get('view'),items=menuItems();
     if(items.some(([id])=>id===view)||view==='changelog')state.tab=view;
     if(params.has('employee_ids')&&items.some(([id])=>id==='statistics'))state.tab='statisticsDetail';
@@ -112,7 +135,7 @@ async function initializeApp(){
     installPageBindHint();
     renderUserBadge();
     renderTabs();
-    void refreshActionBadge();
+    if(state.tab!=='actionCenter')void refreshActionBadge();
     await render();
     void showReleaseAnnouncement().catch(error=>toast(error.message||'更新公告加载失败',true));
   }catch(error){

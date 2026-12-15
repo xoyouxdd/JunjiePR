@@ -6,7 +6,7 @@ from datetime import datetime
 from time import monotonic
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -14,7 +14,7 @@ from app.database.connection import SessionLocal, get_db
 from app.http_utils import client_ip
 from app.rotation import service
 from app.rotation.access import (
-    ACCOUNT_COOKIE,
+    revoke_screen_session,
     KIND_SCREEN,
     SCREEN_LABEL,
     ROTATION_ATTRACTION_NAME,
@@ -25,14 +25,14 @@ from app.rotation.access import (
 )
 from app.rotation.models import RotationAccount, RotationAccountSession
 from app.rotation.namespace import runtime_for
-from app.security import request_is_https
+from app.rotation.request_lanes import RotationRoute, rotation_slot
 from app.services.audit import write_audit
 from app.services.organization import managed_attraction_ids
 from app.v2_auth import V2User, current_user
-from app.v2_crypto import hash_password, token_hash
+from app.v2_crypto import hash_password
 
 
-router = APIRouter(prefix="/rotation-screen", tags=["rotation-screen"])
+router = APIRouter(prefix="/rotation-screen", tags=["rotation-screen"], route_class=RotationRoute)
 
 
 def _action_error(exc: service.ActionError) -> HTTPException:
@@ -40,19 +40,24 @@ def _action_error(exc: service.ActionError) -> HTTPException:
 
 
 @router.get("/me")
-def me(actor: RotationActor = Depends(require_screen_device)):
-    return {"name": actor.name, "attraction_name": ROTATION_ATTRACTION_NAME}
+def me(db: Session = Depends(get_db), actor: RotationActor = Depends(require_screen_device)):
+    aid = rotation_attraction_id(db)
+    return {"name": actor.name, "attraction_name": ROTATION_ATTRACTION_NAME, "device_id": actor.actor_id,
+            "attraction_id": aid, "work_date": service.clock_now(service.load_config(db, aid, read_only=True))[0]}
 
 
-@router.get("/state", dependencies=[Depends(require_screen_device)])
-def state(db: Session = Depends(get_db)):
+@router.get("/state")
+def state(request: Request, db: Session = Depends(get_db)):
+    actor = require_screen_device(request, db)
     attraction_id = rotation_attraction_id(db)
-    db.rollback()
-    return {**service.screen_payload(db, attraction_id, committed_only=True), "formal": True}
+    device_id = actor.actor_id
+    payload = service.committed_display_payload(db, attraction_id, screen=True)
+    payload.update(formal=True, device_id=device_id, attraction_id=attraction_id)
+    return JSONResponse(payload)
 
 
 _ACTION_FIELDS = frozenset({
-    "action", "pid", "confirmation_token", "meal_choice", "expected_line",
+    "action", "pid", "confirmation_token", "meal_choice", "expected_line", "use_current_route", "accept_latest_route",
     "expected_push7", "expected_opening", "expected_kind", "expected_route", "expected_arrival_outcome",
 })
 
@@ -63,10 +68,14 @@ def act(payload: dict, db: Session = Depends(get_db), actor: RotationActor = Dep
     if not isinstance(action, str):
         raise HTTPException(400, "操作类型必须是字符串")
     if action not in service.SCREEN_ACTIONS:
-        raise HTTPException(403, "大屏只能确认已到、去休息或去轮岗")
+        raise HTTPException(403, "大屏只可确认轮岗待办和处理当前异常")
     if not payload.get("confirmation_token"):
         raise HTTPException(400, "请刷新后重新确认")
     body = {key: value for key, value in payload.items() if key in _ACTION_FIELDS}
+    if action == 'resolve_exception':
+        body['reason'] = payload.get('reason')
+        if 'expected_recovery' in payload:
+            body['expected_recovery'] = payload['expected_recovery']
     try:
         return service.do_live_action(db, rotation_attraction_id(db), actor, body)
     except service.ActionError as exc:
@@ -74,11 +83,11 @@ def act(payload: dict, db: Session = Depends(get_db), actor: RotationActor = Dep
 
 
 @router.get("/confirmation", dependencies=[Depends(require_screen_device)])
-def confirmation(token: str, date: str, db: Session = Depends(get_db)):
+def confirmation(token: str, date: str, depart_pid: str | None = None, db: Session = Depends(get_db)):
     if len(token) != 64:
         raise HTTPException(400, "确认任务无效")
     try:
-        return service.confirmation_status(db, rotation_attraction_id(db), date, token, None)
+        return service.confirmation_status(db, rotation_attraction_id(db), date, token, None, depart_pid)
     except service.ActionError as exc:
         raise _action_error(exc) from exc
 
@@ -91,7 +100,11 @@ async def stream(request: Request):
             actor = require_screen_device(request, db)
             return actor.actor_id
 
-    identity = await run_in_threadpool(check_access)
+    async def checked_identity(scope=None):
+        async with rotation_slot('signal', scope):
+            return await run_in_threadpool(check_access)
+
+    identity = await checked_identity(getattr(request, 'scope', None))
     runtime = runtime_for(formal=True)
 
     async def events():
@@ -100,7 +113,7 @@ async def stream(request: Request):
         while not await request.is_disconnected():
             if monotonic() >= next_check:
                 try:
-                    if await run_in_threadpool(check_access) != identity:
+                    if await checked_identity() != identity:
                         break
                 except HTTPException:
                     break
@@ -120,15 +133,14 @@ async def stream(request: Request):
 
 @router.post("/logout")
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
-    raw = request.cookies.get(ACCOUNT_COOKIE)
-    if raw:
-        db.query(RotationAccountSession).filter_by(token_hash=token_hash(raw)).delete(synchronize_session=False)
-        db.commit()
-    response.delete_cookie(ACCOUNT_COOKIE, secure=request_is_https(request), httponly=True, samesite="lax")
+    revoke_screen_session(db, request, response)
+    db.commit()
     return {"ok": True}
 
 
 def can_manage_screen_accounts(db: Session, user: V2User) -> bool:
+    if not user.rotation_temporary and user.base_role.code == "ADMIN":
+        return user.delegated("screen") and (user.admin_circles is None or rotation_attraction_id(db) in user.admin_circles)
     if user.rotation_temporary or user.base_role.code != "GSM":
         return False
     attraction_id = rotation_attraction_id(db)

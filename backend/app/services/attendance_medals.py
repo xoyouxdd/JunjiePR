@@ -160,7 +160,7 @@ def month_bounds(month):
 
 
 def is_admin(user):
-    return "SYSTEM_ADMIN" in user.permissions
+    return "SYSTEM_ADMIN" in user.permissions or (user.base_role.code == "ADMIN" and user.delegated("medals"))
 
 
 def can_manage(user):
@@ -228,7 +228,7 @@ def qualification(db, employee, month, context=None):
     start, end = month_bounds(month)
     from app.services.identity import base_role_at
     role = context['roles'].get(employee.id) if context is not None else base_role_at(db, employee.id, end)
-    if role and role.code in {"HR_CIRCLE", "HR_ADMIN", "SYSTEM_ADMIN"}:
+    if role and role.code in {"ADMIN", "HR_CIRCLE", "HR_ADMIN", "SYSTEM_ADMIN"}:
         return "不参与", "管理专用账号不属于员工评定范围", None
     identity = context['identities'].get(employee.id) if context is not None else db.get(MedalAccountIdentity, employee.id)
     account = context['accounts'].get(employee.id) if context is not None else db.query(UserAccount).filter_by(employee_id=employee.id).first()

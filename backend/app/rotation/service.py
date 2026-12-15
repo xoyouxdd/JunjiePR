@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -33,7 +34,7 @@ from app.rotation.models import (
 )
 from app.rotation.roster import SICK_LEAVE_RE, classify
 from app.rotation.namespace import tables_for, runtime_for, runtime_for_row
-from app.database.connection import SessionLocal
+from app.database.connection import SessionLocal, read_transaction
 from app.runtime_environment import environment_kind
 
 
@@ -55,14 +56,18 @@ ROTATION_CONTACTS_SETTING = 'rotationContacts'
 class Runtime:
     def __init__(self):
         self.lock = threading.RLock()
+        self.projection_lock = threading.Lock()
         self.version = 0
         self.sync_epoch = uuid4().hex
         self.cache: dict[tuple[int, str], tuple[int, dict]] = {}
         self.projections: dict[tuple, tuple[tuple, dict]] = {}
+        self.personal_views: dict[tuple[int, str], dict] = {}
+        self.personal_versions: dict[str, int] = {}
 
     def bump(self):
         self.version += 1
-        self.projections.clear()
+        with self.projection_lock:
+            self.projections.clear()
 
 
 RUNTIME = Runtime()
@@ -83,7 +88,7 @@ def transaction(db: Session):
         if _TRANSACTION_KEY in db.info:
             yield
             return
-        pending = {"days": {}, "changed": False}
+        pending = {"days": {}, "personal_views": {}, "people": set(), "changed": False}
         db.info[_TRANSACTION_KEY] = pending
         try:
             yield
@@ -95,11 +100,21 @@ def transaction(db: Session):
             for key, saved in pending["days"].items():
                 if saved is None:
                     RUNTIME.cache.pop(key, None)
+                    pending["people"].update(RUNTIME.personal_views.pop(key, {}))
                 else:
                     version, serialized = saved
                     RUNTIME.cache[key] = (version, json.loads(serialized))
             if pending["changed"]:
                 RUNTIME.bump()
+                for key, (before, after) in pending["personal_views"].items():
+                    pending["people"].update(pid for pid in before.keys() | after.keys() if before.get(pid) != after.get(pid))
+                    RUNTIME.personal_views[key] = after
+                for attraction in {key[0] for key in pending["personal_views"]}:
+                    days = sorted((key for key in RUNTIME.personal_views if key[0] == attraction), reverse=True)
+                    for expired in days[2:]:
+                        RUNTIME.personal_views.pop(expired)
+                for pid in pending["people"]:
+                    RUNTIME.personal_versions[pid] = RUNTIME.version
         finally:
             db.info.pop(_TRANSACTION_KEY, None)
 
@@ -129,7 +144,9 @@ def _dumps(value) -> str:
 
 def load_config(db: Session, attraction_id: int, *, read_only: bool = False) -> RotationConfig:
     RotationConfig = tables_for(db).RotationConfig
-    cfg = db.query(RotationConfig).filter(RotationConfig.attraction_id == attraction_id).first()
+    query = db.query(RotationConfig).filter(RotationConfig.attraction_id == attraction_id)
+    refresh = not read_only and not db.dirty
+    cfg = (query.populate_existing() if refresh else query).first()
     if not cfg:
         baseline = None
         if db.info.get('rotation_formal'):
@@ -144,7 +161,7 @@ def load_config(db: Session, attraction_id: int, *, read_only: bool = False) -> 
         if not read_only:
             db.add(cfg)
             db.flush()
-    elif not read_only and cfg not in db.dirty:
+    elif not read_only and not refresh and cfg not in db.dirty:
         # Dependencies or a caller may have loaded this row before taking the lock.
         db.refresh(cfg)
     return cfg
@@ -234,17 +251,13 @@ def roster_upload_for(db: Session, attraction_id: int, day: str) -> RotationRost
         RotationRosterUpload.start_date <= day,
         RotationRosterUpload.end_date >= day,
     )
-    for scope in ("day", "week"):
-        upload = (
-            base.filter(RotationRosterUpload.scope == scope)
-            .join(RotationRosterEntry, RotationRosterEntry.upload_id == RotationRosterUpload.id)
-            .filter(RotationRosterEntry.work_date == day)
-            .order_by(RotationRosterUpload.id.desc())
-            .first()
-        )
-        if upload:
-            return upload
-    return None
+    return (
+        base.filter(RotationRosterUpload.scope.in_(("day", "week")))
+        .join(RotationRosterEntry, RotationRosterEntry.upload_id == RotationRosterUpload.id)
+        .filter(RotationRosterEntry.work_date == day)
+        .order_by(RotationRosterUpload.scope.asc(), RotationRosterUpload.id.desc())
+        .first()
+    )
 
 
 def draft_roster_changed(db: Session, attraction_id: int, day: str, state: dict) -> bool:
@@ -252,10 +265,27 @@ def draft_roster_changed(db: Session, attraction_id: int, day: str, state: dict)
     return upload is not None and state.get('rosterUploadId') != upload.id
 
 
-def roster_for(db: Session, attraction_id: int, day: str) -> dict | None:
+def weekly_day_cells(db, upload, day):
+    if not db.info.get('rotation_formal') or upload.scope != 'week':
+        return {}
+    from app.rotation.weekly import overrides_for_day
+    return overrides_for_day(db, upload, day)
+
+
+def display_roster_upload(db, attraction_id, day):
+    row = day_row(db, attraction_id, day)
+    if row and (row.status != 'draft' or day < clock_now(load_config(db, attraction_id,read_only=True))[0]):
+        uid = json.loads(row.state_json).get('rosterUploadId')
+        if uid:
+            return db.get(tables_for(db).RotationRosterUpload, uid)
+    return roster_upload_for(db, attraction_id, day)
+
+
+def roster_for(db: Session, attraction_id: int, day: str, *, upload=None) -> dict | None:
     """把某天的名单转成引擎使用的结构。"""
     RotationRosterEntry = tables_for(db).RotationRosterEntry
-    upload = roster_upload_for(db, attraction_id, day)
+    if upload is None:
+        upload = roster_upload_for(db, attraction_id, day)
     if not upload:
         return None
     rows = db.query(RotationRosterEntry).filter(RotationRosterEntry.upload_id == upload.id, RotationRosterEntry.work_date == day).all()
@@ -265,6 +295,7 @@ def roster_for(db: Session, attraction_id: int, day: str) -> dict | None:
                                    "mark": r.mark, "name_remark": r.name_remark} for r in rows},
         "days": {day: {r.employee_no: r.cell_raw for r in rows}},
         "hours": {day: hours[day]} if day in hours else {},
+        "weekly": weekly_day_cells(db, upload, day),
     }
 
 
@@ -315,21 +346,45 @@ def save_roster(db: Session, attraction_id: int, parsed: dict, *, scope: str, fi
             ))
             count += 1
     upload.entry_count = count
+    if scope == 'week' and db.info.get('rotation_formal'):
+        from app.rotation.weekly import initialize_duties
+        initialize_duties(db, upload, parsed, dates)
     mark_changed(db)
     return upload
 
 
-def roster_summary(db: Session, attraction_id: int, day: str) -> dict:
-    roster = roster_for(db, attraction_id, day)
-    if not roster:
+def roster_upload_history(db: Session, attraction_id: int, before_id: int | None, limit: int) -> dict:
+    Upload = tables_for(db).RotationRosterUpload
+    query = db.query(Upload.id, Upload.uploaded_by_name, Upload.created_at, Upload.file_name,
+                     Upload.start_date, Upload.end_date).filter(Upload.attraction_id == attraction_id)
+    if before_id is not None:
+        query = query.filter(Upload.id < before_id)
+    rows = query.order_by(Upload.id.desc()).limit(limit + 1).all()
+    return {
+        "items": [
+            {"uploaded_by_name": row.uploaded_by_name, "uploaded_at": row.created_at.isoformat(timespec="seconds"),
+             "file_name": row.file_name, "start_date": row.start_date, "end_date": row.end_date}
+            for row in rows[:limit]
+        ],
+        "next_before_id": rows[limit - 1].id if len(rows) > limit else None,
+    }
+
+
+def roster_summary(db: Session, attraction_id: int, day: str, *, upload_id=None) -> dict:
+    upload = (db.get(tables_for(db).RotationRosterUpload, upload_id) if upload_id
+              else roster_upload_for(db, attraction_id, day))
+    if not upload:
         return {"date": day, "available": False, "people": []}
-    upload = roster_upload_for(db, attraction_id, day)
+    roster = roster_for(db, attraction_id, day, upload=upload)
     people = []
     for no, cell in sorted(roster["days"][day].items(), key=lambda kv: roster["people"][kv[0]]["name"]):
+        weekly = roster.get('weekly', {}).get(no, {})
+        cell = weekly.get('shift', cell)
         info = classify(cell)
         person = roster["people"][no]
         people.append({"employee_no": no, "name": person["name"], "name_remark": person["name_remark"],
-                       "cell": cell, "kind": info["kind"], "label": info.get("label", "")})
+                       "cell": cell, "kind": info["kind"], "label": info.get("label", ""),
+                       **({"weekly": weekly} if weekly else {})})
     return {
         "date": day,
         "available": True,
@@ -337,6 +392,7 @@ def roster_summary(db: Session, attraction_id: int, day: str) -> dict:
         "file_name": upload.file_name,
         "hours": roster["hours"].get(day),
         "people": people,
+        "weekly_sync": hashlib.sha256(_dumps(roster['weekly']).encode()).hexdigest() if roster['weekly'] else '',
     }
 
 
@@ -459,10 +515,11 @@ def write_lost_property_duties(db: Session, attraction_id: int, day: str, plan: 
 class DbHooks:
     """引擎写日志、在线段，读本周累计。"""
 
-    def __init__(self, db: Session, attraction_id: int, day: str):
+    def __init__(self, db: Session, attraction_id: int, day: str, *, identity_state=None):
         self.db = db
         self.attraction_id = attraction_id
         self.day = day
+        self.identity_state = identity_state
         self.now = 0.0
         self._week = None
 
@@ -475,11 +532,15 @@ class DbHooks:
             actor_type = 'employee' if getattr(actor, 'formal', False) and getattr(actor, 'entered_by', None) else actor.kind
             actor_id, actor_name = actor.actor_id, actor.name
             if getattr(actor,'formal',False) and getattr(actor,'temporary',False): actor_type='temporary'
+            if getattr(actor, 'formal', False):
+                number = getattr(actor, 'member_employee_no', None) or getattr(getattr(actor, 'account', None), 'login_account', None)
+                if number:
+                    detail = {**(detail or {}), 'rotation_actor_no': number}
         else:
             actor_type, actor_id, actor_name = "system", None, "系统" if actor == "system" else str(actor)
         if self.db.info.get('rotation_formal') and pid:
             from app.rotation.participation import record_identity
-            metadata=record_identity(self.db,self.attraction_id,self.day,pid)
+            metadata=record_identity(self.db,self.attraction_id,self.day,pid,state=self.identity_state)
             if metadata:detail={**(detail or {}),'rotation_identity':metadata}
             from app.rotation.temporary import was_temporary
             if metadata.get('temporary') or not metadata and was_temporary(self.db,self.attraction_id,pid,datetime.now()):
@@ -526,7 +587,10 @@ class DbHooks:
 
 def day_row(db: Session, attraction_id: int, day: str) -> RotationDay | None:
     RotationDay = tables_for(db).RotationDay
-    row = db.query(RotationDay).filter(RotationDay.attraction_id == attraction_id, RotationDay.work_date == day).first()
+    query = db.query(RotationDay).filter(RotationDay.attraction_id == attraction_id, RotationDay.work_date == day)
+    if not db.dirty:
+        return query.populate_existing().first()
+    row = query.first()
     if row is not None and row not in db.dirty:
         db.refresh(row)
     return row
@@ -545,6 +609,10 @@ def day_state(row: RotationDay, *, use_cache: bool = True) -> dict:
         from app.rotation.forecast import upgrade_opening_requests
         upgrade_opening_requests(state)
         if state['status'] in ('draft', 'live'):
+            if 'openingOp' not in state:
+                from sqlalchemy.orm import object_session
+                from app.rotation.opening_op import prepare
+                prepare(object_session(row), state)
             E.clear_retired_101(state)
             E.trim_unused_spares(state)
             if state.get('initialDraft'):
@@ -556,18 +624,72 @@ def retired_draft(state: dict) -> bool:
     return state['status'] == 'draft' and state.get('ruleVersion') != 2
 
 
+def personal_update_views(state, settings, now, hooks):
+    """Compare what a personal page can show, excluding its locally ticking timer."""
+    if state['status'] == 'draft':
+        return {}
+    if state.get('ruleVersion') != 2:
+        return {pid: (state['status'], person) for pid, person in state['persons'].items()}
+
+    from app.rotation import forecast as F
+    from app.rotation.forecast_service import person_view
+
+    eng = E.Engine(dict(state), settings, hooks)
+    eng._read_projection = {}
+    lines = {line['id']: line for line in lines_view(eng, now=now)}
+    views = {}
+    for pid, person in eng.P.items():
+        meal_control = person['state'] in F.WAITING_TO_REST or F.can_reenter(person, now)
+        view = person_view(eng, person, now, include_meal_options=meal_control, personal=True)
+        view.pop('continuousMinutes', None)
+        task = view['task']
+        if task and state.get('forecastPausedAt') is not None and task['deadlineAt'] >= now:
+            task['deadlineAt'] = round(task['deadlineAt'] - now, 5)
+        line = person.get('line') or (person.get('assign') or {}).get('line')
+        views[pid] = (state['status'], state.get('confirmationEpoch'), view, lines.get(line))
+    return views
+
+
+def stage_personal_updates(db, row, state, settings, now, *, previous_settings=None):
+    published = db.info[_TRANSACTION_KEY]['personal_views']
+    day_key = (row.attraction_id, row.work_date)
+    hooks = DbHooks(db, row.attraction_id, row.work_date)
+    if day_key in published:
+        before = published[day_key][0]
+    elif previous_settings is not None:
+        before = personal_update_views(state, previous_settings, now, hooks)
+    else:
+        before = runtime_for(db).personal_views.get(day_key)
+        if before is None:
+            # A restart loses the cached view, but published tasks still have a baseline.
+            prior = day_state(row) if row.state_json and row.status in ('live', 'ended') else None
+            before = personal_update_views(prior, settings, float(prior.get('lastTick', 240)), hooks) if prior else {}
+    published[day_key] = before, personal_update_views(state, settings, now, hooks)
+
+
 def save_day(db: Session, row: RotationDay, state: dict, *, notify: bool = True) -> None:
+    if state.get('ruleVersion') == 2 and state['status'] in ('draft', 'live'):
+        from app.rotation.opening_op import prepare
+        prepare(db, state)
     state.setdefault("confirmationEpoch", uuid4().hex)
+    if notify and state['status'] in ('live', 'ended'):
+        settings = settings_of(load_config(db, row.attraction_id))
+        now = float(state.get('lastTick', 240))
+        stage_personal_updates(db, row, state, settings, now)
+    _store_day(db, row, state)
+    if notify:
+        if state['status'] in ('live', 'ended'):
+            from app.rotation.daily import capture_snapshot
+            capture_snapshot(db, row.attraction_id, state, settings, now)
+        mark_changed(db)
+
+
+def _store_day(db: Session, row: RotationDay, state: dict) -> None:
     row.state_json = _dumps(state)
     row.status = state["status"]
     row.version += 1
     row.updated_at = datetime.now()
-    if notify and state['status'] in ('live','ended'):
-        from app.rotation.daily import capture_snapshot
-        capture_snapshot(db,row.attraction_id,state,settings_of(load_config(db,row.attraction_id)),float(state.get('lastTick',240)))
-    pending = db.info[_TRANSACTION_KEY]
-    pending["days"][(row.attraction_id, row.work_date)] = (row.version, row.state_json)
-    pending["changed"] = pending["changed"] or notify
+    db.info[_TRANSACTION_KEY]['days'][(row.attraction_id, row.work_date)] = (row.version, row.state_json)
 
 
 def require_current_rules(state: dict) -> None:
@@ -577,7 +699,10 @@ def require_current_rules(state: dict) -> None:
 
 def engine_for(db: Session, cfg: RotationConfig, row: RotationDay, state: dict) -> tuple[E.Engine, DbHooks]:
     require_current_rules(state)
-    hooks = DbHooks(db, row.attraction_id, row.work_date)
+    # The day was already loaded. Preserve the roster identity view from
+    # before this engine's mutations when adding an audit event.
+    identities = {'rosterIdentities': dict(state.get('rosterIdentities', {}))}
+    hooks = DbHooks(db, row.attraction_id, row.work_date, identity_state=identities)
     return E.Engine(state, settings_of(cfg), hooks), hooks
 
 
@@ -704,7 +829,7 @@ def sync_notices(db: Session, attraction_id: int, state: dict, eng: E.Engine, no
 
 # ---------------------------------------------------------------- 页面数据
 
-def assignment_view(eng: E.Engine, p: dict) -> dict | None:
+def assignment_view(eng: E.Engine, p: dict, task: dict | None = None) -> dict | None:
     a = p.get("assign")
     if not a:
         return None
@@ -715,6 +840,9 @@ def assignment_view(eng: E.Engine, p: dict) -> dict | None:
     if target:
         av.update(targetName=target["name"], targetLine=TL["id"] if TL else None,
                   targetPost=TL["posts"][ti]["name"] if TL else None)
+    if a.get("forecast") and eng.d["status"] == "live":
+        av["entryPost"] = task["entryPost"] if task else None
+        return av
     indexes = eng.rotation_posts(L)
     entry = ti if a.get("mode") == "push7" and TL is L else (indexes[0] if indexes else None)
     av["entryPost"] = L["posts"][entry]["name"] if entry is not None else None
@@ -726,16 +854,16 @@ def _read_projection_cache(db: Session, cfg: RotationConfig, row: RotationDay, n
     runtime = runtime_for_row(row)
     day_key = (row.attraction_id, row.work_date)
     if day_key in db.info.get(_TRANSACTION_KEY, {}).get('days', {}):
-        return {}
+        return {'live_lock': threading.Lock()}
     key = (id(db.get_bind()), *day_key)
     signature = (row.version, row.state_json, runtime.version, cfg.settings_json, cfg.lines_json, float(now))
-    with runtime.lock:
+    with runtime.projection_lock:
         saved = runtime.projections.get(key)
         if saved and saved[0] == signature:
             return saved[1]
         if len(runtime.projections) >= 8:
             runtime.projections.clear()
-        result = {}
+        result = {'live_lock': threading.Lock()}
         runtime.projections[key] = (signature, result)
         return result
 
@@ -744,7 +872,11 @@ def lines_view(eng: E.Engine, *, line_id: str | None = None, now: float | None =
     from app.rotation.replay import lines_view as project_lines
     from app.rotation import forecast as F
 
-    lines = project_lines(eng.d)
+    from app.rotation.daily import prestart
+
+    # Live transfer clients retain the executed withdrawal time. Planning views only expose pending times.
+    operating = now is not None and eng.d['status'] == 'live' and not prestart(eng.d, now)
+    lines = project_lines(eng.d, line_id=line_id, retain_completed_times=operating)
     if now is not None and eng.d.get('ruleVersion') == 2 and eng.d['status'] == 'live':
         for line in lines:
             for post in line['posts']:
@@ -756,14 +888,13 @@ def lines_view(eng: E.Engine, *, line_id: str | None = None, now: float | None =
                 elif (worker['start'] in (F.SEVEN_SHIFT, F.RELIEF_SHIFT)
                       and F.can_check_in(eng, worker, now) and not F.attendance_recorded(worker)):
                     post['pendingCheckIn'] = True
-    return [line for line in lines if line_id is None or line['id'] == line_id]
+    return lines
 
 
-def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *, committed_only: bool = False) -> dict:
-    from app.rotation.forecast import closure_previews
-    from app.rotation.forecast_service import person_view
-    from app.rotation.manual import fingerprint
-    state = day_state(row, use_cache=not committed_only)
+def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *, committed_only: bool = False,
+              state=None, include_operation_previews: bool = True) -> dict:
+    if state is None:
+        state = day_state(row, use_cache=not committed_only)
     if state.get('ruleVersion') != 2:
         from app.rotation.replay import board_view
         result = board_view(state, state.get('lastTick', now), off_people_view(db, row.attraction_id, state))
@@ -771,23 +902,67 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
         return result
     if not committed_only and "confirmationEpoch" not in state:
         save_day(db, row, state, notify=False)
-    from app.rotation.staffing import warnings as staffing_warnings
     projection = _read_projection_cache(db, cfg, row, now)
-    if 'live' in projection:
-        return deepcopy(projection['live'])
+    with projection['live_lock']:
+        cached = projection.get('live')
+        if cached is None:
+            result = _project_live_view(db, cfg, row, now, state, projection)
+            projection['live'] = deepcopy(result)
+    if cached is not None:
+        result = deepcopy(cached)
+    if include_operation_previews and state['status'] == 'live':
+        from app.rotation.forecast import closure_previews
+        from app.rotation.post_transfer import transfer_options
+
+        # Manager previews are computed outside the shared display lock so
+        # screens can render the same committed personnel view immediately.
+        previews = projection.get('operation_previews')
+        if previews is None:
+            eng, _ = engine_for(db, cfg, row, state)
+            previews = {'closurePreviews': closure_previews(eng, now),
+                        'postTransferOptions': transfer_options(eng, now)}
+            projection['operation_previews'] = previews
+        result.update(deepcopy(previews))
+        if result.get('prestartPlanRevision'):
+            # Attach editing metadata only to the manager copy, never the shared display cache.
+            for line, source in zip(result['lines'], state['lines']):
+                for index, post in enumerate(line['posts']):
+                    if not post['occ']:
+                        continue
+                    key = f"{line['id']}#{index}"
+                    for kind in ('seven', 'crew'):
+                        if state['plan'][kind].get(key) == post['occ']:
+                            post['planKind'] = kind
+                            break
+                    hold = source['posts'][index].get('draftHold')
+                    if hold:
+                        post['plannedHoldReason'] = hold.get('reason', '')
+    return result
+
+
+def _project_live_view(db, cfg, row, now, state, projection):
+    from app.rotation import daily as D
+    from app.rotation.forecast_service import person_view, rank_boarding_queue
+    from app.rotation.manual import fingerprint
+    from app.rotation.staffing import warnings as staffing_warnings
+    from app.rotation.opening_op import revision as opening_revision
+
     eng, _ = engine_for(db, cfg, row, state)
     eng._read_projection = projection
-    from app.rotation import daily as D
+    persons = [person_view(eng, p, now) for p in state['persons'].values()]
+    rank_boarding_queue(persons)
     result = {
         "date": state["date"], "status": state["status"],
         "ruleVersion": state.get('ruleVersion', 1),
         "forecastSnapshot": fingerprint(state),
-        "closurePreviews": closure_previews(eng, now) if state["status"] == "live" else {},
+        "closurePreviews": {},
+        "openingRevision": opening_revision(state),
         "prestartPlanRevision": D.plan_revision(state) if D.prestart(state, now) else None,
         "timeoutCases": [],
         "timeoutWaitingMatch": [],
         "lines": lines_view(eng, now=now),
-        "persons": [person_view(eng, p, now) for p in state["persons"].values()],
+        "persons": persons,
+        "personNameMarks": deepcopy(state.get('personNameMarks', {})),
         "completedShiftBatches": state.get("completedShiftBatches", {}),
         "off": off_people_view(db, row.attraction_id, state),
         "rosterSickPoolMoves": state['status'] == 'live',
@@ -795,6 +970,7 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
         "staffingWarnings": staffing_warnings(eng, now),
         "postTransferAvailable": state["status"] == "live",
         "postTransferFairnessAvailable": state["status"] == "live",
+        "postTransferOptions": {},
         "alerts": eng.alerts(now) if state["status"] == "live" else [],
         "notices": state.get("notices", [])[-10:],
         "plan": state["plan"],
@@ -805,7 +981,6 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
     }
 
     add_excluded_roster_remarks(db, state, result['persons'])
-    projection['live'] = deepcopy(result)
     return result
 
 
@@ -834,31 +1009,44 @@ def ensure_prearranged_day(db: Session, cfg: RotationConfig, attraction_id: int,
         advance(db, cfg, row, state, minute)
 
 
+def committed_display_payload(db: Session, attraction_id: int, *, screen: bool = False) -> dict:
+    """Read both live displays from SQLite without acquiring the runtime write lock."""
+    project = _screen_payload if screen else _board_payload
+    with read_transaction(db):
+        return project(db, attraction_id, committed_only=True)
+
+
 @transactional
 def board_payload(db: Session, attraction_id: int, *, committed_only: bool = False) -> dict:
+    return _board_payload(db, attraction_id, committed_only=committed_only)
+
+
+def _board_payload(db: Session, attraction_id: int, *, committed_only: bool) -> dict:
     RotationDay = tables_for(db).RotationDay
     RotationRosterEntry = tables_for(db).RotationRosterEntry
     RUNTIME = runtime_for(db)
+    version = RUNTIME.version
     cfg = load_config(db, attraction_id, read_only=committed_only)
     day, minute = clock_now(cfg)
     if not committed_only:
         ensure_prearranged_day(db, cfg, attraction_id, day, minute)
     row = day_row(db, attraction_id, day)
+    active = day_state(row, use_cache=not committed_only) if row and row.status in ('live','ended') else None
     out = {
         "clock": clock_payload(cfg),
-        "version": RUNTIME.version,
+        "version": version,
         "syncEpoch": RUNTIME.sync_epoch,
         "settings": settings_of(cfg),
         "lines": lines_of(cfg),
         "structuralPosts": True,
-        "roster": roster_summary(db, attraction_id, day),
+        "roster": roster_summary(db, attraction_id, day, upload_id=active.get('rosterUploadId') if active else None),
         "rosterDates": [d for (d,) in db.query(RotationRosterEntry.work_date).filter(RotationRosterEntry.attraction_id == attraction_id).distinct().order_by(RotationRosterEntry.work_date.asc()).all()],
         "days": [{"date": r.work_date, "status": r.status} for r in db.query(RotationDay).filter(RotationDay.attraction_id == attraction_id).order_by(RotationDay.work_date.desc()).limit(30).all()],
         "day": None,
         "draft": None,
     }
     if row and row.status in ("live", "ended"):
-        out["day"] = live_view(db, cfg, row, minute, committed_only=committed_only)
+        out["day"] = live_view(db, cfg, row, minute, committed_only=committed_only,state=active)
     elif row and row.status == "draft":
         out["draft"] = day_state(row)
         out["roster_changed"] = draft_roster_changed(db, attraction_id, day, out["draft"])
@@ -868,16 +1056,30 @@ def board_payload(db: Session, attraction_id: int, *, committed_only: bool = Fal
 
 @transactional
 def screen_payload(db: Session, attraction_id: int, *, committed_only: bool = False) -> dict:
+    return _screen_payload(db, attraction_id, committed_only=committed_only)
+
+
+def _screen_payload(db: Session, attraction_id: int, *, committed_only: bool) -> dict:
+    from app.rotation import forecast as F
+
     RUNTIME = runtime_for(db)
+    version = RUNTIME.version
     cfg = load_config(db, attraction_id, read_only=committed_only)
     day, minute = clock_now(cfg)
     if not committed_only:
         ensure_prearranged_day(db, cfg, attraction_id, day, minute)
     row = day_row(db, attraction_id, day)
-    out = {"clock": clock_payload(cfg), "version": RUNTIME.version, "syncEpoch": RUNTIME.sync_epoch, "day": None,
+    out = {"clock": clock_payload(cfg), "version": version, "syncEpoch": RUNTIME.sync_epoch, "day": None,
            "settings": {"departEarly": settings_of(cfg)["departEarly"]}}
     if row and row.status in ("live", "ended"):
-        view = live_view(db, cfg, row, minute, committed_only=committed_only)
+        state = day_state(row, use_cache=not committed_only)
+        view = live_view(db, cfg, row, minute, committed_only=committed_only, state=state,
+                         include_operation_previews=False)
+        if state.get('ruleVersion') == 2 and state['status'] == 'live':
+            for person in view['persons']:
+                current = state['persons'][person['pid']]
+                if F.rest_to_meal_source(current, minute):
+                    person['confirmationTokens']['rest_to_meal'] = F.confirmation_token(state, current, 'rest_to_meal')
         view.pop("alerts", None)
         view.pop("plan", None)
         view.pop("draftAlerts", None)
@@ -891,12 +1093,12 @@ def member_payload(db: Session, attraction_id: int, employee_no: str) -> dict:
     return _member_payload(db, attraction_id, employee_no, committed_only=False)
 
 
-def committed_member_payload(db: Session, attraction_id: int, employee_no: str) -> dict:
+def committed_member_payload(db: Session, attraction_id: int, employee_no: str, *, todo_scopes=None) -> dict:
     """Project the mobile view from the caller's SQLite read snapshot."""
-    return _member_payload(db, attraction_id, employee_no, committed_only=True)
+    return _member_payload(db, attraction_id, employee_no, committed_only=True, todo_scopes=todo_scopes)
 
 
-def _member_payload(db: Session, attraction_id: int, employee_no: str, *, committed_only: bool) -> dict:
+def _member_payload(db: Session, attraction_id: int, employee_no: str, *, committed_only: bool, todo_scopes=None) -> dict:
     RotationNotice = tables_for(db).RotationNotice
     RotationSegment = tables_for(db).RotationSegment
     RUNTIME = runtime_for(db)
@@ -932,6 +1134,11 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
     }
     if not committed_only:
         out["week_minutes"] = week_minutes(db, attraction_id, day).get(employee_no, {})
+    if todo_scopes is not None:
+        from app.rotation.participation import pending_formal_steps
+
+        out['rotation_todo_count'] = pending_formal_steps(
+            db, employee_no, None, attraction_ids=todo_scopes, current_day=(attraction_id, cfg, minute, row))
     if not row or row.status not in ("live", "ended"):
         return out
     state = day_state(row, use_cache=not committed_only)
@@ -942,12 +1149,12 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
     out['taskWorkflow'] = bool(state.get('taskWorkflow'))
     current_rules = state.get('ruleVersion') == 2
     if current_rules:
-        from app.rotation.forecast_service import person_view
+        from app.rotation.forecast_service import notices as published_notices, person_view
         if not committed_only and "confirmationEpoch" not in state:
             save_day(db, row, state, notify=False)
         eng, _ = engine_for(db, cfg, row, state)
         eng._read_projection = {} if committed_only else _read_projection_cache(db, cfg, row, minute)
-        desired = desired_notices(eng, minute)
+        desired = published_notices(eng, minute, person=p)
         current_notices = []
         for notice, view in zip(notices, out['notices']):
             if notice.status == 'open':
@@ -957,7 +1164,12 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
                 view.update(zip(('kind', 'title', 'body'), current))
             current_notices.append(view)
         out['notices'] = current_notices
-        out["person"] = person_view(eng, p, minute)
+        out["person"] = person_view(eng, p, minute, personal=True)
+        incident = p.get("exception")
+        if p["state"] == "exception" and incident and incident.get("at") is not None:
+            # The submission token may rotate after a shift edit within the same incident.
+            identity = [state.get("confirmationEpoch"), day, employee_no, incident["at"]]
+            out["person"]["exceptionId"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     else:
         from app.rotation.replay import person_view as replay_person
         out['readOnly'] = True
@@ -991,22 +1203,34 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
 # ---------------------------------------------------------------- 操作
 
 @transactional
-def confirmation_status(db: Session, attraction_id: int, work_date: str, token: str, employee_no: str | None) -> dict:
+def confirmation_status(db: Session, attraction_id: int, work_date: str, token: str, employee_no: str | None,
+                        depart_pid: str | None = None) -> dict:
     try:
         Date.fromisoformat(work_date)
     except ValueError as exc:
         raise ActionError("日期格式需为 YYYY-MM-DD") from exc
     row = day_row(db, attraction_id, work_date)
-    result = day_state(row).get("confirmations", {}).get(token) if row else None
+    if depart_pid and employee_no is not None and depart_pid != employee_no:
+        raise ActionError("只能查看自己的确认结果")
+    state = day_state(row) if row else {}
+    result = state.get("confirmations", {}).get(token)
+    if depart_pid and not result:
+        from app.rotation.forecast import confirmation_token
+        person = state.get("persons", {}).get(depart_pid)
+        current = (state.get("status") == "live" and state.get("ruleVersion") == 2 and person is not None
+                   and confirmation_token(state, person, "depart") == token)
+        return {"confirmed": False, "result": None, "status": "pending" if current else "obsolete"}
     if result and employee_no is not None and result["pid"] != employee_no:
         raise ActionError("只能查看自己的确认结果")
     return {"confirmed": bool(result) and result.get('status') not in ('reversed','superseded'), "result": result}
 
-SCREEN_ACTIONS = {"arrive", "depart", "batch_check_in", "correct_check_in", "resolve_exception"}
-LIVE_ACTIONS = SCREEN_ACTIONS | {
-    "post", "line", "away", "back", "leave", "set_close", "add_person", "plan_place", "move",
+PERSONAL_ACTIONS = {"arrive", "depart", "batch_check_in", "correct_check_in", "resolve_exception", "reenter"}
+SCREEN_ACTIONS = (PERSONAL_ACTIONS - {"reenter"}) | {"rest_to_meal"}
+CONFIRMATION_ACTIONS = PERSONAL_ACTIONS | SCREEN_ACTIONS
+LIVE_ACTIONS = CONFIRMATION_ACTIONS | {
+    "post", "line", "away", "cancel_pending_away", "back", "leave", "set_close", "add_person", "plan_place", "move",
     "post_order", "post_transfer", "post_create", "post_delete", "post_hold", "rename_post", "mode101", "mode101_target", "mode101_swap", "pool", "break_time",
-    "shift", "sort_time", "place", "sick",
+    "shift", "sort_time", "place", "sick", "cancel_pending_sick", "set_name_mark",
 }
 DRAFT_ACTIONS = {"draft_generate", "draft_set", "draft_list", "draft_close", "draft_role", "draft_discard", "publish"}
 
@@ -1035,6 +1259,31 @@ def action_time(value) -> int:
         raise ActionError("时间格式需为 HH:MM") from exc
 
 
+def _set_person_name_mark(db: Session, cfg: RotationConfig, row: RotationDay, body: dict) -> dict:
+    if body.get('date') != row.work_date:
+        raise ConfirmationConflict('轮岗工作日已变化，请刷新看板')
+    if row.status != 'live':
+        raise ActionError('仅可修改进行中的轮岗看板标记')
+    # Keep this display-only write separate from clock advancement and business-state preparation.
+    state = json.loads(row.state_json)
+    require_current_rules(state)
+    pid = body['pid']
+    if body.get('mark') != 'meal':
+        raise ActionError('无效的现场标记')
+    person = state['persons'].get(pid)
+    if person is None:
+        raise ActionError('此人不在当天轮岗看板')
+    visible = action_boolean(body, 'visible')
+    if visible and not E.Engine(state, settings_of(cfg), None).can_mark_unclaimed_meal(person):
+        raise ActionError('此人当前不能添加未休饭，请查看最新餐休状态')
+    marks = state.setdefault('personNameMarks', {}).setdefault(pid, {})
+    if marks.get('meal') is not visible:
+        marks['meal'] = visible
+        _store_day(db, row, state)
+        mark_changed(db)
+    return {'ok': True}
+
+
 @transactional
 def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
                    add_identity: tuple[str, dict] | None = None) -> dict | None:
@@ -1047,6 +1296,10 @@ def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
         raise ActionError("不支持的操作")
     if getattr(actor, 'kind', None) == 'screen' and act not in SCREEN_ACTIONS:
         raise ActionError('休息室大屏只可确认去休息或去轮岗')
+    if act == 'set_name_mark' and getattr(actor, 'kind', None) == 'member':
+        raise ActionError('仅看板操作人员可修改现场标记')
+    if act == 'rest_to_meal' and getattr(actor, 'kind', None) != 'screen':
+        raise ActionError('请使用休息室大屏操作')
     if act=='move' and body.get('force') is True and not body.get('expected_snapshot'):
         raise ActionError('强制安排必须先预览影响并确认')
     if act not in {"post", "post_order", "post_transfer", "post_create", "post_delete", "line", "set_close", "rename_post",
@@ -1060,10 +1313,12 @@ def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
         row = day_row(db, attraction_id, day)
         if not row:
             raise ActionError("今天的轮岗还没有发布")
+        if act == 'set_name_mark':
+            return _set_person_name_mark(db, cfg, row, body)
         state = day_state(row)
         token = body.get("confirmation_token")
         if token is not None:
-            if act not in SCREEN_ACTIONS or not isinstance(token, str) or len(token) != 64:
+            if act not in CONFIRMATION_ACTIONS or not isinstance(token, str) or len(token) != 64:
                 raise ActionError("请刷新后重新确认")
             completed = state.get("confirmations", {}).get(token)
             if completed:
@@ -1078,7 +1333,8 @@ def do_live_action(db: Session, attraction_id: int, actor, body: dict, *,
         if row.status != "live":
             raise ActionError("今天的轮岗还没有发布")
         expected = body.get('expected_snapshot')
-        if act in {'post_transfer', 'post_create', 'post_delete', 'mode101', 'mode101_target', 'mode101_swap'} and not expected:
+        if not expected and (act in {'post_transfer', 'post_create', 'post_delete', 'mode101', 'mode101_target', 'mode101_swap'}
+                             or act == 'post' and body.get('cancel_opening') is True):
             raise ConfirmationConflict('请刷新看板后重新确认岗位安排')
         if expected:
             from app.rotation.manual import fingerprint
@@ -1103,14 +1359,44 @@ def remember_initial_draft(state: dict, cfg: RotationConfig) -> None:
         state["initialSettings"] = settings_of(cfg)
 
 
+def _record_draft_boundary(db, attraction_id, day, actor, row, action, minute):
+    event = tables_for(db).RotationEvent
+    previous = db.query(event).filter_by(attraction_id=attraction_id, work_date=day)
+    hooks = DbHooks(db, attraction_id, day)
+    hooks.now = minute
+    if not db.info.get('rotation_formal'):
+        if action == 'draft_discard':
+            if hasattr(actor, 'kind'):
+                hooks.log(action, actor, None, None, None, {})
+        elif row:
+            previous.delete(synchronize_session=False)
+        return
+    from app.rotation.namespace import FORMAL_OPERATION_ARCHIVE
+
+    if not row or action == 'draft_discard':
+        # A roster upload or settings edit can precede and outlive several drafts.
+        previous = previous.filter(event.event_type.startswith('draft_', autoescape=True) |
+                                   (event.event_type == 'plan_place'))
+        if not row and not hasattr(actor, 'kind') and previous.with_entities(event.id).first() is None:
+            return
+    # Reserve the new run's first ID before deleting its predecessor. Current and
+    # archived operations keep the same stable IDs across resets and pagination.
+    db.flush()
+    values = hooks.event_values(action, actor, None, None, None, {'previous_status': row.status if row else None})
+    marker_id = db.execute(event.__table__.insert().values(**values)).inserted_primary_key[0]
+    previous = previous.filter(event.id < marker_id)
+    source = previous.filter(event.actor_type != 'system', event.event_type != 'workflow_checkpoint').statement
+    db.execute(FORMAL_OPERATION_ARCHIVE.insert().from_select(FORMAL_OPERATION_ARCHIVE.columns.keys(), source))
+    previous.delete(synchronize_session=False)
+
+
 @transactional
-def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
+def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit_minute=None) -> None:
     from app.employee_numbers import employee_number
     if isinstance(body.get('pid'), str):
         body = {**body, 'pid': employee_number(body['pid'])}
     RotationDay = tables_for(db).RotationDay
     RotationDuty = tables_for(db).RotationDuty
-    RotationEvent = tables_for(db).RotationEvent
     RotationNotice = tables_for(db).RotationNotice
     RotationSegment = tables_for(db).RotationSegment
     RotationSnapshot = tables_for(db).RotationSnapshot
@@ -1142,9 +1428,14 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             roster = roster_for(db, attraction_id, day)
             if not roster:
                 raise ActionError(f"{day} 还没有上传名单")
+            minute = audit_minute if audit_minute is not None else now if day == clock_day else 0
+            action = 'draft_generate'
+            if row:
+                action = 'draft_reopen' if body.get('restore_initial') else 'draft_regenerate'
+            _record_draft_boundary(db, attraction_id, day, actor, row, action, minute)
             if row is not None:
                 # 必须先清掉当日计时，避免重新预排仍被刚撤回的本周累计影响。
-                for model in (RotationEvent, RotationSegment, RotationNotice, RotationDuty, RotationSnapshot,
+                for model in (RotationSegment, RotationNotice, RotationDuty, RotationSnapshot,
                               tables_for(db).RotationCapacitySample, tables_for(db).RotationAnalysisDay):
                     db.query(model).filter(model.attraction_id == attraction_id, model.work_date == day).delete(synchronize_session=False)
             if body.get("restore_initial") and prior.get("initialDraft"):
@@ -1152,14 +1443,16 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                 state["initialDraft"] = json.loads(_dumps(prior["initialDraft"]))
                 state["initialSettings"] = dict(prior.get("initialSettings") or settings_of(cfg))
             else:
-                # Historical close-out must be visible to the weekly ranking
-                # before generating today's first plan (autoflush is disabled).
+                # Close out prior days before reading push7 and lost-property
+                # history for today's plan (autoflush is disabled).
                 if day == clock_day:
                     end_stale_days(db, cfg, attraction_id, day)
                 db.flush()
                 state = E.build_draft(day, roster, {"lines": lines_of(cfg)}, settings_of(cfg),
-                                      duty_counts(db, attraction_id, day), week_minutes(db, attraction_id, day),
+                                      duty_counts(db, attraction_id, day),
                                       push7_history=completed_push7(db, attraction_id, day))
+                from app.rotation.opening_op import seed
+                seed(state, roster.get('weekly', {}))
                 from app.rotation.forecast import initialize as initialize_forecast
                 initialize_forecast(E.Engine(state, settings_of(cfg), None))
             upload=roster_upload_for(db,attraction_id,day)
@@ -1181,6 +1474,12 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
         state = day_state(row)
         if act != 'draft_discard' and retired_draft(state):
             raise ConfirmationConflict('旧版未启用预排仅供查看。请重新生成并核对后启用')
+        def record_edit(detail, pid=None, line=None, post=None):
+            if hasattr(actor, 'kind'):
+                hooks = DbHooks(db, attraction_id, day, identity_state=state)
+                hooks.now = now if day == clock_day else 0
+                hooks.log(act, actor, pid, line, post, detail)
+
         plan = state["plan"]
         from app.rotation.daily import seven_relief_slots, normalize_seven_assignments
         previous_relief=seven_relief_slots(state) if 'push7Targets' in plan else None
@@ -1189,7 +1488,8 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             kind, key, pid = body["kind"], body["key"], body.get("pid") or None
             if kind not in ("crew", "seven"):
                 raise ActionError("只能设置开园岗位或 7 点岗位")
-            E.Engine(state, settings_of(cfg), None).plan_post(key)
+            line, _, post = E.Engine(state, settings_of(cfg), None).plan_post(key)
+            previous = plan['crew'].get(key) or plan['seven'].get(key)
             if pid is not None and not isinstance(pid, str):
                 raise ActionError("工号必须是字符串")
             if pid and pid not in state["persons"]:
@@ -1199,11 +1499,16 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                     if kk==key or pid and plan[k][kk] == pid:
                         del plan[k][kk]
             if pid:
+                from app.rotation.daily import restore_planned_person
+                restore_planned_person(state, pid)
                 plan[kind][key] = pid
                 if pid in plan["push7"]:
                     plan["push7"].remove(pid)
             else:
                 plan[kind].pop(key, None)
+            record_edit({'kind': kind, 'before': previous, 'after': pid,
+                         'involved_people': list(dict.fromkeys(no for no in (previous, pid) if no))},
+                        pid or previous, line['id'], post['name'])
         elif act == "draft_list":
             _require(body, "kind")
             if body["kind"] not in ("push7", "lost"):
@@ -1216,6 +1521,7 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             for x in pids:
                 if x not in state["persons"]:
                     raise ActionError("名单里没有这个人")
+            previous = plan[body["kind"]]
             plan[body["kind"]] = pids
             if body['kind']=='push7' and 'targets' in body:
                 from app.rotation.daily import push7_target_slots
@@ -1227,9 +1533,13 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                 for pid,target in zip(body['pids'],targets):
                     if pid and pid not in bindings:bindings[pid]=target
                 plan['push7Targets']=bindings
+            involved = list(dict.fromkeys(previous + pids))
+            record_edit({'kind': body['kind'], 'before': previous, 'after': pids, 'involved_people': involved},
+                        involved[0] if len(involved) == 1 else None)
         elif act == "draft_close":
             _require(body, "close")
             action_time(body["close"])
+            record_edit({'before': state.get('closeAt'), 'after': body['close']})
             state["closeAt"] = str(body["close"])
         elif act == "draft_role":
             _require(body, "pid", "role")
@@ -1240,7 +1550,13 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
             p = state["persons"].get(body["pid"])
             if not p:
                 raise ActionError("名单里没有这个人")
+            record_edit({'before': p['role'], 'after': body['role']}, body['pid'])
             p["role"] = body["role"]
+            if p["role"] == "excluded":
+                for field in ("initialPool", "initialAway", "initialPoolRemaining", "manualPaused"):
+                    p.pop(field, None)
+            if p["role"] != "rotation":
+                p.pop("plannedOther", None)
             if p["role"] != "rotation":
                 plan['push7'] = [pid for pid in plan['push7'] if pid != p['pid']]
                 plan.get('push7Targets', {}).pop(p['pid'], None)
@@ -1249,6 +1565,7 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict) -> None:
                         if plan[k][kk] == p["pid"]:
                             del plan[k][kk]
         elif act == "draft_discard":
+            _record_draft_boundary(db, attraction_id, day, actor, row, act, now if day == clock_day else 0)
             db.delete(row)
             db.info[_TRANSACTION_KEY]["days"][(attraction_id, day)] = None
             mark_changed(db)
@@ -1292,14 +1609,19 @@ def day_log(db: Session, attraction_id: int, day: str, limit: int = 500) -> list
         from app.rotation.temporary import TemporaryMember
         for member in db.query(TemporaryMember).filter_by(attraction_id=attraction_id):
             names.setdefault(member.employee_no,member.name)
-    return [{
-        "id": r.id, "minute": r.minute, "time": display_time(r.minute), "actor": r.actor_name, "actor_type": r.actor_type,
-        "type": r.event_type, "employee_no": r.employee_no, "name": json.loads(r.detail_json or '{}').get('rotation_identity',{}).get('name') or names.get(r.employee_no, r.employee_no),
-        "line": r.line, "post": r.post, "detail": json.loads(r.detail_json) if r.detail_json else None,
-        "temporary": bool(json.loads(r.detail_json or '{}').get('rotation_temporary')),
-        "actor_temporary": r.actor_type=='temporary',
-        "identity_labels": _identity_labels(json.loads(r.detail_json or '{}').get('rotation_identity',{})),
-    } for r in rows]
+    return [event_record(row, json.loads(row.detail_json or '{}'), names) for row in rows]
+
+
+def event_record(row, detail, names):
+    identity = detail.get('rotation_identity', {})
+    return {
+        'id': row.id, 'minute': row.minute, 'time': display_time(row.minute),
+        'actor': row.actor_name, 'actor_type': row.actor_type, 'type': row.event_type,
+        'employee_no': row.employee_no, 'name': identity.get('name') or names.get(row.employee_no, row.employee_no),
+        'line': row.line, 'post': row.post, 'detail': detail if row.detail_json else None,
+        'temporary': bool(detail.get('rotation_temporary')), 'actor_temporary': row.actor_type == 'temporary',
+        'identity_labels': _identity_labels(identity),
+    }
 
 
 def person_record(db: Session, attraction_id: int, employee_no: str, day: str) -> dict:

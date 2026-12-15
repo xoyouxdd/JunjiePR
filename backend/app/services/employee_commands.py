@@ -71,12 +71,13 @@ class EmployeeEditContext:
 
 def apply_employee_edit(context: EmployeeEditContext) -> list[str]:
     """Apply one form without committing; return any leader/reviewer warnings."""
-    from app.services.employee_groups import apply_group_membership
+    from app.services.employee_groups import apply_group_membership, end_unavailable_gsm_delegations
     from app.services.employee_identity_commands import apply_identity_changes
     from app.services.employee_status import apply_profile_and_status
     from app.services.management_scopes import synchronize_gsm_management_scope
 
     apply_profile_and_status(context)
+    end_unavailable_gsm_delegations(context)
     resulting_role, resulting_base_role = apply_identity_changes(context)
     synchronize_gsm_management_scope(
         context.db, context.employee,

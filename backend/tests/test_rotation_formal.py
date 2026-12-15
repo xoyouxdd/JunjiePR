@@ -57,6 +57,37 @@ def seed(formal_daytime_runtime):
         yield
 
 
+@pytest.mark.parametrize('index',[0,1])
+def test_daily_recognizer_grants_only_weekly_roster(index):
+    from datetime import date, timedelta
+    from app.v2_models import TemporaryRecognitionQualification as Grant
+    no=f'97100{index}0'
+    today=date.today()
+    with TestClient(app) as client, SessionLocal() as db:
+        login(client,no)
+        employee=db.query(Employee).filter_by(employee_no=no).one()
+        grant=Grant(employee_id=employee.id,qualified_on=(today-timedelta(days=1)).isoformat(),
+                    reason='周表权限测试',updated_by=employee.id,status='active')
+        db.add(grant)
+        db.commit()
+        try:
+            url='/api/rotation-board'
+            assert client.get(url+'/weeks').status_code==403
+            grant.qualified_on=today.isoformat()
+            db.commit()
+            assert client.get(url+'/weeks').status_code==200
+            for endpoint in ('whoami','board'):
+                caps=ok(client.get(url+'/'+endpoint))['capabilities']
+                assert caps['can_maintain_week'] and not caps['can_manage']
+            assert client.get(url+'/daily/'+today.isoformat()).status_code==403
+            grant.status='cancelled'
+            db.commit()
+            assert client.post(url+'/weeks/'+today.isoformat(),json={'action':'save'}).status_code==403
+        finally:
+            db.delete(grant)
+            db.commit()
+
+
 @pytest.mark.parametrize('index,operate,manage',[(0,False,False),(1,True,False),(2,True,True),(3,True,True),(4,True,True),(5,True,True)])
 def test_formal_entry_and_permissions(index,operate,manage):
     with TestClient(app) as c:
@@ -200,6 +231,34 @@ def test_running_legacy_day_keeps_board_and_receipts_read_only(rule_version):
         with SessionLocal() as db, S.transaction(db):
             db.info['rotation_formal'] = True
             S.save_day(db, S.day_row(db, aid, work_date), current)
+
+
+def test_live_settings_only_publish_affected_personal_tasks():
+    aid = seed_today()
+    with SessionLocal() as db:
+        db.info['rotation_formal'] = True
+        runtime = runtime_for(db)
+        with S.transaction(db):
+            row = S.day_row(db, aid, date.today().isoformat())
+            state = S.day_state(row)
+            short_shift = state['persons']['9710010']
+            short_shift.update(start=state['lastTick'] - 300, end=state['lastTick'] + 90)
+            S.save_day(db, row, state)
+
+    with TestClient(app) as manager, TestClient(app) as member:
+        login(manager, '9710040')
+        login(member, '9710000')
+        assert ok(member.get('/api/rotation-board/me'))['person']['mealEligible']
+        # The initial personal read can publish a committed clock/forecast update.
+        before = dict(runtime.personal_versions)
+        change = {'settings': {'mealThreshold': 1500}}
+        assert manager.put('/api/rotation-board/config', json={**change, 'late_shifts': None}).status_code == 400
+        assert runtime.personal_versions == before
+
+        ok(manager.put('/api/rotation-board/config', json=change))
+        assert not ok(member.get('/api/rotation-board/me'))['person']['mealEligible']
+        assert runtime.personal_versions['9710000'] > before.get('9710000', 0)
+        assert runtime.personal_versions.get('9710010', 0) == before.get('9710010', 0)
 
 
 def test_personal_confirmation_updates_shared_formal_board_without_touching_sandbox():
@@ -509,7 +568,10 @@ def test_formal_daily_prestart_sync_and_opening_freeze_keep_manager_permission(m
         assert len(personal['syncEpoch'])==32
         assert personal['person']['continuousStart']==435
         assert personal['person']['state']=='onpost'
-        assert personal['person']==next(p for p in started['persons'] if p['pid']=='9710000')
+        board_person=next(p for p in started['persons'] if p['pid']=='9710000')
+        queue_fields={'boardingAt','boardingOrder'}
+        assert queue_fields <= board_person.keys()
+        assert personal['person']=={key:value for key,value in board_person.items() if key not in queue_fields}
         assert personal['line']==next(line for line in started['lines'] if line['id']==personal['person']['line'])
         live_post=next(post for post in personal['line']['posts'] if post['occ']=='9710000')
         ok(manager.post('/api/rotation-board/act',json={'action':'rename_post','post_key':live_post['key'],'name':'现场测试新岗位'}))

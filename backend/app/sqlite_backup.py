@@ -59,7 +59,13 @@ def create_online_backup(source: Path, destination: Path, *, retention_days: int
             if manifest is not None:
                 _quick_check(live, "Source")
             with closing(sqlite3.connect(temporary_database, timeout=60)) as backup:
-                live.backup(backup, pages=256, sleep=0.10)
+                # Pin one WAL snapshot so concurrent commits cannot restart each batch.
+                live.execute("BEGIN")
+                try:
+                    live.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                    live.backup(backup, pages=256, sleep=0.10)
+                finally:
+                    live.rollback()
                 backup.commit()
                 _quick_check(backup, "Backup")
 

@@ -38,6 +38,7 @@ async function main(){try{
     day=await board();const normal=day.persons.find(p=>p.canDepart&&p.assign?.line==='A');assert(normal);
     await page.evaluate(()=>RT.load());await page.locator('[data-f-board="'+normal.pid+'"]').click();
     assert.equal(await checkbox().count(),0);await page.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await page.locator('[data-departure-receipt]').waitFor();await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(()=>RT.data.day.lines[0].sortAt===450);assert.equal((await board()).lines[0].posts[0].occ,normal.pid);
     // Explicit manual opt-in updates the destination head.
     const b=(await board()).lines[1].posts[0].occ;await post({action:'pool',pid:b,pool:'rest'});await open(b,'B',0);

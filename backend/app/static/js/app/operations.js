@@ -6,7 +6,7 @@ import { mountExportTasks } from './export-tasks.js';
 import { confirmModal } from './dialogs.js';
 import { esc } from './format.js';
 import { mountGuestRewards, openGuestLetters } from './guest-letters.js';
-import { menuItems, navIcon, refreshActionBadge, renderTabs, setActionBadge } from './navigation.js';
+import { gotoTab, menuItems, navIcon, refreshActionBadge, renderTabs, rotationBadgeRead, setActionBadge } from './navigation.js';
 import { workItemDetailsHtml } from './records.js';
 import { bindUpgradeReviewActions, upgradeReviewWorkspace, bindUpgradeRecoveryActions, renderInlineReview, upgradeRecoveryCards } from './reviews.js';
 import { app, has, state } from './state.js';
@@ -60,6 +60,11 @@ function reviewDetailTable(rows,pageable){
 
 function actionCenterDetailHtml(detail){
   const rows=detail.items||[];
+  if(detail.type==='warning_escalation')return `<section class="panel action-center-detail">
+    <div class="statistics-detail-heading"><h3>${esc(detail.title)}</h3><button type="button" class="secondary" data-close-action-detail>关闭</button></div>
+    <ul class="operations-issues">${rows.map(row=>`<li><strong>${esc(row.employee_name)}</strong> · 工单 #${esc(row.work_id)} · 历史一级警告 #${esc(row.prior_record_id)}
+      <button type="button" class="secondary" data-warning-reminder="${esc(row.record_id)}">查看原工单</button></li>`).join('')||'<li>当前没有符合条件的工单</li>'}</ul>
+  </section>`;
   if(detail.type==='deduction_follow_up')return `<section class="panel action-center-detail"><h3>${esc(detail.title)}</h3>${workItemDetailsHtml(detail)}</section>`;
   if(detail.type==='backup_health'){
     const manual=detail.manual_backup||{},manualText=manual.status==='running'?'手动备份正在执行…':manual.status==='completed'?`最近手动备份成功：${esc(manual.file_name||'已完成')}`:manual.status==='failed'?'最近手动备份失败，请联系服务器管理员检查日志。':manual.status==='interrupted'?'上次手动备份可能已中断，请核对备份目录后重试。':'尚未执行手动备份';
@@ -229,14 +234,56 @@ function mountRecognitionDetail(host,initial,request,closeDetail,hasRotationTask
 
 async function renderActionCenter(openPane){
   const request=beginViewRequest();
+  const badgeRead=rotationBadgeRead();
   const isUpgradeReviewer=state.me.role_code==='GSM'&&has('DEDUCTION_ALL');
-  const [data,upgradeData,recoveryData]=await Promise.all([api('/api/action-center'),isUpgradeReviewer?api('/api/deduction-upgrades/pending'):Promise.resolve({items:[]}),api('/api/deduction-upgrades/recovery')]);
+  const shortcuts=menuItems().filter(([id])=>!['actionCenter','password','logs','hrScores','circleHrAccounts','guestLetters','guestLetterManage','guestLetterManagers'].includes(id)).slice(0,6);
+  const guestShortcuts=`${state.me.guest_letter_manage?`<button type="button" class="workbench-shortcut" data-workbench-tab="guestLetterManage">${navIcon('guestLetterManage')}<span>游客来信管理</span><span aria-hidden="true">›</span></button>`:''}${state.me.guest_letter_access?`<button type="button" class="workbench-shortcut" data-guest-receipts>${navIcon('entries')}<span>我的领取记录</span><span aria-hidden="true">›</span></button>`:''}`;
+  const side=`<aside class="panel workbench-shortcuts"><h3>常用工作</h3><div>${shortcuts.map(([id,label])=>`<button type="button" class="workbench-shortcut" data-workbench-tab="${esc(id)}">${navIcon(id)}<span>${esc(label)}</span><span aria-hidden="true">›</span></button>`).join('')}${guestShortcuts}</div><div data-workbench-exports></div></aside>`;
+  if(!request.write(`<div class="section-gap action-center-page">
+  <section class="workbench-heading">
+    <div><span class="eyebrow">${esc(state.me.role_label||state.me.role_name||'FZ工作台')}</span><h2>今日工作</h2>
+      <p><span data-workbench-month></span><strong data-action-center-total-count>—</strong> 项待处理<span class="workbench-updated" hidden> · 本次已更新</span></p></div>
+    <button type="button" class="secondary" id="refreshActionCenter" title="刷新待办中心">刷新</button>
+  </section>
+  <div class="workbench-columns"><section class="panel action-center-panel">
+    <div class="action-center-switch"><button type="button" class="primary" data-action-pane-tab="todo">待办 <span class="badge" data-action-center-todo-count>—</span></button></div>
+    <section class="action-center-pane" data-action-pane="todo">
+      <div class="action-center-list" data-warehouse-priority></div>
+      <div data-formal-rotation-todo></div>
+      <div data-review-overdue-summary></div>
+      <section class="action-center-list" data-other-action-todos></section>
+    </section>
+  </section>${side}</div>
+</div>`))return;
+  const rotationHost=app.querySelector('[data-formal-rotation-todo]');
+  const refreshRotation=mountRotationTasks(rotationHost,request,app.querySelector('.workbench-columns'));
+  const refresh=document.getElementById('refreshActionCenter');
+  if(refreshRotation){
+    refresh.textContent='刷新轮岗';
+    refresh.title='刷新本人轮岗任务和待办数';
+    refresh.onclick=async()=>{
+      refresh.disabled=true;
+      try{await refreshRotation();}finally{refresh.disabled=false;}
+    };
+  }else refresh.onclick=()=>render();
+  app.querySelectorAll('[data-workbench-tab]').forEach(button=>button.onclick=()=>{state.tab=button.dataset.workbenchTab;renderTabs();render();});
+  app.querySelector('[data-guest-receipts]')?.addEventListener('click',()=>openGuestLetters('receipts','actionCenter'));
+  const otherTodos=app.querySelector('[data-other-action-todos]');
+  let data,upgradeData,recoveryData;
+  try{
+    [data,upgradeData,recoveryData]=await Promise.all([api('/api/action-center'),isUpgradeReviewer?api('/api/deduction-upgrades/pending'):Promise.resolve({items:[]}),api('/api/deduction-upgrades/recovery')]);
+  }catch(error){
+    if(!request.isCurrent())return;
+    if(!refreshRotation)throw error;
+    otherTodos.innerHTML='<p role="status">其他待办暂未加载。</p><button type="button" class="secondary">重试其他待办</button>';
+    otherTodos.querySelector('button').onclick=()=>renderActionCenter(openPane);
+    return;
+  }
   if(!request.isCurrent())return;
   const items=data.items||[],upgradeItems=upgradeData.items||[],recoveryItems=recoveryData.items||[];
   const reviewCount=upgradeItems.filter(row=>row.reviewer_id===state.me.id).length+(upgradeData.notices||[]).length+recoveryItems.length;
   const total=Number(data.total||0)+reviewCount;
   const overdueReminder=reviewOverdueReminder(Number(data.overdue_review_reminder||0));
-  setActionBadge(total);
   if(data.announcement_counts)setAnnouncementBadge(data.announcement_counts);
   const severityOrder={critical:0,warning:1,info:2};
   const visibleItems=items.filter(item=>!['rotation_step','guest_letter_reward'].includes(item.type)).sort((a,b)=>Number(!!b.strong_reminder)-Number(!!a.strong_reminder)||(severityOrder[a.severity]??3)-(severityOrder[b.severity]??3));
@@ -246,12 +293,14 @@ async function renderActionCenter(openPane){
   const showUpgradePane=isUpgradeReviewer||recoveryItems.length>0;
   const reviewTab=showUpgradePane?`<button type="button" class="secondary" data-action-pane-tab="review">${isUpgradeReviewer?'待审核':'重新指派'} <span class="badge warn">${reviewCount}</span></button>`:'';
   const reviewPane=showUpgradePane?`<section class="action-center-pane" data-action-pane="review" hidden>${isUpgradeReviewer?'<p class="field-hint">备忘录和一级警告无需上传文件，处理说明必填。</p>':''}<div class="governance-case-list">${upgradeRecoveryCards(recoveryItems)}${isUpgradeReviewer?upgradeReviewWorkspace(upgradeData):''}</div></section>`:'';
-  const shortcuts=menuItems().filter(([id])=>!['actionCenter','password','logs','hrScores','circleHrAccounts','guestLetters','guestLetterManage','guestLetterManagers'].includes(id)).slice(0,6);
-  const guestShortcuts=`${state.me.guest_letter_manage?`<button type="button" class="workbench-shortcut" data-workbench-tab="guestLetterManage">${navIcon('guestLetterManage')}<span>游客来信管理</span><span aria-hidden="true">›</span></button>`:''}${state.me.guest_letter_access?`<button type="button" class="workbench-shortcut" data-guest-receipts>${navIcon('entries')}<span>我的领取记录</span><span aria-hidden="true">›</span></button>`:''}`;
-  const side=`<aside class="panel workbench-shortcuts"><h3>常用工作</h3><div>${shortcuts.map(([id,label])=>`<button type="button" class="workbench-shortcut" data-workbench-tab="${esc(id)}">${navIcon(id)}<span>${esc(label)}</span><span aria-hidden="true">›</span></button>`).join('')}${guestShortcuts}</div><div data-workbench-exports></div></aside>`;
-  if(!request.write(`<div class="section-gap action-center-page"><section class="workbench-heading"><div><span class="eyebrow">${esc(state.me.role_label||state.me.role_name||'FZ工作台')}</span><h2>今日工作</h2><p>${esc(data.month)} · <strong data-action-center-total-count>${total}</strong> 项待处理<span class="workbench-updated"> · 本次已更新</span></p></div><button type="button" class="secondary" id="refreshActionCenter" title="刷新待办中心">刷新</button></section><div class="workbench-columns"><section class="panel action-center-panel"><div class="action-center-switch"><button type="button" class="primary" data-action-pane-tab="todo">待办 <span class="badge" data-action-center-todo-count>${Number(data.total||0)}</span></button>${reviewTab}</div><section class="action-center-pane" data-action-pane="todo"><div class="action-center-list" data-warehouse-priority></div><div data-formal-rotation-todo></div><div data-review-overdue-summary>${overdueReminder}</div><section class="action-center-list">${todoCards}</section></section>${reviewPane}</section>${side}</div></div>`))return;
-  app.querySelectorAll('[data-workbench-tab]').forEach(button=>button.onclick=()=>{state.tab=button.dataset.workbenchTab;renderTabs();render();});
-  app.querySelector('[data-guest-receipts]')?.addEventListener('click',()=>openGuestLetters('receipts','actionCenter'));
+  app.querySelector('[data-workbench-month]').textContent=data.month+' · ';
+  app.querySelector('.workbench-updated').hidden=false;
+  app.querySelector('[data-review-overdue-summary]').innerHTML=overdueReminder;
+  otherTodos.innerHTML=todoCards;
+  const empty=otherTodos.querySelector('.action-center-empty');
+  if(empty&&rotationHost.querySelector('.rt-personal-identity'))empty.hidden=true;
+  app.querySelector('.action-center-switch').insertAdjacentHTML('beforeend',reviewTab);
+  app.querySelector('.action-center-panel').insertAdjacentHTML('beforeend',reviewPane);
   if(state.me.guest_letter_access){
     const guestRewards=document.createElement('section');
     guestRewards.className='guest-rewards-inline';
@@ -260,15 +309,14 @@ async function renderActionCenter(openPane){
     void mountGuestRewards(guestRewards,request);
   }
   mountExportTasks(app.querySelector('[data-workbench-exports]'));
-  mountRotationTasks(app.querySelector('[data-formal-rotation-todo]'),request,()=>void render(),app.querySelector('.workbench-columns'));
+  setActionBadge(total,data,badgeRead);
   const setPane=name=>{app.querySelectorAll('[data-action-pane]').forEach(pane=>{pane.hidden=pane.dataset.actionPane!==name;});app.querySelectorAll('[data-action-pane-tab]').forEach(button=>{const active=button.dataset.actionPaneTab===name;button.classList.toggle('primary',active);button.classList.toggle('secondary',!active);});};
   app.querySelectorAll('[data-action-pane-tab]').forEach(button=>button.onclick=()=>setPane(button.dataset.actionPaneTab));
   if(showUpgradePane&&(openPane==='review'||(!Number(data.total||0)&&(reviewCount||upgradeItems.length))))setPane('review');
   const warehouseTask=app.querySelector('[data-action-type="warehouse_followup"]')?.closest('.action-center-item');
   if(warehouseTask)app.querySelector('[data-warehouse-priority]').append(warehouseTask);
-  document.getElementById('refreshActionCenter').onclick=()=>render();
   const closeDetail=button=>{const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.innerHTML='';host.hidden=true;button.textContent=button.dataset.actionDetails?'查看明细':'立即查看';button.setAttribute('aria-expanded','false');};
-  app.querySelectorAll('[data-action-tab]').forEach(button=>button.onclick=async()=>{if(button.dataset.actionType==='recognition_review'&&!button.dataset.actionDetails){state.reviewFocus=true;state.tab=button.dataset.actionTab;renderTabs();render();return;}const detailTypes=new Set(['backup_health','ungrouped_employee','recognition_review','supervisor_review','overdue_review','deduction_follow_up']);if(!detailTypes.has(button.dataset.actionType)||(button.dataset.actionType==='supervisor_review'&&!button.dataset.actionDetails)){if(button.dataset.actionType==='deduction_material')state.pendingMaterialScope='all';if(button.dataset.actionType==='learning_access')state.learningApprovals=true;if(['warehouse_followup','warehouse_photo_followup'].includes(button.dataset.actionType))state.warehouseOpenTasks=true;if(button.dataset.actionTab==='announcements'){let workspace=announcementWorkspaces.get(state.me.id);if(!workspace){workspace={view:'pending',category:'',q:'',page:1,draft:null};announcementWorkspaces.set(state.me.id,workspace);}workspace.view=button.dataset.actionType==='announcement_receipt'?'pending':'messages';workspace.page=1;workspace.q='';workspace.category='';}state.tab=button.dataset.actionTab;renderTabs();render();return;}if(button.getAttribute('aria-expanded')==='true'){closeDetail(button);return;}button.disabled=true;try{const params=button.dataset.actionType==='overdue_review'?'?escalated_only=true':'';const detail=await api('/api/action-center/'+encodeURIComponent(button.dataset.actionType)+'/details'+params);if(!request.isCurrent())return;app.querySelectorAll('[data-action-tab][aria-expanded="true"]').forEach(closeDetail);const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.hidden=false;
+  app.querySelectorAll('[data-action-tab]').forEach(button=>button.onclick=async()=>{if(button.dataset.actionType==='recognition_review'&&!button.dataset.actionDetails){state.reviewFocus=true;state.tab=button.dataset.actionTab;renderTabs();render();return;}const detailTypes=new Set(['backup_health','ungrouped_employee','recognition_review','supervisor_review','overdue_review','deduction_follow_up','warning_escalation']);if(!detailTypes.has(button.dataset.actionType)||(button.dataset.actionType==='supervisor_review'&&!button.dataset.actionDetails)){if(button.dataset.actionType==='deduction_material')state.pendingMaterialScope='all';if(button.dataset.actionType==='learning_access')state.learningApprovals=true;if(['warehouse_followup','warehouse_photo_followup'].includes(button.dataset.actionType))state.warehouseOpenTasks=true;if(button.dataset.actionTab==='announcements'){let workspace=announcementWorkspaces.get(state.me.id);if(!workspace){workspace={view:'pending',category:'',q:'',page:1,draft:null};announcementWorkspaces.set(state.me.id,workspace);}workspace.view=button.dataset.actionType==='announcement_receipt'?'pending':'messages';workspace.page=1;workspace.q='';workspace.category='';}state.tab=button.dataset.actionTab;renderTabs();render();return;}if(button.getAttribute('aria-expanded')==='true'){closeDetail(button);return;}button.disabled=true;try{const params=button.dataset.actionType==='overdue_review'?'?escalated_only=true':'';const detail=await api('/api/action-center/'+encodeURIComponent(button.dataset.actionType)+'/details'+params);if(!request.isCurrent())return;app.querySelectorAll('[data-action-tab][aria-expanded="true"]').forEach(closeDetail);const host=button.closest('.action-center-item').querySelector('.action-center-inline-detail');host.hidden=false;
 if(detail.type==='recognition_review'||detail.type==='supervisor_review'){
   mountRecognitionDetail(host,detail,request,()=>closeDetail(button),hasRotationTask);
   if(!host.isConnected){void refreshActionBadge();return;}
@@ -280,6 +328,13 @@ if(detail.type==='deduction_follow_up'){
   let detailPage=1,detailSequence=0;
   const showWork=async(pageNumber,initial)=>{const serial=++detailSequence;try{const data=initial||await api('/api/action-center/deduction_follow_up/details?page='+pageNumber);if(!request.isCurrent()||!host.isConnected||host.hidden||serial!==detailSequence)return;detailPage=data.page||pageNumber;host.innerHTML=actionCenterDetailHtml(data);host.querySelector('[data-work-prev]').onclick=()=>showWork(detailPage-1);host.querySelector('[data-work-next]').onclick=()=>showWork(detailPage+1);host.querySelectorAll('[data-follow-up-register]').forEach(link=>link.onclick=()=>{const row=data.items.find(item=>item.id===Number(link.dataset.followUpRegister));state.followUpEntry=row;state.registerMode='proxy';state.tab='register';renderTabs();render();});}catch(error){toast(error.message,true)}};
   await showWork(1,detail);
+}
+if(detail.type==='warning_escalation'){
+  host.querySelectorAll('[data-warning-reminder]').forEach(link=>link.onclick=()=>{
+    const row=detail.items.find(item=>item.record_id===Number(link.dataset.warningReminder));
+    state.declarationRecordFocus={id:row.record_id,month:row.month};
+    gotoTab('declarationStatistics');
+  });
 }
 button.textContent='收起';button.setAttribute('aria-expanded','true');if(detail.type==='backup_health'){
     host.querySelector('[data-backup-dismiss]').onclick=async()=>{const confirmed=await confirmModal('删除备份待办','<p>仅移除当前这条待办，不删除备份文件；新巡检异常或24小时后会重新提醒。</p>','确认删除');if(!confirmed)return;try{await api('/api/admin/backup-health/dismiss',json('POST',{}));toast('当前备份待办已移除');request.refresh(renderActionCenter);void refreshActionBadge();}catch(error){toast(error.message,true)}};

@@ -446,7 +446,9 @@ async function main() {
     await owner.page.getByRole('link',{name:'导出库存 Excel'}).click();
     const workbook = await pendingDownload;
     assert.match(workbook.suggestedFilename(),/\.xlsx$/);
-    assert.equal(fs.readFileSync(await workbook.path()).subarray(0,2).toString(),'PK');
+    const inventoryFile = path.join(process.env.TEMP, 'warehouse-inventory.xlsx');
+    await workbook.saveAs(inventoryFile);
+    assert.equal(fs.readFileSync(inventoryFile).subarray(0,2).toString(),'PK');
     await open(owner,'query');
     await filterQuery(owner.page,'地面临时储存区');
     await owner.page.getByRole('heading',{name:'地面临时储存区'}).waitFor();

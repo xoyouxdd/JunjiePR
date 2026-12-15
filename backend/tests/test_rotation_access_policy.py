@@ -2,8 +2,10 @@
 import asyncio
 from datetime import date, datetime, timedelta
 import json
+from html import escape
 from types import SimpleNamespace
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from test_rotation_formal import app,seed,formal_daytime_runtime,seed_today,login,ok,SessionLocal
@@ -19,6 +21,28 @@ from app.v2_models import Attraction, Employee, EmployeeRoleAssignment, Manageme
 @pytest.fixture
 def today():
     return seed_today(rule_version=2)
+
+
+@pytest.mark.parametrize('page,api,account,identity_key', [
+    ('/rotation-board','/api/rotation-board/whoami','9710020','employee_no'),
+    ('/rotation/screen','/api/rotation-screen/me','6666666','device_id'),
+])
+def test_receipt_shell_only_requires_authenticated_owner(today,monkeypatch,page,api,account,identity_key):
+    with TestClient(app) as client:
+        assert 'data-receipt-scope' not in client.get(page).text
+        if identity_key=='device_id':
+            ok(client.post('/api/login',json={'employee_no':account,'password':'1243'}))
+        else:
+            login(client,account)
+        identity=ok(client.get(api))
+        scope=escape(json.dumps([identity[identity_key],identity['attraction_id']],separators=(',',':')))
+        def unavailable(*args,**kwargs):
+            raise HTTPException(503,'rotation configuration unavailable')
+        monkeypatch.setattr(S,'load_config',unavailable)
+        assert client.get(api).status_code==503
+        shell=client.get(page)
+        assert shell.status_code==200 and 'no-store' in shell.headers['cache-control']
+        assert f'data-receipt-scope="{scope}"' in shell.text
 
 
 @pytest.mark.parametrize('index,other,operate,manage',[
@@ -52,6 +76,10 @@ def test_effective_role_entry_and_target_circle(today,index,other,operate,manage
         if manage:
             assert review.json()['frames']
             assert client.get('/api/rotation-board/review?date=2026-02-31').status_code == 400
+        notes = '/api/rotation-board/day-notes/'+board['clock']['date']
+        assert client.get(notes).status_code == 200
+        rejected = client.post(notes+'/delete', json={'upload':-1})
+        assert rejected.status_code == (409 if operate else 403)
 
 
 def test_base_gsm_from_another_circle_can_manage_screen_when_assigned_heat_pursuit():
@@ -95,6 +123,8 @@ def test_rotation_contacts_follow_tr_roles_and_require_scoped_gsm():
         db.info['rotation_formal'] = True
         cfg = S.load_config(db, aid)
         prior = cfg.settings_json
+        work_day, _ = S.clock_now(cfg)
+        prior_contact_records = db.query(F.RotationEvent).filter_by(attraction_id=aid, event_type='contacts_save').count()
         db.commit()
     try:
         with TestClient(app) as client:
@@ -124,6 +154,14 @@ def test_rotation_contacts_follow_tr_roles_and_require_scoped_gsm():
             refreshed = ok(client.get(endpoint))
             assert trainer_id not in {item['id'] for item in refreshed['items']}
             assert client.put(endpoint, json={**payload, 'revision': saved['revision']}).status_code == 409
+            with SessionLocal() as db:
+                events = db.query(F.RotationEvent).filter_by(attraction_id=aid, event_type='contacts_save')
+                assert events.count() == prior_contact_records + 1
+                event = events.order_by(F.RotationEvent.id.desc()).first()
+                assert event.work_date == work_day and event.actor_type == 'employee'
+                assert json.loads(event.detail_json) == {
+                    'rotation_actor_no': '9710040', 'contact_count': len(order), 'pinned_count': 1,
+                }
     finally:
         with SessionLocal() as db:
             db.info['rotation_formal'] = True
@@ -189,7 +227,7 @@ def test_screen_rejects_every_non_confirmation_action_without_writes(today):
         with SessionLocal() as db:assert db.query(F.RotationEvent).count()==count
 
 
-def test_screen_can_confirm_depart_and_rest_but_not_resolve_exception(today):
+def test_screen_can_confirm_depart_and_rest(today):
     with TestClient(app) as manager,TestClient(app) as screen:
         login(manager,'9710021')
         ok(manager.put('/api/rotation-board/config',json={'settings':{'mealForceAfterStart':2000}}))

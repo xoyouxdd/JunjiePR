@@ -2,7 +2,7 @@
 
 Groups are named entities ("热力追踪A组").  HR places CM/TR members in a group
 from 员工管理, and sets each group's 主管 (a base 主管) and 代理主管 (an
-acting TA主管) from 小组管理.  Choosing a person never creates a group.
+acting TA主管 or formal GSM) from 小组管理.  Choosing a person never creates a group.
 """
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.v2_auth import V2User, require_permissions
-from app.database.connection import get_db
-from app.v2_models import Attraction, CircleTransferRequest, DeductionFollowUp, DeductionRecord, Employee, GroupLeaderAssignment, GroupMembership, GroupTransfer, GroupTransferMember, RecognitionRecord, Role, SickLeaveRecord, SystemAlert, WorkGroup
+from app.database.connection import get_db, reserve_writer
+from app.v2_models import Attraction, CircleTransferRequest, DeductionFollowUp, DeductionRecord, Employee, EmployeeRoleAssignment, GroupLeaderAssignment, GroupMembership, GroupTransfer, GroupTransferMember, RecognitionRecord, Role, SickLeaveRecord, SystemAlert, WorkGroup
 from app.role_constants import FRONTLINE_CODES
 from app.services.organization import (
     active_group_memberships_bulk,
+    available_group_accounts,
     current_group_for_employee,
     current_leader_for_employee,
     group_acting_eligible,
@@ -195,6 +196,8 @@ def group_options(db: Session = Depends(get_db), user: V2User = Depends(require_
     Not limited to the HR's own circle: the target HR of a circle transfer
     chooses from the target circle."""
     circles = db.query(Attraction).filter(Attraction.active.is_(True), Attraction.employee_circle.is_(True)).all()
+    if user.base_role.code == "ADMIN":
+        circles = scoped_circles(db, user)
     groups_by_circle = open_groups_by_circle(db, [circle.id for circle in circles])
     display = group_display_metadata_bulk(db, [group.id for rows in groups_by_circle.values() for group in rows])
     return [
@@ -274,6 +277,9 @@ def circle_transfers(db: Session = Depends(get_db), user: V2User = Depends(requi
         .order_by(Attraction.name)
         .all()
     )
+    if user.base_role.code == "ADMIN" and allowed_attractions is not None:
+        circles = [c for c in circles if c.id in allowed_attractions]
+        transfer_rows = [r for r in transfer_rows if {r.source_attraction_id,r.target_attraction_id} <= allowed_attractions]
     group_ids = {row.source_group_id for row in transfer_rows if row.source_group_id} | {
         row.target_group_id for row in transfer_rows if row.target_group_id
     }
@@ -307,6 +313,8 @@ def create_circle_transfer(payload: dict, request: Request, db: Session = Depend
     target = db.get(Attraction, int(payload.get("target_attraction_id") or 0))
     if not source or not source.employee_circle or not target or not target.active or not target.employee_circle:
         raise HTTPException(400, "原景点圈或目标景点圈无效")
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, target.id)
     if source.id == target.id:
         raise HTTPException(400, "目标景点圈不能与当前景点圈相同")
     reason = str(payload.get("reason") or "").strip()
@@ -353,6 +361,9 @@ def create_circle_transfer(payload: dict, request: Request, db: Session = Depend
 
 def complete_circle_transfer(db: Session, row: CircleTransferRequest, target_group: WorkGroup, reviewer: V2User, request: Request) -> dict:
     employee = db.get(Employee, row.employee_id)
+    role = base_role_at(db, employee.id) if employee else None
+    if role and role.code == "ADMIN":
+        raise HTTPException(409, "员工已转为 ADMIN，不能继续调动")
     if not employee or employee.attraction_id != row.source_attraction_id:
         raise HTTPException(409, "员工景点圈已经变化，请撤回申请后重新发起")
     today_value = date.today().isoformat()
@@ -452,6 +463,8 @@ def review_circle_transfer(transfer_id: int, payload: dict, request: Request, db
     if not row or row.status != "pending":
         raise HTTPException(404, "待确认调动申请不存在")
     allowed_attractions = scoped_hr_attraction_ids(db, user)
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, row.source_attraction_id)
     if allowed_attractions is not None and row.target_attraction_id not in allowed_attractions:
         raise HTTPException(403, "只有目标景点圈HR可以确认该调动")
     action = str(payload.get("action") or "").strip().lower()
@@ -485,6 +498,8 @@ def cancel_circle_transfer(transfer_id: int, request: Request, db: Session = Dep
     if not row or row.status != "pending":
         raise HTTPException(404, "待确认调动申请不存在")
     allowed_attractions = scoped_hr_attraction_ids(db, user)
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, row.target_attraction_id)
     if allowed_attractions is not None and row.source_attraction_id not in allowed_attractions:
         raise HTTPException(403, "只有原景点圈HR可以撤回该申请")
     row.status = "cancelled"
@@ -504,9 +519,15 @@ def hr_groups(db: Session = Depends(get_db), user: V2User = Depends(require_perm
     group_display = group_display_metadata_bulk(db, group_ids, today_value)
     memberships = active_group_memberships_bulk(db, group_ids, today_value)
     gsm_names = circle_gsm_names(db, circle_ids, today_value)
+    # Include potential GSMs from outside HR's circles, including temporary roles returning to GSM.
+    gsm_history = db.query(EmployeeRoleAssignment.employee_id).join(Role, or_(
+        EmployeeRoleAssignment.role_id == Role.id, EmployeeRoleAssignment.return_role_id == Role.id,
+    )).filter(Role.code == "GSM", EmployeeRoleAssignment.starts_on <= today_value,
+              EmployeeRoleAssignment.status != "cancelled")
     staff = (
         db.query(Employee)
-        .filter(Employee.is_active.is_(True), Employee.account_deleted_at.is_(None), Employee.attraction_id.in_(circle_ids))
+        .filter(Employee.is_active.is_(True), Employee.account_deleted_at.is_(None),
+                or_(Employee.attraction_id.in_(circle_ids), Employee.id.in_(gsm_history)))
         .order_by(Employee.name, Employee.employee_no)
         .all()
         if circle_ids
@@ -522,6 +543,11 @@ def hr_groups(db: Session = Depends(get_db), user: V2User = Depends(require_perm
         led[(assignment.leader_employee_id, assignment.leader_type)] = assignment.group
     member_group = {row.employee_id: group_id for group_id, rows in memberships.items() for row in rows}
 
+    gsm_ids = [emp_id for emp_id, role in base_roles.items() if role and role.code == "GSM"]
+    available_gsm_ids = {emp_id for emp_id, _ in available_group_accounts(db).filter(Employee.id.in_(gsm_ids))}
+
+    gsm_candidates = [employee for employee in staff if employee.id in available_gsm_ids]
+
     def candidate(employee: Employee, leader_type: str) -> dict:
         group = led.get((employee.id, leader_type))
         return {
@@ -529,6 +555,8 @@ def hr_groups(db: Session = Depends(get_db), user: V2User = Depends(require_perm
             "name": employee.name,
             "employee_no": employee.employee_no,
             "role_label": labels.get(employee.id, ""),
+            "gsm_circle_name": employee.attraction.name if employee.id in available_gsm_ids and employee.attraction else "",
+            "formal_group_name": led[(employee.id, "formal")].name if (employee.id, "formal") in led else "",
             "group_id": group.id if group else None,
             "group_name": group.name if group else "",
         }
@@ -563,10 +591,11 @@ def hr_groups(db: Session = Depends(get_db), user: V2User = Depends(require_perm
                 }
             )
         supervisors = [candidate(employee, "formal") for employee in circle_staff if (base_roles.get(employee.id) and base_roles[employee.id].code == "SUPERVISOR")]
-        acting_candidates = [
-            candidate(employee, "acting") for employee in circle_staff
-            if any(duty.code == "TA_SUPERVISOR" for duty in duties.get(employee.id, []))
+        local_acting = [
+            employee for employee in circle_staff if employee.id not in available_gsm_ids
+            and any(duty.code == "TA_SUPERVISOR" for duty in duties.get(employee.id, []))
         ]
+        acting_candidates = [candidate(employee, "acting") for employee in [*local_acting, *gsm_candidates]]
         unassigned_count = sum(
             1 for employee in circle_staff
             if base_roles.get(employee.id) and base_roles[employee.id].code in MEMBER_BASE_CODES and employee.id not in member_group
@@ -598,6 +627,8 @@ def apply_group_leaders(db: Session, group: WorkGroup, supervisor_id: int | None
     today_value = date.today().isoformat()
     members = active_group_memberships_bulk(db, [group.id], today_value)[group.id]
     member_ids = {member.employee_id for member in members}
+    if supervisor_id and supervisor_id == acting_id:
+        raise HTTPException(400, "同一人不能同时担任本组主管和代理主管")
     plan = {"formal": supervisor_id, "acting": acting_id}
     changes: dict[str, tuple[GroupLeaderAssignment | None, Employee | None]] = {}
     for leader_type, employee_id in plan.items():
@@ -610,17 +641,20 @@ def apply_group_leaders(db: Session, group: WorkGroup, supervisor_id: int | None
             person = db.get(Employee, employee_id)
             if not person or not person.is_active:
                 raise HTTPException(400, f"{label}必须是在职员工")
-            if person.attraction_id != group.attraction_id:
-                raise HTTPException(400, f"{label}必须与小组属于同一景点圈")
             if leader_type == "formal":
+                if person.attraction_id != group.attraction_id:
+                    raise HTTPException(400, "主管必须与小组属于同一景点圈")
                 if not group_supervisor_eligible(db, person.id):
                     raise HTTPException(400, "主管必须是本职主管")
                 if person.id in member_ids:
                     raise HTTPException(400, f"{person.name}是本组组员，不能担任本组主管")
-            elif not group_acting_eligible(db, person.id):
-                raise HTTPException(400, "代理主管必须是当前有代理TA主管职务的员工")
+            elif not group_acting_eligible(db, person, group.attraction_id):
+                raise HTTPException(400, "代理主管须为本圈代理TA主管，或任一景点圈账号已启用的正式GSM")
+            assignments = active_leader_assignments(db, [person.id])
+            if leader_type == "acting" and any(row.leader_type == "formal" for row in assignments):
+                raise HTTPException(400, f"{person.name}已担任小组主管，请先交接原小组")
             other = next(
-                (row for row in active_leader_assignments(db, [person.id]) if row.leader_type == leader_type and row.group_id != group.id),
+                (row for row in assignments if row.leader_type == leader_type and row.group_id != group.id),
                 None,
             )
             if other:
@@ -685,6 +719,7 @@ def group_leader_warnings(db: Session, group: WorkGroup) -> list[str]:
 @router.post("/hr/groups")
 def create_group(payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
     """New group with the circle's next letter; 主管/代理主管 are optional."""
+    reserve_writer(db)
     circle = db.get(Attraction, int(payload.get("attraction_id") or 0))
     if not circle or not circle.active or not circle.employee_circle:
         raise HTTPException(400, "请选择有效的景点圈")
@@ -706,6 +741,7 @@ def create_group(payload: dict, request: Request, db: Session = Depends(get_db),
 
 @router.post("/hr/groups/{group_id}/leaders")
 def set_group_leaders(group_id: int, payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
+    reserve_writer(db)
     group = db.get(WorkGroup, group_id)
     if not group or group.status == "closed":
         raise HTTPException(404, "小组不存在或已关闭")

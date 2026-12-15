@@ -11,6 +11,121 @@ function portalPath(path) {
 
 const esc = value => String(value ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 const pad2 = value => String(value).padStart(2, '0');
+// Square optical bounds keep thin objects and broad silhouettes at the same apparent size.
+const rotationDutyIcons = {
+  rest: {
+    ink: '#305d74', paper: '#ebf5fa', tone: '#91c3d6', viewBox: '0.17 -0.43 23.361 23.361',
+    drawing: `<path fill="var(--tone)" d="M2.9 9.5c0-.8.6-1.3 1.4-1.3h10.3c.8 0 1.4.5 1.4 1.3v2.9H2.9z"/>
+      <path d="M5 12.5v2.1m9-2.1v2.1"/>
+      <rect x="1.8" y="14.5" width="15.8" height="2.4" rx="1.1" fill="#d1aa7b"/>
+      <path d="m4.6 17.1-.9 3m10.7-3 .9 3M4.6 10h8.6" />
+      <path d="M15.3 5.2h3.3l-3.2 3h3.2m.4-5.8h2.9l-2.8 2.5h2.8" stroke-width="1.35"/>`,
+  },
+  meal: {
+    ink: '#86502e', paper: '#fdf2e4', tone: '#e9a563', viewBox: '0.61 0.01 22.78 22.78',
+    drawing: `<path d="m15.1 8.9 4.1-6.4m-1.6 6.7 4-5.8" stroke="#835934"/>
+      <path d="M5.8 7.4c-1.9-2.2 1.9-2.6.5-4.7m3.3 4.4c-1.5-1.7 1.7-2.4.7-3.9" stroke-width="1.25" stroke="#ad7950"/>
+      <path d="M2.2 10.1h19.6c-.3 5.7-3.9 9.3-9.8 9.3s-9.5-3.6-9.8-9.3Z" fill="var(--tone)"/>
+      <path d="M2.6 10.1q9.4 1.2 18.8 0" stroke="#fff4dc" stroke-width="1.1"/>
+      <path d="M8.5 20.3h7" stroke-width="1.8"/>
+      <g fill="#76462e" stroke="none">
+      <ellipse cx="9" cy="13.4" rx=".75" ry=".85" transform="rotate(-24 9 13.4)"/>
+      <circle cx="11" cy="12.7" r=".83"/>
+      <circle cx="13.2" cy="12.7" r=".83"/>
+      <ellipse cx="15" cy="13.6" rx=".75" ry=".85"/>
+      <path d="M9.7 16c.4-1 1.4-2 2.4-2s2.2 1.1 2.4 2c.2 1.3-.9 1.4-2.3.9-1.7.5-2.9.3-2.5-.9Z"/>
+      </g>`,
+  },
+  exception: {
+    ink: '#84502a', paper: '#fff4d9', tone: '#e8b965', viewBox: '0.366 0.228 24.314 24.314',
+    drawing: `<g transform="rotate(-8 11 13)">
+      <path d="M5.9 8.5V2.8h2v5.4m5.1-.4V6h2.5v2"/>
+      <rect x="4.3" y="7.9" width="13.7" height="14.1" rx="3.1" fill="var(--tone)"/>
+      <rect x="6.9" y="10.4" width="8.2" height="4.6" rx="1" fill="#f9f6de"/>
+      <path d="m8.1 12.9 1.4 0 1-1.1 1.4 2 1.1-1.1h1" stroke-width=".8"/>
+      <circle cx="8" cy="17.5" r=".95" fill="currentColor" stroke="none"/>
+      <path d="M11 17.6h3.6m-3.6 2h3.6" stroke-width="1.05"/>
+      </g>
+      <path d="m18 4 1-1.8m.9 4.1 2.2-1.1" stroke-width="1.4"/>`,
+  },
+  A1: {
+    ink: '#794252', paper: '#fbf1ef', tone: '#e7a49e', viewBox: '0.959 0.559 22.082 22.082',
+    drawing: `<path d="M8 20.8 9.1 12h5.8l1.1 8.8z" fill="var(--tone)"/>
+      <path d="M3 6.6h18l-3.3 6.2H6.3z" fill="#b8d0d5"/>
+      <path d="m4.1 6.5 3-2h10l2.9 2M12 4.1v-2m-3.4 5.1 1.1 4.9m5.4-4.9-1.1 4.9M6.8 21.1h10.4"/>
+      <path d="M10.7 16.2h2.6" stroke-width="1.1"/>`,
+  },
+  A2: {
+    ink: '#794252', paper: '#fbf1ef', tone: '#e7a49e', viewBox: '1.481 1.432 21.037 21.037',
+    drawing: `<path d="M7 7.8h10v2.4l1 2v7.7A1.5 1.5 0 0 1 16.5 21h-9A1.5 1.5 0 0 1 6 19.9v-7.7l1-2z" fill="var(--tone)"/>
+      <rect x="8.3" y="4.5" width="7.4" height="3.3" rx=".8"/>
+      <path d="M10.2 4.2V2.9h3.6v1.3M12 12.2s-2.1 2.4-2.1 3.5a2.1 2.1 0 1 0 4.2 0c0-1.2-2.1-3.5-2.1-3.5z" fill="#fff"/>`,
+  },
+  B1: {
+    ink: '#295f72', paper: '#e9f5f8', tone: '#8ac3d2', viewBox: '1.54 2.04 20.92 20.92',
+    drawing: `<path d="m3 15.8 2.4-9.2h4.7l1.2 9.2m1.4 0 1.2-9.2h4.7l2.4 9.2" fill="var(--tone)"/>
+      <circle cx="7.1" cy="16.1" r="4.1" fill="var(--tone)"/>
+      <circle cx="16.9" cy="16.1" r="4.1" fill="var(--tone)"/>
+      <path d="M10.5 10h3m-2.3 4h1.6M6.5 6.4V4.8h2.1v1.6m6.8 0V4.8h2.1v1.6M5.4 15.7q.4-1.6 1.9-1.7m7.9 1.7q.4-1.6 1.9-1.7"/>`,
+  },
+  B2: {
+    ink: '#295f72', paper: '#e9f5f8', tone: '#8ac3d2', viewBox: '1.256 1.447 21.445 21.445',
+    drawing: `<path d="M6.1 17.8c-.6-2.2 2.5-3.3 3.5-5.6 1-1.8 3.6-1.9 4.6 0s4.3 3.6 3.7 5.5c-.7 2.7-3.8 2.5-5.9 1.8-2.3.7-5 1.2-5.9-1.7Z" fill="var(--tone)"/>
+      <ellipse cx="5" cy="10.4" rx="1.5" ry="2.1" transform="rotate(-25 5 10.4)"/>
+      <ellipse cx="9.4" cy="6.9" rx="1.5" ry="2.2"/>
+      <ellipse cx="14.6" cy="6.5" rx="1.5" ry="2.2"/>
+      <ellipse cx="19" cy="10" rx="1.5" ry="2" transform="rotate(25 19 10)"/>`,
+  },
+  C1: {
+    ink: '#316457', paper: '#edf7f1', tone: '#8ac3a4', viewBox: '1.539 1.589 20.223 20.223',
+    drawing: `<path d="m3.1 7.1 16-4.1 1 3.4-16 4.1z" fill="var(--tone)"/>
+      <rect x="4" y="10.7" width="16.2" height="9.7" rx="1.7" fill="var(--tone)"/>
+      <path d="m6.7 6.2 2.8 2.9m2-4.2 2.8 2.7m2-4 2.6 2.7m-8.6 6.9 4 2.4-4 2.1z" fill="#fff"/>`,
+  },
+  C2: {
+    ink: '#316457', paper: '#edf7f1', tone: '#8ac3a4', viewBox: '1.048 1.648 20.804 20.804',
+    drawing: `<path d="M5.7 21V3.1m.2 1.5c4.5-3.7 7.9 2.7 13.2-.9l-2.3 4.5 2.3 3.6c-5.3 3.6-8.7-3-13.2.6" fill="var(--tone)"/>
+      <path d="M3.8 21h4m3.8-5.4h6.3m-4.4 2.9h5.6"/>`,
+  },
+  D1: {
+    ink: '#785528', paper: '#fcf3df', tone: '#e4b768', viewBox: '1.308 3.508 21.385 21.385',
+    drawing: `<rect x="2.8" y="8.4" width="18.4" height="6.2" rx="1" fill="var(--tone)"/>
+      <path d="m6.9 8.7-3.2 5.4m9-5.4-3.3 5.4m9.1-5.4-3.3 5.4M6.2 14.8v4.6m11.6-4.6v4.6M3.7 20h4.6m7.3 0h4.6"/>`,
+  },
+  D2: {
+    ink: '#785528', paper: '#fcf3df', tone: '#e4b768', viewBox: '0.959 1.283 22.082 22.082',
+    drawing: `<path d="M5.6 13V9.7c0-6.7 12.8-6.7 12.8-.2V13" fill="var(--tone)"/>
+      <path d="M6.1 7.4C3.2 6.3 4 3 6.2 3.5q2.2.5 2.2 2.3m7.2 0q.2-2 2.1-2.3c2.3-.4 3 2.8.2 4" fill="var(--tone)"/>
+      <rect x="2.5" y="11.1" width="19" height="8.5" rx="4.3" fill="#efd09b"/>
+      <g fill="currentColor" stroke="none">
+      <circle cx="8.4" cy="9.1" r="1"/>
+      <circle cx="15.6" cy="9.1" r="1"/>
+      <ellipse cx="6.5" cy="14.4" rx="1" ry=".78"/>
+      <ellipse cx="17.4" cy="14.4" rx="1" ry=".78"/>
+      </g>
+      <path d="M5.4 21.2q2-1.1 4.2 0m4.4 0q2-1.1 4.2 0" stroke-width="1.1"/>`,
+  },
+  E: {
+    ink: '#566370', paper: '#f2f3f3', tone: '#a8b3ba', viewBox: '0.747 -0.736 23.911 23.911',
+    drawing: `<g transform="rotate(42 12 12)">
+      <path d="M8.4 6.3h7.2V10l-1.3 2.2v8H9.7v-8L8.4 10z" fill="var(--tone)"/>
+      <path d="M8.4 8.7h7.2m-3.6 5.5v2.3m0-12.7V1.7m-3.6 2.6L6.9 2.8m8.7 1.5 1.5-1.5"/>
+      </g>`,
+  },
+};
+function rotationDutyIcon(key, sizeClass = '') {
+  if (!Object.hasOwn(rotationDutyIcons, key)) return '';
+  const { ink, paper, tone, viewBox, drawing } = rotationDutyIcons[key];
+  return `<span aria-hidden="true" class="duty-token ${sizeClass}" style="--ink:${ink};--paper:${paper};--tone:${tone}"><svg viewBox="${viewBox}" focusable="false" fill="none" stroke="currentColor" stroke-width="1.42" stroke-linecap="round" stroke-linejoin="round">${drawing}</svg></span>`;
+}
+function rotationPoolTitle(key, title) {
+  const icon = rotationDutyIcon(key);
+  return icon ? `<span class="duty-caption">${icon}${esc(title)}</span>` : esc(title);
+}
+for (const placeholder of document.querySelectorAll('[data-duty-icon]')) {
+  placeholder.outerHTML = rotationDutyIcon(placeholder.dataset.dutyIcon, 'mini-glyph');
+}
+
 function hm(minute) {
   if (minute === null || minute === undefined) return '--:--';
   const m = ((Math.floor(minute) % 1440) + 1440) % 1440;
@@ -110,6 +225,7 @@ function openingShift(p){
 }
 function plannedRestLabel(p){
   if(p.state!=='notyet')return null;
+  if(p.plannedOther)return null;
   const opening=openingShift(p)&&!p.initialPool&&!p.manualPaused&&
     !(p.absences||[]).some(a=>a.start<=p.start&&p.start<a.end);
   return p.initialPool==='rest'||opening?`${hm(p.start)} 开始休息`:null;
@@ -120,9 +236,14 @@ function restSummary(people) {
 }
 
 function opWaiting(p){return p.role==='op'&&['op','notyet'].includes(p.state);}
+function weeklyOffPeople(day){
+  const participants=new Set(day.persons.map(p=>p.pid));
+  return (day.off||[]).filter(p=>p.weeklyMark&&!participants.has(p.pid))
+    .map(p=>({...p,state:'away',rosterAway:true}));
+}
 function rosterSickPeople(day){
   const live=new Set(day.persons.map(p=>p.pid));
-  return (day.off||[]).filter(p=>!live.has(p.pid)&&/(^SL\b|病假)/i.test(p.label||''))
+  return (day.off||[]).filter(p=>!p.weeklyMark&&!live.has(p.pid)&&/(^SL\b|病假)/i.test(p.label||''))
     .map(p=>({...p,state:'sick',label:'病假',rosterSick:true}));
 }
 function sickLeaveLabel(p){
@@ -137,12 +258,16 @@ function outsideRosterDetail(p){
   const kind=outsideKind(p);
   if(kind==='病假')return sickLeaveLabel(p);
   if(kind==='不轮岗')return [...new Set([kind,p.label||p.note,p.rosterNameRemark].filter(Boolean))].join(' · ');
-  return p.away?.reason||kind||'';
+  return p.away?.reason||p.weeklyMark||kind||'';
 }
 async function rtApi(path, options = {}) {
-  const {timeoutMs=12000,preserveBoardOnForbidden=false,...fetchOptions}=options;
+  if(!receiptSessionCurrent())throw new Error('登录身份已切换');
+  const {timeoutMs=12000,preserveBoardOnForbidden=false,signal,...fetchOptions}=options;
   let res;
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if(signal?.aborted)cancel();
+  else signal?.addEventListener('abort',cancel,{once:true});
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let body;
   try {
@@ -151,6 +276,7 @@ async function rtApi(path, options = {}) {
       if (error.name !== 'SyntaxError') throw error;
     });
   } catch (_) {
+    if(signal?.aborted)throw new DOMException('查询已取消','AbortError');
     const error = new Error(RT.pendingConfirmation ? '网络连接中断，正在核实确认结果' : '网络连接失败，恢复后将重新同步');
     error.uncertain = true;
     RT.sync = 'offline';
@@ -158,7 +284,9 @@ async function rtApi(path, options = {}) {
     throw error;
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener('abort',cancel);
   }
+  if(!receiptSessionCurrent())throw new Error('登录身份已切换');
   if (res.status === 401) {
     location.href = portalPath(document.body.classList.contains('rotation-screen') ? '/login' : '/');
     throw Object.assign(new Error('请重新进入轮岗'), {status: res.status});
@@ -169,6 +297,7 @@ async function rtApi(path, options = {}) {
     const message = typeof detail === 'string' ? detail : detail?.message;
     const error = new Error(message || (res.status >= 500 ? `轮岗服务响应异常（HTTP ${res.status}）` : '操作失败，请稍后重试'));
     error.status = res.status;
+    error.detail = detail;
     error.uncertain = res.status >= 500;
     throw error;
   }
@@ -264,7 +393,7 @@ function openModal(html, bind, cancel = closeModal) {
 }
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && RT.modalOpen) cancelRotationModal(); });
 
-function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0, returnToForm } = {}) {
+function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0, returnToForm, lockWhileSubmitting = false } = {}) {
   const previousOverlay = returnToForm?.closest('.rt-overlay');
   const previousConfirmation = activeRotationConfirmation;
   const previousFocus = document.activeElement;
@@ -279,7 +408,7 @@ function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0,
     activeRotationConfirmation = previousConfirmation;
     cancelRotationModal = previousCancel;
     if (previousOverlay.contains(previousFocus)) previousFocus.focus();
-  } : closeModal;
+  } : () => { if (!lockWhileSubmitting || !ok?.disabled) closeModal(); };
   openModal(`<h3>${title}</h3><div class="modal-message">${message}</div><div class="modal-actions"><button type="button" class="secondary" data-close>取消</button><button type="button" class="${warn ? 'danger' : 'primary'}" data-ok>${esc(okText)}</button></div>`, host => {
     ok = host.querySelector('[data-ok]');
     const isCurrent = () => RT.modalOpen && host.contains(ok);
@@ -292,6 +421,8 @@ function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0,
       if (ok.disabled) return;
       clearTimeout(timer);
       ok.disabled = true;
+      const cancelButton = host.querySelector('[data-close]');
+      if (lockWhileSubmitting) cancelButton.disabled = true;
       const done = await run();
       if (!isCurrent()) return;
       if (done !== false) {
@@ -299,6 +430,7 @@ function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0,
         return;
       }
       ok.disabled = false;
+      if (lockWhileSubmitting) cancelButton.disabled = false;
       startAutoCancel();
     };
     startAutoCancel();
@@ -306,15 +438,106 @@ function confirmBox(title, message, okText, run, { warn = false, autoCancel = 0,
   if (previousOverlay) activeRotationConfirmation = previousConfirmation;
 }
 
-function formBox(title, fields, run, { warn = false, okText = '确定', onOpen = null } = {}) {
+function rotationPoolSummary(person,pool,planning){
+  if(planning&&pool==='other')return `<p>${esc(person.name)} · ${esc(person.pid)} → 其他人员</p><p class="field-hint">清除原岗位预排，到班后按正常班次安排。</p>`;
+  return `<p>${esc(person.name)} · ${esc(person.pid)} → ${esc(FORECAST_POOL_LABELS[pool])}</p>${planning?'<p class="field-hint">清除原岗位预排，按班次生效。</p>':''}`;
+}
+function rotationScheduleFields(offset,label='计划时间（留空立即生效）'){
+  return `<label>计划日期<select name="day_offset">${['本工作日','次日','后日'].map((text,i)=>`<option value="${i}" ${i===offset?'selected':''}>${text}</option>`).join('')}</select></label>
+    <label>${label}<input type="time" name="time" step="1"></label>`;
+}
+function rotationScheduleValue(form,value,offset=0){
+  const [hours,...parts]=String(value||'').split(':');
+  form.elements.day_offset.value=String(value?Math.floor(Number(hours)/24):offset);
+  form.elements.time.value=value?[pad2(Number(hours)%24),...parts].join(':'):'';
+}
+function rotationDeletePostPicker(rows,choose){
+  formBox('删除空岗',`<label>选择岗位<select name="post" required><option value="">请选择岗位</option>${rows.map(({key,post,i})=>{
+    const time=rotationPostScheduleLabel(post);
+    return `<option value="${esc(key)}">第 ${i+1} 岗 · ${esc(post.name)}${time?' · '+esc(time):''}</option>`;
+  }).join('')}</select></label>`,(values,form)=>{
+    const row=rows.find(item=>item.key===values.post);
+    if(row)choose(row,form);
+    return false;
+  },{okText:'下一步'});
+}
+function rotationConfirmDeletePost(date,line,index,post,remove,returnToForm){
+  const schedule=rotationPostScheduleLabel(post);
+  confirmBox('删除空岗',`从 ${esc(date)} 的班表删除 ${esc(line)} 线第 ${index+1} 岗「${esc(post.name)}」。${schedule?'相关安排也会取消。'+esc(schedule):''}`,
+    '确认删除',remove,{warn:true,lockWhileSubmitting:true,returnToForm});
+}
+function rotationConfirmCancelClose(post,save){
+  confirmBox('取消待撤岗',`取消 ${esc(post.name)} 的 ${esc(post.closeAt)} 撤岗计划，保留开放安排。`,'确认取消',save,{lockWhileSubmitting:true});
+}
+function rotationCancelAddNotice(post,time){
+  return `将取消 ${time} 的加岗计划和关联的撤岗时间，岗位保留。${post.occ?(post.occName||'预排人员')+' 将移回待安排区。':''}`;
+}
+function rotationTargetLabel(post,person,mode,planning=true){
+  const seven=planning&&post.seven?'（7点岗位）':'';
+  const identity=person?person.name+' · '+person.pid:'';
+  if(mode==='posts')return post.name+seven+(identity?' · '+identity:'');
+  if(mode==='exchange'&&person)return person.name+' · '+post.name+' · '+person.pid+seven;
+  return post.name+' · '+(identity||'空岗')+seven;
+}
+function rotationTargetPicker(groups,title,label,exchange,choose,pools=new Set(),names={}){
+  const {groupName='group',targetName='target',labels=new Map()}=names;
+  if(!groups.size){toast('暂无可选目标',true);return;}
+  const options=[true,false].map(pool=>{
+    const items=[...groups.keys()].filter(key=>pools.has(key)===pool).map(g=>`<option value="${esc(g)}">${esc(labels.get(g)||g)}</option>`).join('');
+    return items?`<optgroup label="${pool?'人员区域':'线路'}">${items}</optgroup>`:'';
+  }).join('');
+  formBox(title,`<p>${esc(label)}</p>
+    <label>${exchange?'区域或线路':'目标线路'}<select name="${groupName}">${options}</select></label>
+    <label>${exchange?'目标人员':'目标岗位'}<select name="${targetName}" required></select></label>`,
+    choose,{okText:'下一步',onOpen:host=>{
+      const elements=host.querySelector('form').elements;
+      const group=elements[groupName],target=elements[targetName];
+      group.onchange=()=>target.replaceChildren(new Option(exchange?'请选择人员':'请选择岗位',''),...groups.get(group.value).map(([key,label])=>new Option(label,key)));
+      group.onchange();
+    }});
+}
+
+function formBox(title, fields, run, { warn = false, okText = '确定', onOpen = null, returnToForm } = {}) {
+  const previousOverlay = returnToForm?.closest('.rt-overlay');
+  const previousFocus = document.activeElement, previousCancel = cancelRotationModal, previousConfirmation = activeRotationConfirmation;
+  let saving = false;
   openModal(`<h3>${title}</h3><form class="form-stack" data-form>${fields}<div class="modal-actions"><button type="button" class="secondary" data-close>取消</button><button type="submit" class="${warn ? 'danger' : 'primary'}">${esc(okText)}</button></div></form>`, host => {
     host.querySelector('[data-form]').onsubmit = async event => {
       event.preventDefault();
       const form = event.currentTarget;
+      if (saving || !form.isConnected) return;
       const values = Object.fromEntries(new FormData(form).entries());
-      if (await run(values, form) !== false) closeModal();
+      const controls = [...form.elements].map(element => [element, element.disabled]);
+      const button = form.querySelector('[type=submit]'), label = button.textContent;
+      saving = true;
+      try {
+        // Custom handlers inspect the submit button before their first await.
+        const pending = run(values, form);
+        if (form.isConnected) {
+          for (const [element] of controls) element.disabled = true;
+          button.textContent = '保存中…';
+          form.setAttribute('aria-busy', 'true');
+        }
+        if (await pending !== false && form.isConnected && RT.modalOpen) closeModal();
+      } catch (error) {
+        if (form.isConnected) toast(error.message || '保存失败，请重试', true);
+      } finally {
+        saving = false;
+        if (form.isConnected) {
+          for (const [element, disabled] of controls) element.disabled = disabled;
+          button.textContent = label;
+          form.removeAttribute('aria-busy');
+        }
+      }
     };
     if (onOpen) onOpen(host);
+  }, () => {
+    if (saving) return;
+    if (!previousOverlay) return closeModal();
+    document.getElementById('rtModal').replaceChildren(previousOverlay);
+    activeRotationConfirmation = previousConfirmation;
+    cancelRotationModal = previousCancel;
+    if (previousOverlay.contains(previousFocus)) previousFocus.focus();
   });
 }
 
@@ -356,9 +579,20 @@ function acceptLiveData(data) {
     Object.assign(me,data.identity||{},{capabilities:data.capabilities});
     if(changed){
       if(!me.capabilities.can_records&&typeof rotationReview!=='undefined')rotationReview.revoke();
-      if(!me.capabilities.can_records&&typeof rotationAnalytics!=='undefined')rotationAnalytics.revoke();
-      if(!me.capabilities.can_manage)tab='board';
-      if(!me.capabilities.can_operate&&RT.modalOpen)closeModal();
+      if(!me.capabilities.can_records&&typeof rotationAnalytics!=='undefined'){
+        rotationAnalytics.revoke();
+        rotationAnalytics.layout(false);
+      }
+      if(!me.capabilities.can_records&&tab==='records'){
+        if(typeof leaveRotationRecords==='function')leaveRotationRecords();
+        tab='board';
+      }
+      if(tab==='week'&&!me.capabilities.can_maintain_week){
+        clearInterval(weekUI.timer);weekUI.load++;weekUI.token='';weekUI.edits.clear();weekUI.doc=null;
+        $app.replaceChildren();
+      }
+      if(!me.capabilities.can_manage&&!(tab==='week'&&me.capabilities.can_maintain_week))tab='board';
+      if(!me.capabilities.can_operate&&RT.modalOpen&&tab!=='week')closeModal();
       renderWho();renderTabs();
     }
   }
@@ -418,6 +652,13 @@ function storePendingConfirmation(value) {
   renderSyncStatus();
 }
 
+function showDepartureReceipt(receipt) {
+  const content=RotationTaskPresentation.departureReceipt(receipt);
+  if(!content)return false;
+  openModal(`<h3>已确认上岗</h3>${content}<div class="modal-actions"><button type="button" class="primary" data-close>关闭</button></div>`);
+  return true;
+}
+
 async function checkPendingConfirmation() {
   if (!RT.pendingConfirmation || RT.submitting || RT.checkingConfirmation) return;
   if (screenRotation && RT.data?.day?.readOnly) {
@@ -440,7 +681,7 @@ async function checkPendingConfirmation() {
     const api = screenRotation ? rotationScreenApi : '/api/rotation-board';
     const out = await rtApi(`${api}/confirmation?token=${encodeURIComponent(pending.token)}&date=${encodeURIComponent(pending.date)}`);
     storePendingConfirmation(null);
-    toast(out.result?.status==='waiting'?'已核实本人安排确认，仍在等待同行人':out.result?.status==='superseded'?'此前同行安排已调整，请查看最新任务':out.confirmed ? '已核实：确认成功，画面已同步' : '本次未确认，请查看最新安排后重新确认', !out.confirmed);
+    if(!showDepartureReceipt(out.result))toast(out.result?.status==='waiting'?'已核实本人安排确认，仍在等待同行人':out.result?.status==='superseded'?'此前同行安排已调整，请查看最新任务':out.confirmed ? '已核实：确认成功，画面已同步' : '本次未确认，请查看最新安排后重新确认', !out.confirmed);
     await RT.load();
   } catch (_) { /* Keep unresolved operations blocked until connectivity returns. */ }
   finally { RT.checkingConfirmation = false; }
@@ -469,7 +710,9 @@ function confirmRotation(p, action, path) {
   const token = p.confirmationTokens?.[action];
   if (!token) { toast('任务已变化，请等待最新画面', true); scheduleLoad(); return; }
   if (action === 'depart' && !canDepartNow(p, nowMin())) { toast('休息未结束或还没到出发时间', true); return; }
-  let text = action === 'depart' ? assignmentDescription(p.assign) : '请确认本人已到达休息室，系统将安排休息、吃饭或结束轮岗。';
+  const toMeal = action === 'rest_to_meal';
+  let text = toMeal ? `<p>${esc(p.name)} · 已休息的时间计入本次餐休。</p>`
+    : action === 'depart' ? assignmentDescription(p.assign) : '请确认本人已到达休息室，系统将安排休息、吃饭或结束轮岗。';
   if(action==='depart'){
     const routes=p.departureRoutes||[];
     const live=p.task?` data-departure-person="${esc(p.pid)}" data-departure-token="${esc(token)}" aria-live="polite"`:'';
@@ -481,8 +724,8 @@ function confirmRotation(p, action, path) {
     const choices=p.mealOptions?.canChoose?`<fieldset class="rt-meal-choice"><legend>本次选择</legend><label><input type="radio" name="rtMealChoice" value="rest" checked>去休息</label><label><input type="radio" name="rtMealChoice" value="meal">去吃饭</label></fieldset><p class="field-hint">${esc(p.mealOptions.reserveText||`轮岗储备 ${p.mealOptions.supply}人 / ${p.mealOptions.lines}条线`)}，提交时再次核对。</p>`:p.mealOptions?.forced?'<p>已到原有强制饭点，本次安排吃饭。</p>':'';
     if(choices)text+=`<div data-rt-arrival-meals ${step.checkArrival&&step.outcome!==null?'hidden':''}>${choices}</div>`;
   }
-  confirmBox(`${esc(p.name)} · ${action === 'depart' ? '去轮岗' : '到达休息室'}`, text,
-    action === 'depart' ? '确认去轮岗' : '确认已到达', async () => {
+  const title = toMeal ? '确认转入吃饭区' : `${esc(p.name)} · ${action === 'depart' ? '去轮岗' : '到达休息室'}`;
+  confirmBox(title, text, toMeal ? '确认移动' : action === 'depart' ? '确认去轮岗' : '确认已到达', async () => {
       if (RT.data?.clock.date !== date) { toast('轮岗日期已变化，请重新确认', true); return true; }
       if (confirmationBlocked()) { toast('当前连接不可用，请稍后确认', true); return false; }
       RT.submitting = true;
@@ -511,11 +754,12 @@ function confirmRotation(p, action, path) {
       RT.submitting = false;
       if (activeRotationConfirmation === step) activeRotationConfirmation = null;
       storePendingConfirmation(null);
-      toast(out.duplicate ? '已确认，无需重复操作' : action === 'depart' ? `已进 ${out.result.line} 线 · ${out.result.post}` : '已确认到达休息室');
+      const success = toMeal ? '已转入吃饭区' : action === 'depart' ? `已进 ${out.result.line} 线 · ${out.result.post}` : '已确认到达休息室';
+      toast(out.duplicate ? '已确认，无需重复操作' : success);
       // The mutation succeeded even if the subsequent view refresh fails.
       try { await RT.load(); } catch (_) { toast('确认成功，等待画面恢复同步'); }
       return true;
-    }, {autoCancel: 8000});
+    }, {autoCancel: toMeal ? 0 : 8000, lockWhileSubmitting: toMeal});
   activeRotationConfirmation = step;
 }
 
@@ -530,12 +774,38 @@ function scheduleLoad() {
   });
 }
 
+const receiptSession=document.body?.dataset?.receiptSession;
+let receiptSessionChanged=false;
+function receiptSessionCurrent(){
+  if(receiptSession===undefined)return true;
+  if(receiptSessionChanged)return false;
+  const marker=RotationTaskPresentation.sessionMarker();
+  if(marker===receiptSession)return true;
+  receiptSessionChanged=true;
+  RT.data=null;
+  document.getElementById('rtApp')?.replaceChildren();
+  document.getElementById('rtModal')?.replaceChildren();
+  location.reload();
+  return false;
+}
+if(receiptSession!==undefined){
+  if(window.BroadcastChannel){
+    const notice=new BroadcastChannel('rotation-session-change');
+    notice.onmessage=receiptSessionCurrent;
+  }
+  window.cookieStore?.addEventListener('change',receiptSessionCurrent);
+  for(const event of ['pageshow','focus','storage'])window.addEventListener(event,receiptSessionCurrent);
+  document.addEventListener('visibilitychange',receiptSessionCurrent);
+  // Also covers browsers that do not deliver cookie events for a replaced cookie.
+  setInterval(receiptSessionCurrent,500);
+}
 function connectLive() {
   let poll = null;
   try { RT.pendingConfirmation = JSON.parse(sessionStorage.getItem(formalRotation?'formalRotation.pendingConfirmation':'rotation.pendingConfirmation') || 'null'); } catch (_) { /* No persisted request. */ }
-  const startPolling = () => { if (!poll) poll = setInterval(scheduleLoad, 5000); };
+  const pollVisible = () => { if (!document.hidden && !RT.loading) scheduleLoad(); };
+  const startPolling = () => { if (!poll) poll = setInterval(pollVisible, 5000); };
   if (!window.EventSource) { RT.sync = 'polling'; startPolling(); renderSyncStatus(); checkPendingConfirmation(); return; }
-  const stream = screenRotation ? `${rotationScreenApi}/stream` : '/api/rotation-board/stream';
+  const stream = screenRotation ? `${rotationScreenApi}/stream` : `/api/rotation-board/stream${personalRotation?'?personal=1':''}`;
   const source = new EventSource(portalPath(stream));
   source.onopen = () => {
     // Discard reads started before reconnect, even if their old version is higher.
@@ -545,17 +815,68 @@ function connectLive() {
     renderSyncStatus();
     scheduleLoad();
   };
-  source.onmessage = () => { RT.sync = 'live'; scheduleLoad(); if (poll) { clearInterval(poll); poll = null; } };
+  source.onmessage = event => {
+    RT.sync = 'live';
+    const version = Number(event.data);
+    // Personal streams use epoch:personVersion; board/screen versions are global.
+    if (!Number.isFinite(version) || !RT.data || version > Number(RT.data.version)) scheduleLoad();
+    if (poll) { clearInterval(poll); poll = null; }
+  };
   source.onerror = () => { RT.sync = 'offline'; renderSyncStatus(); startPolling(); };
   // Check the channel and request result even when no employee changes state.
-  setInterval(scheduleLoad, 15000);
+  setInterval(pollVisible, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleLoad(); });
   window.addEventListener('online', scheduleLoad);
   window.addEventListener('offline', () => { RT.sync = 'offline'; renderSyncStatus(); });
 }
 
+// A wheel scroll between pointerdown and dragstart can put a different card under the mouse.
+let rotationMousePress=null;
+function scrollRotationEdge(y){
+  const edge=52;
+  const distance=y<edge?y-edge:Math.max(0,y-(innerHeight-edge));
+  if(!distance)return false;
+  const previous=window.scrollY;
+  window.scrollBy({top:Math.sign(distance)*Math.ceil(Math.abs(distance)/3),behavior:'instant'});
+  return window.scrollY!==previous;
+}
+function rotationDragSource(element){
+  if(!element)return null;
+  if(element.matches('[data-daily-person],[data-daily-post]'))return dailyDragSource(element);
+  return forecastDragSource(element);
+}
+function rotationDragSourceAtStart(event,element){
+  const press=rotationMousePress;
+  rotationMousePress=null;
+  if(!press)return rotationDragSource(element);
+  if(press.source&&press.element!==element&&press.element.isConnected){
+    event.dataTransfer.setDragImage(press.element,0,0);
+  }
+  return press.source;
+}
+function clearRotationMousePress(event){
+  if(event.pointerType!=='mouse')return;
+  const press=rotationMousePress;
+  rotationMousePress=null;
+  // Scrolling before the first mousemove can suppress the browser's native dragstart.
+  if(event.type!=='pointerup'||press?.source?.kind!=='daily'||!press.element.isConnected||
+     Math.hypot(event.clientX-press.x,event.clientY-press.y)<=12)return;
+  const pool=event.target.closest?.('[data-daily-return],[data-daily-pool]');
+  if(pool)return dailyDropSource(press.source,'pool:'+(pool.dataset.dailyPool||'unseat'));
+  const target=event.target.closest?.('[data-daily-slot]');
+  if(target&&press.source.key!==target.dataset.dailySlot)dailyDropSource(press.source,target.dataset.dailySlot);
+}
+window.addEventListener('pointerup',clearRotationMousePress,true);
+window.addEventListener('pointercancel',clearRotationMousePress,true);
+window.addEventListener('blur',()=>{rotationMousePress=null;});
+
 // 手指按下期间不重绘，避免刷新吞掉点击。
-document.addEventListener('pointerdown', () => { RT.pressing = true; }, true);
+document.addEventListener('pointerdown',event=>{
+  RT.pressing=true;
+  if(event.pointerType!=='mouse'||event.button!==0)return;
+  const element=event.target.closest?.('[data-f-post],[data-f-drag],[data-daily-person],[data-daily-post]');
+  rotationMousePress={element,source:rotationDragSource(element),x:event.clientX,y:event.clientY};
+},true);
 document.addEventListener('pointerup', () => { setTimeout(() => { RT.pressing = false; }, 150); }, true);
 document.addEventListener('pointercancel', () => { RT.pressing = false; }, true);
 
@@ -638,8 +959,84 @@ function rotationSevenBadge(person, planned = false){
   return (planned || flags.includes('7点岗')) && !flags.includes('推7点下来')
     ? '<span class="rt-badge p7">7点</span>' : '';
 }
+async function rotationSaveError(error,reload,owner){
+  const conflict=error.status===409;
+  const needsRead=!owner||(!owner.querySelector('form')&&(!error.status||error.status>=500));
+  if(!conflict&&!needsRead){
+    toast(error.message,true);
+    return false;
+  }
+  if(owner?.isConnected)closeModal();
+  toast(error.message+(conflict?'，请按最新安排重新选择':'，请核对最新安排'),true);
+  try{await reload();}catch(refreshError){toast(refreshError.message,true);}
+  return false;
+}
+function rotationDropAllowed(posts,sourcePool,targetPool,planning){
+  if(targetPool&&sourcePool===targetPool&&(planning||targetPool==='other'))return false;
+  if(posts.some(p=>p?.draftHold||p?.plannedHold||p?.hold)){
+    toast('岗位不可调整，请先检查定岗状态',true);
+    return false;
+  }
+  return true;
+}
+function rotationSevenReminder(posts){
+  const names=posts.filter(p=>p?.seven).map(p=>esc(p.name));
+  return names.length?`<p class="field-hint" role="status">提醒：${names.join('、')}为7点岗位，按实际班次生效，不提前计时。</p>`:'';
+}
+function pendingCloseTime(post){
+  return post?.closedAuto?null:post?.closeAt;
+}
+function rotationPostScheduleLabel(post){
+  const add=pendingAddTime(post);
+  return [post.openExpired?'加岗已失效':post.openingStatus?'等待接替':add?'待加 '+add:'',
+    pendingCloseTime(post)?post.closeAt+' 撤':''].filter(Boolean).join(' · ');
+}
+const ROTATION_DAY_ROLES={rotation:'轮岗',op:'OP',excluded:'不轮岗'};
+function rotationRoleEditor(person,send){
+  const roles=ROTATION_DAY_ROLES,pid=person.pid;
+  formBox('修改当日角色',`<label>角色<select name="role">${Object.entries(roles).map(([value,label])=>`<option value="${value}" ${person.role===value?'selected':''}>${label}</option>`).join('')}</select></label><p class="field-hint">改为 OP 或不轮岗时，原岗位预排会清除。</p>`,values=>send({action:'draft_role',pid,role:values.role}),{okText:'保存角色'});
+}
+function rotationPlanPerson(person,post,editable){
+  const held=!!(post?.draftHold||post?.plannedHold||post?.hold||post?.mode101);
+  const assigned=!!post&&editable;
+  return {
+    movable:editable&&!held&&person.role==='rotation',
+    unseat:assigned&&!held,
+    hold:assigned&&!held&&post.open&&!post.closeAt,
+    pool:outsideKind(person)==='病假'?'rest':'pending'
+  };
+}
+function rotationConfirmUnseat(person,key,kind,send){
+  confirmBox('移回待安排区',`清除 ${esc(person.name)} · ${esc(person.pid)} 的当日岗位预排。`,'确认移除',
+    ()=>send({action:'draft_set',kind,key,pid:''}),{lockWhileSubmitting:true});
+}
+function rotationPostButtons({daily,post,person,pending,hold,canHold,swap,structural,closing=false}){
+  const locked=hold||post.hold||post.mode101;
+  const items=[];
+  const add=(draft,board,label,style='secondary')=>{
+    items.push(`<button type="button" class="${style}" data-${daily?draft:'f-'+board}>${label}</button>`);
+  };
+  add('daily-name','rename-post','修改岗位名称');
+  if(!locked&&swap)add('swap-post','swap-post','交换岗位');
+  if(person)add('daily-open-person','open-person','人员操作');
+  if(canHold)add('daily-hold','plan-hold',hold?'取消预予定岗':'设置持续定岗');
+  if(structural){
+    add('daily-create-post','create-post','新建岗位');
+    if(!person&&post.canDeletePost)add('daily-delete-post','delete-post','删除空岗','danger');
+  }
+  if(!locked&&!closing){
+    if(pending){
+      add('daily-open','edit-add','修改加岗时间');
+      add('daily-close','plan-close','设置撤岗时间');
+      add('cancel-add','schedule-post','取消待加岗','danger');
+    }else if(post.open)add('daily-close','schedule-post',daily||pendingCloseTime(post)?'撤岗 / 修改撤岗时间':'撤岗','danger');
+    else add('daily-open','schedule-post',daily?'加岗':'顺推加岗','primary');
+    if(pendingCloseTime(post))add('daily-cancel-close','cancel-close','取消待撤岗');
+  }
+  return items.join('');
+}
 function pendingAddTime(post){
-  return !post.openExpired&&!post.open&&!post.opened&&post.openAt?post.openAt:null;
+  return post.scheduledOpening!==false&&!post.openExpired&&!post.open&&!post.opened&&post.openAt?post.openAt:null;
 }
 function rotationLineCollapsed(line){
   return line.id==='E'&&!line.active;
@@ -658,15 +1055,16 @@ function lineCard(L, n, ops, view = {}) {
     if(daily){
       cls+=' rt-daily-slot'+(!x.open?' closed':'');
       const key=L.id+'#'+i,p=lookup(x.occ);
-      const label=view.editable?`<button type="button" class="rt-pn rt-daily-post" data-daily-rename="${esc(key)}" ${editable?`draggable="true" data-daily-post="${esc(key)}"`:''} aria-label="${esc(x.name)}，双击改名${editable?'，拖拽交换岗位':''}">${esc(x.name)}</button>`:`<span class="rt-pn">${esc(x.name)}</span>`;
+      const label=view.editable?`<button type="button" class="rt-pn rt-daily-post" data-daily-rename="${esc(key)}" ${editable?`draggable="true" data-daily-post="${esc(key)}"`:''} aria-label="${esc(x.name)}，岗位操作">${esc(x.name)}</button>`:`<span class="rt-pn">${esc(x.name)}</span>`;
       const plannedSeven=p?.start===420&&!p.sevenReplaced;
-      const addTime=pendingAddTime(x),who=p?.name||(addTime?`${addTime} 加岗`:'空岗');
-      const personName=esc(who)+(p?.state==='onpost'?rotationPostEntryTime(p):'')+rotationPostShiftEnd(p)+rotationSevenBadge(p,plannedSeven);
-      const person=editable?`<button type="button" class="rt-who-name rt-daily-person" draggable="true" data-daily-person="${esc(key)}" aria-label="${esc(who)}，岗位操作" aria-haspopup="dialog">${personName}</button>`:`<span class="rt-who-name">${personName}</span>`;
-      let status=x.open?(p?'预排':'空岗'):p?'预排 · 未开岗':'未开岗';
+      const schedule=rotationPostScheduleLabel(x);
+      let status=x.open?(p?'预排':'空岗'):p?'预排 · 未开岗':'';
       if(draftPosts?.[i]?.draftHold)status='预予定岗';
-      else if(editable&&x.closeAt)status=`${esc(x.closeAt)} 撤`;
-      else if(addTime)status=p?`待加 ${esc(addTime)}`:'待加';
+      else if(schedule){cls+=' rt-has-plan-time';status=esc(schedule);}
+      else if(!x.open)cls+=p?' rt-unopened':' rt-unopened rt-unassigned';
+      const who=p?.name||(status?'空岗':'未开岗');
+      const personName=esc(who)+(p?.state==='onpost'?rotationPostEntryTime(p):'')+rotationPostShiftEnd(p)+rotationSevenBadge(p,plannedSeven);
+      const person=view.editable?`<button type="button" class="rt-who-name rt-daily-person" draggable="${!!p&&!x.plannedHold}" data-daily-person="${esc(key)}" aria-label="${esc(who)}，${p?'人员操作':'岗位操作'}" aria-haspopup="dialog">${personName}</button>`:`<span class="rt-who-name">${personName}</span>`;
       return rotationPostRow(cls,editable?` data-daily-slot="${esc(key)}"`:'',label,person,status);
     }
     if (!L.active) { cls += ' closed'; who = '待命'; }
@@ -690,7 +1088,13 @@ function lineCard(L, n, ops, view = {}) {
   }).join('');
   const occupied = L.posts.filter(x => x.open && x.occ).length;
   const opened = L.posts.filter(x => x.open).length;
-  const head = daily&&view.editable ? ` data-daily-line="${esc(L.id)}" tabindex="0" role="button" aria-label="${esc(L.id)}线预排${L.standby?'启用':'停用'}" title="点击或右键设置线路预排"` : '';
+  const head = daily&&view.editable ? ` data-daily-line="${esc(L.id)}" tabindex="0" role="button" aria-label="${esc(L.id)}线预排操作" title="点击或右键设置线路预排"` : '';
   const status = collapsed?'未开线':daily?`${opened}/${L.posts.length} 岗`:L.active?`${occupied}/${opened} 岗`:'待命线';
-  return `<div class="rt-line${L.active ? '' : ' off'}${collapsed?' is-collapsed':''}"><div class="rt-line-head g-${esc(L.group || '')}"${head}><span class="rt-lid">${esc(L.id)}</span><span>${status}</span></div>${rows}</div>`;
+  if(head&&!collapsed){
+    return `<div class="rt-line${L.active?'':' off'}"><div class="rt-line-head rt-phone-line-head g-${esc(L.group||'')}">
+      <div class="rt-phone-line-menu"${head}><span class="rt-lid">${rotationDutyIcon(L.id,'line-glyph')}${esc(L.id)}</span><span>${status}</span></div>
+      <button type="button" class="rt-phone-line-toggle" data-daily-toggle="${esc(L.id)}" aria-label="${esc(L.id)}线展开或收起" hidden></button>
+    </div>${rows}</div>`;
+  }
+  return `<div class="rt-line${L.active ? '' : ' off'}${collapsed?' is-collapsed':''}"><div class="rt-line-head g-${esc(L.group || '')}"${head}><span class="rt-lid">${rotationDutyIcon(L.id, 'line-glyph')}${esc(L.id)}</span><span>${status}</span></div>${rows}</div>`;
 }

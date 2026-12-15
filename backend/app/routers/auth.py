@@ -17,6 +17,7 @@ from app.services.organization import (
     direct_member_ids,
     groups_assigned_to,
 )
+from app.admin_policy import session_fields
 from app.services.identity import role_at
 from app.services.audit import write_audit
 from app.changelog import RELEASES, recorded_version_count, visible_releases
@@ -24,7 +25,7 @@ from app.version import APP_VERSION
 from app.security import password_policy_error, request_is_https
 from app.http_utils import client_ip
 from app.organization_queries import group_display_metadata_bulk
-from app.rotation.access import find_screen_account, rotation_login
+from app.rotation.access import find_screen_account, revoke_screen_session, rotation_login
 from app.routers.rotation_board import can_enter as can_enter_formal_rotation
 from app.services.avatars import own_avatar
 from app.warehouse.access import can_access as can_enter_warehouse
@@ -38,7 +39,7 @@ def user_payload(db: Session, user: V2User) -> dict:
         return {'id':user.id,'name':user.name,'employee_no':user.employee.employee_no,
                 'attraction_name':user.employee.attraction.name,'rotation_entry':True,
                 'rotation_temporary':True,'must_change_password':False,'permissions':[]}
-    from app.announcements import grant_config, summary as announcement_summary
+    from app.announcements import grant_config, committed_summary as announcement_summary
     announcement_access = grant_config(db, user.id)
     announcement_counts = announcement_summary(db, user)
     leader = current_leader_for_employee(db, user.id)
@@ -73,6 +74,7 @@ def user_payload(db: Session, user: V2User) -> dict:
             }
             for row in led
         ],
+        **session_fields(user),
         "permissions": sorted(user.permissions),
         "announcement_publisher": bool(announcement_access["circles"] or announcement_access["projects"]),
         "announcement_counts": announcement_counts,
@@ -109,7 +111,7 @@ def login(payload: dict, request: Request, response: Response, db: Session = Dep
     elif account:
         from app.rotation.participation import account_issues
         from app.rotation.temporary import TemporaryMember, login as temporary_login
-        if account_issues(db,account.employee)[0]:
+        if account_issues(db,account.employee,rotation=False)[0]:
             member=db.query(TemporaryMember).filter_by(employee_no=account.employee.employee_no).first()
             if member:return temporary_login(db,request,response,member,password)
     if account and account.enabled:
@@ -145,6 +147,7 @@ def login(payload: dict, request: Request, response: Response, db: Session = Dep
         )
     )
     write_audit(db, employee, "登录", "user_account", account.id, ip_address=client_ip(request))
+    revoke_screen_session(db, request, response)
     db.commit()
     from app.rotation.temporary import COOKIE
     response.delete_cookie(COOKIE,secure=request_is_https(request),httponly=True,samesite='lax')
@@ -162,15 +165,15 @@ def login(payload: dict, request: Request, response: Response, db: Session = Dep
 @router.post("/logout")
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     from app.rotation.temporary import TemporarySession, COOKIE
+    revoke_screen_session(db, request, response)
     temporary_raw=request.cookies.get(COOKIE)
     if temporary_raw:
         db.query(TemporarySession).filter_by(token_hash=token_hash(temporary_raw)).delete(synchronize_session=False)
-        db.commit()
     response.delete_cookie(COOKIE,secure=request_is_https(request),httponly=True,samesite='lax')
     raw_token = request.cookies.get("rc_v2_session")
     if raw_token:
         db.query(UserSession).filter(UserSession.token_hash == token_hash(raw_token)).delete(synchronize_session=False)
-        db.commit()
+    db.commit()
     response.delete_cookie("rc_v2_session", secure=request_is_https(request), httponly=True, samesite="lax")
     return {"ok": True}
 

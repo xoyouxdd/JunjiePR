@@ -119,6 +119,34 @@ def selected(result, employee_id):
     return next(r for r in result['rows'] if r['employee_id'] == employee_id)
 
 
+def test_supervisor_drilldown_matches_counts_and_scope(fixture):
+    client, data = fixture
+    signer = data['people']['gsm']
+    for filters in (
+        {'population': 'all'},
+        {'population': 'supervisor', 'attraction_id': data['circles'][0], 'keyword': data['numbers']['gsm']},
+        {'population': 'all', 'subtype_id': data['types']['COURTESY']},
+    ):
+        row = selected(payload(fixture, **filters), signer)
+        result = client.get('/api/pr-rankings', params={**BASE, 'category':'gsm_leader', **filters,
+                                                      'supervisor_details_for':signer})
+        assert result.status_code == 200, result.text
+        records = result.json()['records']
+        assert len(records) == row['supervisor_count'] == 2
+        assert row['count'] == (2 if filters['population'] == 'supervisor' else 5)
+        assert {item['id'] for item in records} == {data['records']['gsm_lead'], data['records']['gsm_tagsm_recipient']}
+        assert all(item['date'] == DAY and item['score'] == 1.5 and item['employee_no'] for item in records)
+        assert {item['content'] for item in records} == {'gsm_lead', 'gsm_tagsm_recipient'}
+    assert selected(payload(fixture, population='frontline'), signer)['supervisor_count'] == 0
+    login(client, 'HR-HEAT')
+    try:
+        for scope in ('frontline', 'all', 'supervisor'):
+            assert client.get('/api/pr-rankings', params={**BASE, 'category':'gsm_leader',
+                              'population':scope, 'supervisor_details_for':signer}).status_code == 403
+    finally:
+        login(client)
+
+
 @pytest.mark.parametrize('viewer', ['GSMTEST01', 'AMTEST01', 'OMTEST01'])
 def test_am_om_issuers_are_visible_to_management_and_exported(fixture, viewer):
     c, d = fixture

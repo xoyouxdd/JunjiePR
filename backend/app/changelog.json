@@ -1,4 +1,53 @@
 [
+  {"version": "2026.12.15.1", "date": "2026-12-15", "status": "candidate", "items": [
+    {"summary": "轮岗预排与开班前调整", "detail": "每日班表与开班前看板同步人员、岗位和定时开撤岗安排。更新排班与移岗的冲突检查，并保留休息结束后的完整上岗确认窗口。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
+  {"version": "2026.12.14.1", "date": "2026-12-14", "status": "candidate", "items": [
+    {"summary": "轮岗开班与岗位历史", "detail": "更新开班安排。具备权限的人员可按岗位查看历史并导出 PDF。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "额外管理员与权限委派", "detail": "最高管理员可设置额外管理员账号，并按职责委派权限。", "audiences": ["SYSTEM_ADMIN"], "permissions": ["SYSTEM_ADMIN"]}
+  ]},
+  {"version": "2026.12.11.1", "date": "2026-12-11", "status": "candidate", "items": [
+    {"summary": "个人中心返回导航优化", "detail": "优化个人中心与记录详情之间的返回路径，保留进入详情前的页面位置。使用景点圈主题时，个人积点卡会随景点圈切换配色。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
+    {"summary": "警告升级与撤回", "detail": "最高管理员可在原工单中核对前次警告并办理符合条件的升级或撤回。", "audiences": ["SYSTEM_ADMIN"], "permissions": ["SYSTEM_ADMIN", "ARCHIVED_SCORE_CORRECT"]}
+  ]},
+  {"version": "2026.12.10.1", "date": "2026-12-10", "status": "candidate", "items": [
+    {"summary": "轮岗现场标记、晚班与上岗确认", "detail": "看板和大屏同步显示当天的未休饭与出圈标记。晚班按当日班次核定。上岗确认与管理查询使用独立的并发额度。修复从轮岗待办退出时登录页可能被重复刷新的问题。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
+  {"version": "2026.12.09.1", "date": "2026-12-09", "status": "candidate", "items": [
+    {"summary": "轮岗批量排岗与移线调整", "detail": "普通班次改为班前 1 分钟截止签到并批量排岗。带岗移线时按目标线路状态处理人员和计划，大屏更新平板布局。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
+  {"version": "2026.12.07.1", "date": "2026-12-07", "status": "candidate", "items": [
+    {"summary": "轮岗待办刷新与看板操作", "detail": "按个人订阅轮岗待办变化，减少无关刷新。优化休息区排序、岗位操作入口和大屏平板布局。修复部分浏览器填写定时撤岗时间后首次点击确定未提交的问题。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
+  {"version": "2026.12.06.3", "date": "2026-12-06", "status": "candidate", "items": [
+    {"summary": "轮岗上岗前核对路线", "detail": "看板、大屏和个人待办先显示预计路线。确认前若路线变化，系统会显示新路线并请操作者重新确认。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "声明升级审核更正类型", "detail": "具备权限的 GSM 可在待审核工单中更正第二张声明的类型。提交前核对原配对，避免重复计分。", "audiences": ["GSM"], "permissions": ["DEDUCTION_ALL"]}
+  ]},
+  {"version": "2026.12.06.2", "date": "2026-12-06", "status": "candidate", "items": [
+    {"summary": "轮岗上岗回执与早班安排", "detail": "确认上岗后显示实际执行的岗位，路线有变化时会提示。员工可填写超时原因，负责人可处理异常。早班 OP 编号和 TR 安排按当日班表核定。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
+  {"version": "2026.12.06.1", "date": "2026-12-06", "status": "candidate", "items": [
+    {"summary": "轮岗周班表与大屏更新", "detail": "具备资格的账号可维护周班表，按工作日核对并发布调整。轮岗大屏优化平板布局。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "历史积点补录入口调整", "detail": "最高管理员可查找员工、核对当前积点后逐人补录。", "audiences": ["SYSTEM_ADMIN"], "permissions": ["SYSTEM_ADMIN"]}
+  ]},
+  {"version": "2026.12.04.1", "date": "2026-12-04", "status": "candidate", "items": [
+    {"summary": "游客来信开信效果", "detail": "首次打开未读来信默认自动播放 1.2 秒开信动画，已读来信直接显示正文。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
+    {"summary": "HR月报工作台升级", "detail": "新增六页会议简报，支持逐页预览、保存草稿和恢复导出。选定范围完成月结后可归档报告数据，并按归档版本制作及导出PPTX。", "audiences": ["GSM", "AM", "OM", "SYSTEM_ADMIN"], "permissions": ["HR_MONTHLY_REPORT"]}
+  ]},
+  {"version": "2026.12.03.1", "date": "2026-12-03", "status": "candidate", "items": [
+    {"summary": "扣分生效日选择与更正", "detail": "符合权限的登记人可核对原事件日期和扣分生效日，在允许的月份办理日期更正。", "audiences": ["SUPERVISOR", "GSM"]},
+    {"summary": "月度认可率与 STA 统计", "detail": "有权查看统计的账号可核对当月已确认认可条数、参与统计人数及计算结果。", "audiences": ["GSM", "TA_GSM", "AM", "OM", "SYSTEM_ADMIN"], "permissions": ["DATA_VIEW", "DATA_EXPORT"]}
+  ]},
+  {"version": "2026.12.02.1", "date": "2026-12-02", "status": "candidate", "items": [
+    {"summary": "季度效率加分支持选择计入月份", "detail": "季度与计入月份可独立选择。GSM 和代理 GSM 可在入账前保存计入月份，已提交文件和仍适用的异常处理决定可继续使用。", "audiences": ["SUPERVISOR", "GSM", "TA_GSM"]}
+  ]},
+  {"version": "2026.12.01.1", "date": "2026-12-01", "status": "candidate", "items": [
+    {"summary": "轮岗待办与看板同步", "detail": "统一员工待办、轮岗看板和休息室大屏的刷新，完善断线恢复、跨端预排和并发操作核对，并在每日班表刷新时保留班次分组的展开状态。", "audiences": ["CM", "TR", "SUPERVISOR", "TA_SUPERVISOR", "GSM", "TA_GSM"]},
+    {"summary": "季度效率加分", "detail": "主管可处理一线入口的共享文件。具备权限的 GSM 可核对适用人员和分值，并确认入账。", "audiences": ["SUPERVISOR", "GSM", "TA_GSM"]},
+    {"summary": "员工工号与账号变更核对", "detail": "在权限范围内预览和办理员工工号转换，查询变更记录，并撤销符合条件的变更。", "audiences": ["HR_CIRCLE", "SYSTEM_ADMIN"], "permissions": ["HR_MANAGE"]},
+    {"summary": "景点数据归档统计", "detail": "按停用及归档时间标记员工，当月归档人员可查明细。月结保留当时适用的统计口径。成绩页同时首次加载同一月份时，可正常显示全勤分。", "audiences": ["TA_GSM", "GSM", "AM", "OM", "HR_CIRCLE", "SYSTEM_ADMIN"], "permissions": ["DATA_VIEW"]},
+    {"summary": "公告修订提示", "detail": "查看有权阅读的更新版本时，可核对变动的内容、图片和附件。登录后的版本公告可在切换页面时继续加载。", "audiences": ["all"]}
+  ]},
   {"version": "2026.11.30.1", "date": "2026-11-30", "status": "candidate", "items": [
     {"summary": "游客来信与奖励", "detail": "在职演职人员可阅读、点赞和收藏游客来信。符合条件的获奖人员可从待办抽取奖励并查看领取记录。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},
     {"summary": "一番赏与积分竞拍模板", "detail": "活动中心新增一番赏和积分竞拍模板。竞拍按奖项配置参与范围和出价规则，并记录结算和领取结果。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM"]},

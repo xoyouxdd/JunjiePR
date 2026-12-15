@@ -8,7 +8,9 @@ import { opt } from './records.js';
 import { app, state } from './state.js';
 import { toast } from './toast.js';
 import { avatarMarkup, bindDirectoryAvatars } from './avatars.js';
+import { bindEmployeeAccountChanges, employeeAccountChangesPanel, reviewNewEmployee } from './hr-account-changes.js';
 
+import {bindGrant,granted} from './admin-accounts.js';
 const HR_DUTY_ROLE_CODES=['TA_SUPERVISOR','TA_GSM'];
 
 // 本职可叠加的代理职务：CM/TR → TA主管，主管 → TA GSM。
@@ -66,7 +68,7 @@ function hrStatusCell(employee){
   return '在职';
 }
 
-function hrEditable(employee){return !employee.account_deleted_at&&state.options.roles.some(role=>role.code===employee.role_code);}
+function hrEditable(employee){return employee.base_role_code!=='ADMIN'&&['edit','status','delete','groups'].some(granted)&&!employee.account_deleted_at&&state.options.roles.some(role=>role.code===employee.role_code);}
 
 function hrPersonHead(groupLabel){return `<div class="hr-person-row hr-person-head" aria-hidden="true"><span>员工</span><span>角色</span><span>Type／身份标识</span><span>${groupLabel}</span><span>状态</span><span></span></div>`;}
 
@@ -123,7 +125,7 @@ function hrEditEmployee(employee,organization){const page=captureViewContext();
   const originalBase=legacy?'':employee.base_role_code;
   const roleName=code=>(state.options.roles.find(role=>role.code===code)||{}).name||code;
   const account=employee.account_deleted_at?`<span class="badge danger" title="${esc(employee.account_deletion_reason||'员工与业务档案已保留')}">已删除·留档</span>`:`<select name="enabled"><option value="true" ${employee.account_enabled?'selected':''}>启用</option><option value="false" ${!employee.account_enabled?'selected':''}>停用</option></select>`;
-  const archive=!employee.account_deleted_at&&employee.login_account&&!['HR_CIRCLE','HR_ADMIN','SYSTEM_ADMIN'].includes(employee.role_code)?`<button type="button" class="danger" data-delete-login-account ${employee.account_deletion_eligible?'':'disabled'} title="${esc(employee.account_deletion_reason||'先停用账号并保存，连续满3天后可删除')}">删除</button><p class="field-hint">${esc(employee.account_deletion_reason||'先停用账号并保存，连续满3天后可删除')}</p>`:'';
+  const archive=granted('delete')&&!employee.account_deleted_at&&employee.login_account&&!['HR_CIRCLE','HR_ADMIN','SYSTEM_ADMIN'].includes(employee.role_code)?`<button type="button" class="danger" data-delete-login-account ${employee.account_deletion_eligible?'':'disabled'} title="${esc(employee.account_deletion_reason||'先停用账号并保存，连续满3天后可删除')}">删除</button><p class="field-hint">${esc(employee.account_deletion_reason||'先停用账号并保存，连续满3天后可删除')}</p>`:'';
   const body=`<fieldset class="hr-edit-section"><legend>角色与身份标识</legend><label>本职<select name="base_role">${legacy?'<option value="">请选择本职</option>':''}${baseRoles.map(role=>`<option value="${role.code}" ${role.code===originalBase?'selected':''}>${esc(role.name)}</option>`).join('')}</select></label>${legacy?`<p class="field-hint legacy-duty-hint">旧记录：请选择本职（${employee.base_role_code==='TA_GSM'?'主管':'CM/TR'}）后保存，代理职务保留</p>`:''}<label>代理职务<select name="duty"></select></label><label data-duty-end>代理至<input name="role_ends_on" type="date" value="${esc(employee.duty_ends_on||'')}"></label><p class="field-hint" data-duty-hint></p>${hrTypeFields(employee,'edit')}</fieldset><fieldset class="hr-edit-section"><legend>归属</legend><label>景点圈<select name="attraction"><option value="">无</option>${state.options.attractions.map(attraction=>`<option value="${attraction.id}" ${attraction.id===employee.attraction_id?'selected':''}>${esc(attraction.name)}</option>`).join('')}</select></label><label data-group-field>所属小组<select name="group"></select></label><p class="field-hint" data-group-hint></p></fieldset><fieldset class="hr-edit-section"><legend>状态与账号</legend><label>人员状态<select name="employment_status"></select></label><label data-loa-field>LOA开始日期<input name="loa_start_date" type="date" value="${esc(employee.loa_start_date||today())}"></label><label>账号状态${account}</label>${archive}</fieldset><label>修改原因<input name="reason" maxlength="200" placeholder="选填，会写入审计"></label>`;
   return formModal(`编辑员工 · ${employee.name}`,`${esc(employee.employee_no)} · ${esc(employee.attraction_name||'未分配景点圈')}`,body,'保存',{
     onReady:(form,close)=>{
@@ -155,6 +157,12 @@ function hrEditEmployee(employee,organization){const page=captureViewContext();
       group.onchange=()=>{groupChoice=group.value};
       attraction.onchange=()=>{groupChoice=String(attraction.value)===String(employee.attraction_id)?String(employee.group_id||''):'';sync()};
       status.onchange=sync;sync();
+      if(!['SYSTEM_ADMIN','HR_CIRCLE','HR_ADMIN'].includes(employee.base_role_code))bindGrant(form,base);
+      else base.querySelector('option[value=ADMIN]')?.remove();
+      if(!granted('edit'))for(const field of [base,duty,attraction,form.elements.employee_type,form.elements.internship_ends_on,form.elements.role_ends_on])if(field)field.disabled=true;
+      if(!granted('loa'))status.disabled=true;
+      if(!granted('status')){status.disabled=true;if(form.elements.enabled)form.elements.enabled.disabled=true;}
+      if(!granted('groups'))group.disabled=true;
       form.querySelector('[data-delete-login-account]')?.addEventListener('click',async()=>{if(!await confirmModal('删除人员',`<p>确认删除 <strong>${esc(employee.name)}（${esc(employee.employee_no)}）</strong> 吗？</p><p>该人员将移出日常人员名单，不能再登录；历史记录、附件、调动和审计档案均保留，导出标记“已删除·留档”。</p>`,'确认删除'))return;try{await api('/api/hr/employees/'+employee.id+'/account',json('DELETE',{reason:form.elements.reason.value.trim()||'连续停用满3天后删除人员，保留员工与业务档案'}));toast('已删除，历史数据已留档');close();page.refresh(renderHrEmployees)}catch(error){toast(error.message,true)}});
     },
     onSubmit:async form=>{
@@ -165,6 +173,14 @@ function hrEditEmployee(employee,organization){const page=captureViewContext();
       const enabled=form.elements.enabled;
       const body={employee_type:form.elements.employee_type.value.trim(),internship_ends_on:form.elements.internship_ends_on.value,role_code:roleCode,attraction_id:form.elements.attraction.value||null,employment_status:form.elements.employment_status.value,loa_start_date:form.elements.loa_start_date.value||'',account_enabled:enabled?enabled.value==='true':false,group_id:frontline?(form.elements.group.value||null):null,reason:form.elements.reason.value.trim()||'HR员工管理编辑'};
       if(HR_DUTY_ROLE_CODES.includes(roleCode))body.role_ends_on=form.elements.role_ends_on.value||'';
+      if(roleCode==='ADMIN'){
+        body.admin_grant=form.readAdminGrant();
+        if(!await confirmModal('转换为 ADMIN','原会话将失效，员工将退出计分、考勤、排名和轮岗人员池，历史记录保留。'))throw new Error('已取消转换');
+      }
+      if(!granted('edit'))for(const key of ['employee_type','internship_ends_on','role_code','role_ends_on','attraction_id'])delete body[key];
+      if(!granted('status')){delete body.account_enabled;delete body.employment_status;}
+      if(!granted('loa')){delete body.loa_start_date;delete body.employment_status;}
+      if(!granted('groups'))delete body.group_id;
       if(expiredInternForm(form)&&employee.account_enabled&&!await confirmModal('实习结束日期已过','保存后该账号将停用，历史数据保留。'))throw new Error('已取消，修改内容已保留');
       const result=await api('/api/hr/employees/'+employee.id,json('PUT',body));
       toast('已保存');if(page.isCurrent())showSaveWarnings(result);page.refresh(renderHrEmployees);
@@ -197,7 +213,7 @@ function bindHrOrganization(organization){const page=captureViewContext();
 }
 
 function employeeNumberChangePanel(){
-  if(!['HR_CIRCLE','SYSTEM_ADMIN'].includes(state.me.role_code))return '';
+  if(!['HR_CIRCLE','SYSTEM_ADMIN','ADMIN'].includes(state.me.role_code))return '';
   const scope=state.me.role_code==='HR_CIRCLE'?'当前权限：仅可变更所属景点圈内 CM、TR、TA主管、主管的员工号。':'当前权限：可变更常规员工账号（CM/TR/TA主管/主管/TA GSM/GSM/AM/OM）的员工号。HR和最高管理员账号不在此入口处理。';
   return `<details class="panel account-status-panel hr-tool-panel"><summary><span><strong>员工号变更</strong><small>实习转正等场景更换员工号，保留同一员工档案</small></span><span class="badge">展开</span></summary><div class="account-status-content"><p>用于实习转正等员工号变更场景。系统保留同一员工档案、角色、景点圈、小组、加扣分、缺勤和审计历史，不会新建第二个账号。</p><div class="notice"><strong>可操作范围</strong><br>${esc(scope)}<br>变更后原账号立即失效，当前登录会话将退出；历史员工号可继续用于此处搜索和导出复查。</div><form id="employeeNumberChangeForm" class="form-stack"><label>搜索员工<input name="keyword" autocomplete="off" placeholder="输入当前/历史员工号或姓名"></label><div id="employeeNumberChangeResults" class="employee-search-results" hidden></div><input type="hidden" name="employee_id"><div id="employeeNumberChangeSelected" class="employee-selected" hidden></div><label>新员工号<input name="new_employee_no" inputmode="numeric" pattern="0?[0-9]{7}" minlength="7" maxlength="8" required disabled placeholder="7位员工号，可前加0"><span class="field-hint">7位数字，前面可加一个0；系统会校验员工与登录账号均未被占用。</span></label><label>变更原因<input name="reason" maxlength="300" required disabled placeholder="例如：实习转正，更换正式员工号"></label><label class="check-line"><input name="reset_password" type="checkbox" disabled> 同时重置密码为新员工号后四位（首次登录必须修改）</label><button type="submit" class="warn" disabled>确认变更员工号</button></form></div></details>`;
 }
@@ -230,7 +246,7 @@ function accountStatusPanel(){
 function accountStatusContent(data){
   const scope=data.scope_label||'权限范围内账号',rows=data.items||[];
   const attractions=[...new Set(rows.map(row=>row.attraction_name).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
-  return `<div class="record-line"><div><h2>账号状态与登录情况</h2><p>当前可查看：${esc(scope)}。仅展示状态和时间，不会显示真实密码。</p></div><span class="badge">${rows.length} 个账号</span></div><div class="hr-filter account-status-filters"><label>景点圈<select id="accountStatusAttraction"><option value="all">全部景点圈</option>${attractions.map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label><label>搜索账号<input id="accountStatusSearch" autocomplete="off" placeholder="姓名、员工号或账号"></label><label>状态筛选<select id="accountStatusFilter"><option value="all">全部状态</option><option value="never_logged_in">从未登录</option><option value="pending_change">待修改初始/重置密码</option><option value="changed">已修改密码</option><option value="unknown">历史密码状态未记录</option><option value="locked">临时锁定</option><option value="disabled">账号已停用</option></select></label></div><p id="accountStatusSummary" class="field-hint"></p><div class="table-wrap sticky-col"><table class="account-status-table"><thead><tr><th>登录账号 / 员工号</th><th>员工</th><th>角色</th><th>景点圈</th><th>账号状态</th><th>密码状态</th><th>最后登录</th></tr></thead><tbody id="accountStatusRows">${accountStatusRows(rows)}</tbody></table></div>`;
+  return `<div class="record-line"><div><h2>账号状态与登录情况</h2><p>当前可查看：${esc(scope)}。仅展示状态和时间，不会显示真实密码。</p></div><span class="badge">${rows.length} 个账号</span></div><div class="hr-filter account-status-filters"><label>景点圈<select id="accountStatusAttraction"><option value="all">全部景点圈</option>${attractions.map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label><label>搜索账号<input id="accountStatusSearch" autocomplete="off" placeholder="姓名、员工号或账号"></label><label>状态筛选<select id="accountStatusFilter"><option value="all">全部状态</option><option value="never_logged_in">从未登录</option><option value="pending_change">待修改初始/重置密码</option><option value="changed">已修改密码</option><option value="unknown">历史密码状态未记录</option><option value="locked">临时锁定</option><option value="disabled">账号已停用</option></select></label></div><p id="accountStatusSummary" class="field-hint"></p><div class="table-wrap sticky-col mobile-frozen-table" role="region" aria-label="账号状态表格" tabindex="0"><table class="account-status-table"><thead><tr><th>登录账号 / 员工号</th><th>员工</th><th>角色</th><th>景点圈</th><th>账号状态</th><th>密码状态</th><th>最后登录</th></tr></thead><tbody id="accountStatusRows">${accountStatusRows(rows)}</tbody></table></div>`;
 }
 
 function bindAccountStatus(data){
@@ -327,9 +343,9 @@ function bindTemporaryRecognizers(){
   panel.addEventListener('toggle',()=>{if(panel.open&&!loaded)load();});
 }
 
-async function renderHrEmployees(){
+async function renderHrEmployees(showChanges = false){
   const request=beginViewRequest();
-  const organization=await api('/api/hr/organization');
+  const organization=['staff','edit','status','delete','groups'].some(granted)?await api('/api/hr/organization'):{circles:[],others:[],warnings:[]};
   if(!request.isCurrent())return;
   app.innerHTML=`<div class="section-gap"><details class="panel account-status-panel hr-tool-panel"><summary><span><strong>Excel 导入</strong><small>下载模板，勾选或批量处理已有员工</small></span><span class="badge">展开</span></summary><div class="account-status-content"><p>请先下载V3六列模板。员工号为7位纯数字，前面可加一个0；密码自动使用后四位，首次登录需修改；默认在职、账号启用，已过期Intern创建为停用。角色支持CM、TR、Lead、GSM、AM、OM（沿用HR可管理范围）；TA职务在页面设置。Type与实习结束日期选填，日期仅用于Intern。已有本圈工号和姓名一致的员工可覆盖为文件中的Type和实习结束日期，空白也会覆盖清空；内容一致无需处理。姓名不一致只能跳过，请到系统员工管理中核对修改。跨圈员工仅显示基础信息并跳过，调圈请使用跨圈调动。日期支持Excel日期及12/4/2026 到期等格式，年在后的斜杠日期按月/日/年解析。</p><form id="importEmployees" enctype="multipart/form-data"><div class="actions native-file-actions"><label class="secondary native-file-trigger" for="importEmployeesWorkbook">选择文件</label><a class="secondary download-link" href="${portalPath('/api/hr/import-template')}">下载导入模板</a><button type="submit" class="primary">导入员工</button></div><input id="importEmployeesWorkbook" class="native-file-input" name="workbook" type="file" accept=".xlsx" required><span class="field-hint" data-import-filename>请选择 Excel 文件（.xlsx）</span></form></div></details><details class="panel account-status-panel hr-tool-panel hr-create-panel"><summary><span class="hr-create-heading"><strong>新建员工账号</strong><small>填写员工基础信息，创建后可在下方员工管理中分配小组</small></span><span class="badge">展开</span></summary><div class="account-status-content"><form id="newEmployee" class="hr-filter"><label class="hr-create-employee-no">员工号<input name="employee_no" inputmode="numeric" pattern="0?[0-9]{7}" minlength="7" maxlength="8" required placeholder="7位员工号，可前加0"><span class="field-hint">7位数字，前面可加一个0；已删除的同一人员可用原工号重新注册，在用账号不能重复创建。</span></label><label class="hr-create-name">姓名<input name="name" required placeholder="请输入员工姓名"></label><label class="hr-create-role">角色<select name="role_code">${opt(state.options.roles,'code',x=>x.name)}</select></label><label class="hr-create-attraction">景点圈<select name="attraction_id"><option value="">无</option>${opt(state.options.employee_circles||state.options.attractions)}</select></label>${hrTypeFields()}<label class="hr-create-password">初始密码<input name="password" placeholder="留空使用员工号后4位"><span class="field-hint">首次登录后必须立即修改密码。</span></label><div class="actions hr-create-actions"><button type="submit" class="primary">创建账号</button></div></form></div></details>${employeeNumberChangePanel()}${temporaryRecognizerPanel()}<section class="panel"><h2>员工管理</h2><p>改人在这里：本职与代理职务、景点圈、所属小组、人员状态和账号。组员行可直接选择所属小组，其他修改请点“编辑”。小组的主管和代理主管请到<button type="button" class="link-button" data-goto-groups>小组管理</button>设置。</p>${hrOrganizationMarkup(organization)}</section>${accountStatusPanel()}</div>`;
   const importForm=document.getElementById('importEmployees'),workbookInput=importForm.querySelector('[name=workbook]'),fileHint=importForm.querySelector('[data-import-filename]');
@@ -351,12 +367,55 @@ async function renderHrEmployees(){
       request.refresh(renderHrEmployees);
     }catch(error){toast(error.message,true)}finally{button.disabled=false}
   };
-  const createForm=document.getElementById('newEmployee');bindHrTypeFields(createForm);
-  createForm.onsubmit=async event=>{event.preventDefault();const button=createForm.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;try{if(expiredInternForm(createForm)&&!await confirmModal('实习结束日期已过','该员工创建后将为停用状态，历史记录仍会保留。'))return;const out=await api('/api/hr/employees',json('POST',Object.fromEntries(new FormData(createForm))));toast(out.rehired?'员工已重新注册，历史记录已保留':'员工已创建');request.refresh(renderHrEmployees)}catch(error){toast(error.message,true)}finally{button.disabled=false}};
+  const createForm=document.getElementById('newEmployee');bindHrTypeFields(createForm);bindGrant(createForm,createForm.elements.role_code);
+  document.getElementById('employeeNumberChangeForm').closest('details').insertAdjacentHTML('afterend', employeeAccountChangesPanel());
+  const restorePanel = () => request.refresh(() => renderHrEmployees(true));
+  bindEmployeeAccountChanges({ isCurrent: request.isCurrent, reload: restorePanel });
+  if (showChanges === true) document.getElementById('hrAccountChanges').open = true;
+  createForm.onsubmit = async event => {
+    event.preventDefault();
+    const button = createForm.querySelector('[type=submit]');
+    if (button.disabled) return;
+    const payload = Object.fromEntries(new FormData(createForm));
+    if(payload.role_code==='ADMIN'){
+      try{payload.admin_grant=createForm.readAdminGrant();}
+      catch(error){toast(error.message,true);return;}
+    }
+    const expired = expiredInternForm(createForm);
+    const controls = [...createForm.querySelectorAll('button,input,select')].filter(item => !item.disabled);
+    controls.forEach(item => { item.disabled = true; });
+    try {
+      const choice = await reviewNewEmployee(payload, request.isCurrent);
+      if (!choice || !request.isCurrent()) return;
+      if (choice.action === 'converted') {
+        toast('已完成实习转正');
+        restorePanel();
+        return;
+      }
+      if (expired && !await confirmModal('实习结束日期已过', '该员工创建后将为停用状态，历史记录仍会保留。')) return;
+      if (!request.isCurrent()) return;
+      const out = await api('/api/hr/employees', json('POST', { ...payload, identity_review: choice.digest }));
+      toast(out.rehired ? '员工已重新注册，历史记录已保留'
+        : out.account_change_id ? '员工已创建，可在开户与转正操作记录撤销' : '员工已创建');
+      request.refresh(renderHrEmployees);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      controls.forEach(item => { item.disabled = false; });
+    }
+  };
   bindHrOrganization(organization);
   bindAccountStatusPanel();
   bindEmployeeNumberChange();
   bindTemporaryRecognizers();
+  if(state.me.role_code==='ADMIN'){
+    for(const [code,id] of Object.entries({create:'newEmployee',import:'importEmployees',temporary:'temporaryRecognizerPanel',number:'employeeNumberChangeForm',conversion:'hrAccountChanges',staff:'accountStatusPanel'})){
+      if(!granted(code))document.getElementById(id)?.closest('details')?.remove();
+    }
+    if(!granted('groups'))app.querySelectorAll('[data-hr-group-select]').forEach(x=>x.disabled=true);
+    if(!['staff','edit','status','delete','groups'].some(granted))app.querySelector('.section-gap > section.panel')?.remove();
+    if(!granted('groups'))app.querySelector('[data-goto-groups]')?.closest('p')?.remove();
+  }
 }
 
 export { hrGroupShortName, hrTag, renderHrEmployees };

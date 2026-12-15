@@ -7,6 +7,8 @@ const net=require('node:net');
 const {spawn}=require('node:child_process');
 const {chromium}=require('./support/browser-runtime.cjs');
 const backend=path.resolve(__dirname,'..');
+const fixtureMonth='2026-11';
+const fixtureTime=fixtureMonth+'-19T12:00:00+08:00';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 async function main(){
@@ -44,14 +46,23 @@ async function main(){
       await context.route('**/api/self-month-rank?*',async route=>{
         if(delayRank)await new Promise(resolve=>{releaseRank=resolve;});
         const month=new URL(route.request().url()).searchParams.get('month');
-        const historical=month!=='2026-11';
+        const historical=month!==fixtureMonth;
         await route.fulfill({json:{month,status:historical?'ranked':'pending',month_closed:historical,tier:30,label:historical?'荣耀黄金':'待月结',message:historical?'模拟月度勋章':''}});
       });
       await context.route('**/api/self-honors?*',route=>route.fulfill({json:{month:new URL(route.request().url()).searchParams.get('month'),skin:'sea',records:[],history:[],letter_state:'waiting'}}));
       const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+      // Keep the pending month and pre-launch medal visibility independent of the run date.
+      await page.addInitScript(instant=>{
+        const NativeDate=Date, fixedTime=new NativeDate(instant).getTime();
+        window.Date=class extends NativeDate{
+          constructor(...args){super(...(args.length?args:[fixedTime]));}
+          static now(){return fixedTime;}
+        };
+      },fixtureTime);
       await page.goto(base+'/');
       await page.locator('.tabs-desktop [data-tab="home"]').click();
       await page.locator('.personal-center .points-amount strong').filter({hasText:'28'}).waitFor();
+      assert.equal(await page.locator('#homeMonthSelect').inputValue(),fixtureMonth);
       assert.equal(await page.locator('.personal-profile h2').textContent(),me.name);
       assert.equal(await page.locator('.personal-honor-tabs button').count(),2);
       assert.equal(await page.locator('.personal-profile-meta').getByText(/带组/).count(),(me.led_groups||[]).length?1:0);
@@ -87,7 +98,7 @@ async function main(){
       assert(await page.locator('#homeRankContent').isHidden());
       assert.equal(await page.locator('#homeAttendanceView,#homeAttendanceContent').count(),0);
       // The selected month changes PR / honors / memories; lifetime points stay unchanged.
-      const previous=await page.locator('#homeMonthSelect option').evaluateAll(options=>options.map(x=>x.value).find(x=>x!=='2026-11'));
+      const previous=await page.locator('#homeMonthSelect option').evaluateAll((options,month)=>options.map(x=>x.value).find(x=>x<month),fixtureMonth);
       await page.locator('#homeMonthSelect').selectOption(previous);
       await page.waitForFunction(month=>document.querySelector('#homeMonthSelect')?.value===month&&!document.querySelector('.home-query-retry')&&document.querySelector('.personal-keepsakes'),previous);
       assert(requestedMonths.includes(previous));

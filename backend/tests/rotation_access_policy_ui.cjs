@@ -55,18 +55,25 @@ async function main(){try{
     assert.equal((await ok(await confirmation)).confirmed,true);
     await screen.waitForFunction(()=>!sessionStorage.getItem('rotation.pendingConfirmation'));
     await clock('07:30:00');await screen.locator('[data-f-board="'+pid+'"]').waitFor();
-    assert.equal(await screen.locator('[data-f-board="'+pid+'"]').innerText(),'确认去轮岗');
-    await screen.locator('[data-f-board="'+pid+'"]').click();await screen.getByRole('button',{name:'确认上岗',exact:true}).click();
-    const changed=screen.getByRole('heading',{name:/^(线路|接替路线)已改变，请重新确认$/});
-    await Promise.race([changed.waitFor(),screen.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',pid)]);
-    if(await changed.isVisible())await screen.getByRole('button',{name:'确认上岗',exact:true}).click();
+    assert.match(await screen.locator('[data-f-board="'+pid+'"]').innerText(),/^上岗\s+\d+s$/);
+    assert.equal(await screen.locator('.rt-forecast-detail').count(),0);
+    await screen.locator('[data-f-board="'+pid+'"]').click();
+    assert(await screen.getByRole('dialog').locator('.rt-task-comparison').isVisible());
+    await screen.getByRole('button',{name:'确认上岗',exact:true}).click();
+    await screen.locator('[data-departure-receipt]').getByText('接替顺序',{exact:true}).waitFor();
+    await screen.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',pid);
     current=(await ok(await display.request.get(base+'/api/rotation-screen/state'))).day;
     for(const action of ['place','pool','shift','rename_post','post_order','sort_time','all_close','entry_return','entry_adjust']){
       assert.equal((await display.request.post(base+'/api/rotation-screen/act',{data:{action,pid,line:'A',i:0,pool:'rest'}})).status(),403,action);
     }
-    assert.equal(await screen.locator('[draggable=true],[data-f-person],[data-f-post],[data-f-add],[data-f-close-all]').count(),0);
-    assert((await trainer.locator('[draggable=true]').count())>0);
+    assert.equal(await screen.locator('[data-f-person],[data-f-post],[data-f-add],[data-f-close-all]').count(),0);
+    const restDrags=await screen.locator('[draggable=true]').evaluateAll(nodes=>nodes.map(node=>({
+      pid:node.dataset.fDrag,pool:node.closest('[data-f-pool]')?.dataset.fPool,
+    })));
+    assert(restDrags.every(({pid,pool})=>pool==='rest'&&current.persons.find(p=>p.pid===pid)?.confirmationTokens?.rest_to_meal));
+    assert.equal(await trainer.locator('[draggable=true]').count(),0);
+    assert((await page.locator('[draggable=true]').count())>0);
     await screen.screenshot({path:path.join(report,'screen-confirm-only-'+engine+'.png'),animations:'disabled'});
     await page.locator('[data-tab=settings]').click();
     await page.locator('#settingsForm').waitFor();

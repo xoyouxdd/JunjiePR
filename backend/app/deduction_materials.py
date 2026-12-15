@@ -18,6 +18,7 @@ import fitz
 from app.background_worker import BackgroundWorker
 from app.database.connection import FILE_DIR, SessionLocal
 from app.deduction_policy import statement_upgrade_reviewer
+from app.month_closure import ensure_employee_score_months_open
 from app.services.audit import DEDUCTION_RESTORE_ACTION
 from app.v2_models import AuditLog, DeductionFollowUp, DeductionMaterialJob, DeductionRecord, DeductionUpgradeRequest, StoredFile
 
@@ -614,6 +615,13 @@ def _persist_material_failure(job_id: int | None, token: str | None, exc: Materi
 
 
 def _apply_success_result(db, job: DeductionMaterialJob, output: StoredFile, deduction: DeductionRecord, sources: list[StoredFile], key: str, size: int, digest: str) -> None:
+    try:
+        ensure_employee_score_months_open(db, deduction.employee_id, deduction.attraction_id_snapshot,
+                                          (deduction.deduction_month,), "生效扣分材料")
+    except HTTPException as exc:
+        if exc.status_code != 423:
+            raise
+        raise MaterialError("month_closed", exc.detail["message"]) from exc
     output.storage_key = key
     output.original_filename = "PDF材料已优化.pdf" if job.mode == "pdf_compress" else "照片材料合成.pdf"
     output.extension = ".pdf"

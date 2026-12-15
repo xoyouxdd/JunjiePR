@@ -1,19 +1,35 @@
 'use strict';
 // Shared real-data presentation; screen devices never receive management controls.
 const workflowExpandedShifts = new Set();
-function workflowShiftGroups(list,chip,day,view){
+function rememberWorkflowShift(group){
+  if(group.open)workflowExpandedShifts.add(group.dataset.workflowShift);
+  else workflowExpandedShifts.delete(group.dataset.workflowShift);
+}
+function workflowShiftGroups(list,chip,day,view={}){
+  // A refresh can replace the details element before its queued toggle event.
+  document.querySelectorAll('#rtApp [data-workflow-shift]').forEach(rememberWorkflowShift);
+  if(!list.length)return '<div class="rt-chips empty">暂无</div>';
   const groups=new Map();
   for(const p of list){const key=JSON.stringify([p.start,p.end]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(p);}
+  const shiftTime=minute=>minute===1440?'24:00':`${minute>1440?'次日 ':''}${hm(minute)}`;
   return `<div class="rt-shift-groups">${[...groups.values()].sort((a,b)=>a[0].start-b[0].start||a[0].end-b[0].end).map(people=>{
-    const p=people[0],key=JSON.stringify([RT.data.attraction_name||'',day.date,view.daily?'daily':'live',p.start,p.end]);
-    return `<details class="rt-shift-group" data-workflow-shift="${esc(key)}" ${workflowExpandedShifts.has(key)?'open':''}><summary><span>${hm(p.start)}–${hm(p.end)}</span><span class="rt-shift-count">${people.length} 人</span></summary><div class="rt-chips">${people.map(chip).join('')}</div></details>`;
+    const p=people[0],key=JSON.stringify([RT.data.attraction_id??RT.data.attraction_name??'',day.date,view.daily?'daily':'live',p.start,p.end]);
+    const shift=Number.isFinite(p.start)&&Number.isFinite(p.end)?`${shiftTime(p.start)}–${shiftTime(p.end)}`:'未记录班次';
+    return `<details class="rt-shift-group" data-workflow-shift="${esc(key)}" ${workflowExpandedShifts.has(key)?'open':''}><summary><span>${shift}</span><span class="rt-shift-count">${people.length} 人</span></summary><div class="rt-chips">${people.map(chip).join('')}</div></details>`;
   }).join('')}</div>`;
+}
+function preserveWorkflowShiftFocus(root){
+  const summary=document.activeElement;
+  if(!root.contains(summary)||!summary?.matches('[data-workflow-shift] > summary'))return null;
+  const key=summary.parentElement.dataset.workflowShift;
+  return ()=>[...root.querySelectorAll('[data-workflow-shift]')].find(group=>group.dataset.workflowShift===key)
+    ?.querySelector('summary').focus({preventScroll:true});
 }
 function shortRotationShift(p){
   const part=value=>{const h=Math.floor(value/60)%24,m=Math.floor(value%60);return `${pad2(h)}:${pad2(m)}`;};
   return part(p.end);
 }
-function rotationName(p){return `<span class="rt-name-row"><strong>${esc(p.name)}</strong><small>${shortRotationShift(p)}</small></span>`;}
+function rotationName(p,{showOpDuty=true}={}){return `<span class="rt-name-row"><strong>${esc(p.name)}${showOpDuty&&p.opDuty?' · '+esc(p.opDuty):''}</strong><small>${shortRotationShift(p)}</small>${p.note&&p.note!==p.away?.reason?`<small>${esc(p.note)}</small>`:''}</span>`;}
 function workflowComparison({task},batch=false){
   const group=RT.data?.day?.lines.find(line=>line.id===task?.line)?.group||'';
   return globalThis.RotationTaskPresentation.render(task,{batch,group,entryTime:rotationPostEntryTime});
@@ -70,32 +86,35 @@ document.addEventListener('click',event=>{
 function workflowPools(n,view){
   if(!view.daily&&!view.readOnly)return forecastPools(n,view);
   const {day}=view,posted=new Set(day.lines.flatMap(l=>l.posts.map(x=>x.occ).filter(Boolean))),ps=day.persons.filter(p=>!posted.has(p.pid)),seen=new Set();
-  const section=(title,list,chip,cls='')=>{list.forEach(p=>seen.add(p.pid));const contents=cls==='rt-others'&&list.length?workflowShiftGroups(list,chip,day,view):`<div class="rt-chips${list.length?'':' empty'}">${list.length?list.map(chip).join(''):'暂无'}</div>`;return `<section class="rt-sect ${cls}${list.length?'':' is-empty'}"><h2>${title}<span class="rt-n">${list.length}</span></h2>${contents}</section>`;};
-  if(view.readOnly)return section('未占岗人员',[...ps,...rosterSickPeople(day)],p=>`<div class="rt-chip"><span class="rt-nm">${esc(p.name)}</span><span class="rt-sub">${esc(outsideKind(p)||STATE_NAME[p.state]||'')}</span></div>`);
+  const destinations={'rt-arrivals':'pending','rt-resting':'rest','rt-meals':'meal','rt-outside':'away','rt-others':'other'};
+  const section=(title,list,chip,cls='')=>{list.forEach(p=>seen.add(p.pid));const contents=cls==='rt-others'?workflowShiftGroups(list,chip,day,view):`<div class="rt-chips${list.length?'':' empty'}">${list.length?list.map(chip).join(''):'暂无'}</div>`;return `<section class="rt-sect ${cls}${list.length?'':' is-empty'}"${view.editable&&destinations[cls]?` data-daily-pool="${destinations[cls]}"`:''}><h2>${title}<span class="rt-n">${list.length}</span></h2>${contents}</section>`;};
+  if(view.readOnly)return section('未占岗人员',[...ps,...rosterSickPeople(day),...weeklyOffPeople(day)],p=>`<div class="rt-chip"><span class="rt-nm">${esc(p.name)}</span><span class="rt-sub">${esc(outsideKind(p)||STATE_NAME[p.state]||'')}</span></div>`);
   const card=(p,body,cls='')=>{
-    if(p.rosterSick)return `<div class="rt-chip dim"><span class="rt-nm">${esc(p.name)}</span>${body}</div>`;
+    if(p.rosterSick||p.rosterAway)return `<div class="rt-chip dim"><span class="rt-nm">${esc(p.name)}</span>${body}</div>`;
     const drag=view.editable&&p.role==='rotation'?` draggable="true" data-daily-person="person:${esc(p.pid)}"`:'';
     const tag=view.editable?'button':'div';
     const action=view.editable?` type="button" aria-haspopup="dialog" data-daily-pid="${esc(p.pid)}"${drag}`:'';
-    return `<${tag}${action} class="rt-chip ${cls}">${rotationName(p)}${rotationSevenBadge(p,p.start===420&&!p.sevenReplaced)}${body}</${tag}>`;
+    return `<${tag}${action} class="rt-chip ${cls}">${rotationName(p,{showOpDuty:p.role!=='op'})}${rotationSevenBadge(p,p.start===420&&!p.sevenReplaced)}${body}</${tag}>`;
   };
   const inside=ps.filter(p=>!outsideKind(p));
-  const pending=p=>!plannedRestLabel(p)&&(['walkback','pending','op'].includes(p.state)||opWaiting(p));
-  const chip=p=>card(p,`<span class="rt-sub">${p.role==='op'?'OP':p.role==='excluded'?'不轮岗':p.state==='notyet'?(view.frozen?'开班预排':'班次未开始'):esc(STATE_NAME[p.state]||'待安排')}</span>`);
+  const pending=p=>p.initialPool==='pending'||!p.initialPool&&!plannedRestLabel(p)&&(['walkback','pending','op'].includes(p.state)||opWaiting(p));
+  const chip=p=>card(p,`<span class="rt-sub">${p.role==='op'?esc(p.opDuty||'OP'):p.role==='excluded'?'不轮岗':p.state==='notyet'?(view.frozen?'开班预排':'班次未开始'):esc(STATE_NAME[p.state]||'待安排')}</span>`);
   let html=section('待出发',inside.filter(p=>p.state==='ready'),chip,'rt-ready');
   html+=section('待确定休息',inside.filter(pending),chip,'rt-arrivals');
-  html+=section('吃饭区',inside.filter(p=>p.state==='meal'),chip,'rt-meals');
-  html+=section('休息区',inside.filter(p=>p.state==='rest'||plannedRestLabel(p)),p=>{
+  html+=section(rotationPoolTitle('meal', '吃饭区'),inside.filter(p=>p.state==='meal'||p.initialPool==='meal'),chip,'rt-meals');
+  html+=section(rotationPoolTitle('rest', '休息区'),inside.filter(p=>p.state==='rest'||plannedRestLabel(p)),p=>{
     const label=plannedRestLabel(p);
     return label?card(p,`<span class="rt-sub">${esc(label)}</span>`):chip(p);
   },'rt-resting');
-  html+=section('圈外人员',[...ps.filter(outsideKind),...rosterSickPeople(day)],p=>card(p,`<span class="rt-sub">${esc(outsideRosterDetail(p))}</span>`,'dim'),'rt-outside');
+  html+=section('圈外人员',[...ps.filter(outsideKind),...rosterSickPeople(day),...weeklyOffPeople(day)],p=>card(p,`<span class="rt-sub">${esc(outsideRosterDetail(p))}</span>`,'dim'),'rt-outside');
   html+=section('其他人员',inside.filter(p=>!seen.has(p.pid)),chip,'rt-others');
   return html;
 }
 function workflowBoardContent(day,n,ops,view={}){
   const context={...view,day};
-  return `<div class="rt-board${view.daily?' rt-daily-board':''}"><div class="rt-lines">${day.lines.map(line=>lineCard(line,n,ops,context)).join('')}</div><div class="rt-pool">${workflowPools(n,context)}</div></div>`;
+  const notes=!view.daily&&!view.readOnly&&!view.viewOnly&&typeof boardDayNotes==='function'?boardDayNotes(day.date):'';
+  const unseat=view.daily&&view.editable?'<div class="rt-daily-return" data-daily-return>拖入姓名移回待安排区</div>':'';
+  return `<div class="rt-board${view.daily?' rt-daily-board':''}"><div class="rt-lines">${day.lines.map(line=>lineCard(line,n,ops,context)).join('')}${notes}</div><div class="rt-pool">${unseat}${workflowPools(n,context)}</div></div>`;
 }
 function workflowBoardView(n,ops,canManage=false){
   const d=RT.data.day,pre=d.persons.length&&n<Math.min(...d.persons.map(p=>p.start));
@@ -117,7 +136,7 @@ async function workflowToggle101(){
   }
   const on=!day.mode101Active,date=day.date,snapshot=day.forecastSnapshot;
   const names=day.lines.flatMap(line=>line.posts.filter(post=>post.mode101||['塔台','塔协','塔台协助'].includes(post.name.replace(/\s/g,''))).map(post=>`${line.id} · ${post.name}`));
-  confirmBox(on?'开启 101 模式？':'结束 101 模式？',`<p>${on?'塔台、塔协将暂停参与顺推，岗位人员置灰。':'置灰人员进入待恢复状态，等待后续推岗恢复。'}</p><p>${names.map(esc).join('、')}</p>`,on?'确认开启':'确认结束',async()=>{
+  confirmBox(on?'开启 101 模式？':'结束 101 模式？',`<p>${on?'塔台、塔协将暂停参与顺推，岗位人员置灰。':'待下线优先接替，表头不变；其余按标记恢复。'}</p><p>${names.map(esc).join('、')}</p>`,on?'确认开启':'确认结束',async()=>{
     if(RT.mode101SwitchPending)return false;
     if(RT.data?.day?.date!==date||RT.data.day.forecastSnapshot!==snapshot){toast('站位已变化，请重新核对 101 模式',true);return true;}
     RT.mode101SwitchPending=true;RT.render();
@@ -150,31 +169,40 @@ function workflow101Menu(key) {
   const targetOptions=options.map(candidate=>`<option value="${esc(candidate.key)}" ${post.mode101.target===candidate.key?'selected':''}>${esc(candidate.name)}</option>`).join('');
   const fixedPeople=new Set(day.lines.flatMap(item=>item.posts.filter(slot=>slot.mode101).map(slot=>slot.occ)));
   const people=day.persons.filter(person=>!fixedPeople.has(person.pid)&&!person.postHold&&['onpost','rest','ready','pending'].includes(person.state));
+  const phonePlacement=forecastPhoneBoard()&&post.occ&&post.mode101.phase==='fixed'&&line.active&&post.open&&!post.hold;
   const title=post.mode101.phase==='fixed'?'101 岗位':'101 岗位待恢复';
+  const person=personOf(post.occ);
+  let savingMealMark=false;
   openModal(`<h3>${title}</h3><p>${esc(line.id)} · ${esc(post.name)}</p><div class="rt-actions">
+    ${forecastMealMarkButton(person,day)}
     ${post.occ?'<button type="button" class="secondary" data-mode101-goal>调整应到岗位</button>':''}
-    ${post.mode101.phase==='fixed'&&line.active&&post.open&&people.length&&!post.hold?'<button type="button" class="secondary" data-mode101-swap>更换人员</button>':''}
+    ${phonePlacement?'<button type="button" class="secondary" data-mode101-swap>交换人员</button><button type="button" class="secondary" data-mode101-place>安排到岗位</button>':
+      post.mode101.phase==='fixed'&&line.active&&post.open&&people.length&&!post.hold?'<button type="button" class="secondary" data-mode101-swap>更换人员</button>':''}
     ${post.manualHold&&post.occ?'<button type="button" class="secondary" data-mode101-release-hold>取消持续定岗</button>':''}
     <button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
+    bindForecastMealMark(host,person,day,value=>{savingMealMark=value;});
     const target=host.querySelector('[data-mode101-goal]');
     if(target)target.onclick=()=>formBox('调整应到岗位',
       `<label>应到岗位<select name="target">${targetOptions}<option value="" ${post.mode101.target===null?'selected':''}>待下线</option></select></label>
       <p>结束 101 后，恢复顺推时从这个岗位的下一岗继续。</p>`,
       values=>forecastRun({action:'mode101_target',post_key:key,target_post_key:values.target||null,expected_snapshot:snapshot}));
     const swap=host.querySelector('[data-mode101-swap]');
-    if(swap)swap.onclick=()=>formBox('更换 101 岗位人员',
+    if(phonePlacement){
+      swap.onclick=()=>forecastChoosePlacement(post.occ,true);
+      host.querySelector('[data-mode101-place]').onclick=()=>forecastChoosePlacement(post.occ,false);
+    }else if(swap)swap.onclick=()=>formBox('更换 101 岗位人员',
       `<label>接替人员<select name="pid" required><option value="">请选择</option>${people.map(person=>`<option value="${esc(person.pid)}">${esc(person.name)} · ${esc(person.line||STATE_NAME[person.state])}</option>`).join('')}</select></label>`,
       values=>forecastRun({action:'mode101_swap',post_key:key,pid:values.pid,expected_snapshot:snapshot}));
     const hold=host.querySelector('[data-mode101-release-hold]');
     if(hold)hold.onclick=()=>confirmBox('取消持续定岗',`<p>${esc(post.name)}</p>`,'确认',
       ()=>forecastRun({action:'post_hold',line:line.id,i:index,pid:post.occ,on:false,expected_snapshot:snapshot}));
-  });
+  },()=>{if(!savingMealMark)closeModal();});
 }
 document.addEventListener('DOMContentLoaded',()=>{
   const host=document.getElementById('rtApp');if(!host)return;
   host.addEventListener('toggle',event=>{
     const group=event.target;if(!group.matches?.('[data-workflow-shift]')||!group.isConnected)return;
-    if(group.open)workflowExpandedShifts.add(group.dataset.workflowShift);else workflowExpandedShifts.delete(group.dataset.workflowShift);
+    rememberWorkflowShift(group);
   },true);
   host.addEventListener('click',event=>{
     if(!forecastOperator()||!RT.data?.day)return;

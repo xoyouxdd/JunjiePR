@@ -8,16 +8,16 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.deduction_materials import duplicate_deduction_material_id
-from app.deduction_policy import DECISION_DATED_LEVEL_CODES, GSM_CORRECTION_LEVEL_CODES, deduction_level_label
+from app.deduction_policy import require_lead_statement, lead_statement_filter, DECISION_DATED_LEVEL_CODES, GSM_CORRECTION_LEVEL_CODES, deduction_level_label
 from app.idempotency import submission_payload_digest
-from app.month_closure import ensure_month_open
+from app.month_closure import ensure_employee_score_months_open
 from app.services.attendance import loa_excludes_month
 from app.services.identity import primary_role_assignment_at
 from app.services.scoring_policies import stored_deduction_points
 from app.v2_auth import V2User
 from app.v2_models import (
     DeductionLevel, DeductionOriginalUpgrade, DeductionRecord,
-    DeductionUpgradeRequest, Employee, EmployeeMonthOrganizationSnapshot, StoredFile,
+    DeductionUpgradeRequest, Employee, StoredFile,
 )
 
 
@@ -72,16 +72,18 @@ def event_record_summary(row: DeductionRecord) -> dict:
     }
 
 
-def checked_original_reference(db: Session, employee_id: int, original_statement_id: int) -> DeductionRecord:
+def checked_original_reference(db: Session, employee_id: int, original_statement_id: int, user=None) -> DeductionRecord:
     row = db.get(DeductionRecord, original_statement_id)
+    if row and user is not None:
+        require_lead_statement(db, user, row)
     if row is None or row.employee_id != employee_id:
         raise HTTPException(400, "原声明编号与选中的员工不匹配，请核对编号和员工。")
     return row
 
 
-def reject_original_reference(db: Session, employee_id: int, original_statement_id: int | None) -> None:
+def reject_original_reference(db: Session, employee_id: int, original_statement_id: int | None, user=None) -> None:
     if original_statement_id is not None:
-        row = checked_original_reference(db, employee_id, original_statement_id)
+        row = checked_original_reference(db, employee_id, original_statement_id, user)
         raise HTTPException(409, {
             "code": "SAME_DEDUCTION_EVENT",
             "message": "这是已登记的事件，请打开原单处理。",
@@ -89,26 +91,32 @@ def reject_original_reference(db: Session, employee_id: int, original_statement_
         })
 
 
-def deduction_event_check(db: Session, employee_id: int, incident_on: str) -> dict:
-    rows = db.query(DeductionRecord).filter(
+def deduction_event_check(db: Session, employee_id: int, incident_on: str, *, statements_only=False) -> dict:
+    query = db.query(DeductionRecord).filter(
         DeductionRecord.employee_id == employee_id,
         func.coalesce(DeductionRecord.incident_on, DeductionRecord.occurred_on) == incident_on,
         DeductionRecord.status != "void",
-    ).order_by(DeductionRecord.id.desc()).all()
+    )
+    rows = query.order_by(DeductionRecord.id.desc()).all()
     records = [event_record_summary(row) for row in rows]
+    visible = records
+    if statements_only:
+        allowed = {record_id for record_id, in query.with_entities(DeductionRecord.id).filter(lead_statement_filter())}
+        visible = [record for record in records if record["id"] in allowed]
     return {
-        "records": records,
+        "records": visible,
+        **({"requires_confirmation": bool(records)} if statements_only else {}),
         "confirmation": submission_payload_digest({"employee_id": employee_id, "incident_on": incident_on, "records": records}),
     }
 
 
 def verify_deduction_event_check(
-    db: Session, employee_id: int, incident_on: str, confirmation: str | None, reason: str,
+    db: Session, employee_id: int, incident_on: str, confirmation: str | None, reason: str, *, statements_only=False,
 ) -> None:
     if confirmation is None:
         return
-    checked = deduction_event_check(db, employee_id, incident_on)
-    if confirmation != checked["confirmation"] or (checked["records"] and not reason):
+    checked = deduction_event_check(db, employee_id, incident_on, statements_only=statements_only)
+    if confirmation != checked["confirmation"] or (checked.get("requires_confirmation", bool(checked["records"])) and not reason):
         raise HTTPException(409, "原单核对结果已变化，请再次提交，核对现有记录。")
 
 
@@ -135,18 +143,7 @@ def check_original_upgrade(db: Session, user: V2User, record_id: int, effective_
 
 
 def ensure_deduction_months_open(db: Session, row: DeductionRecord, months: tuple[str, ...], operation: str) -> None:
-    employee = db.get(Employee, row.employee_id)
-    current_circle = employee.attraction_id if employee else None
-    record_circle = row.attraction_id_snapshot or current_circle
-    months = tuple(dict.fromkeys(months))
-    score_circles = dict(db.query(EmployeeMonthOrganizationSnapshot.score_month, EmployeeMonthOrganizationSnapshot.attraction_id)
-                         .filter_by(employee_id=row.employee_id)
-                         .filter(EmployeeMonthOrganizationSnapshot.score_month.in_(months)).all())
-    for month in months:
-        ensure_month_open(db, month, record_circle, operation)
-        score_circle = score_circles.get(month, current_circle)
-        if score_circle is not None and score_circle != record_circle:
-            ensure_month_open(db, month, score_circle, operation)
+    ensure_employee_score_months_open(db, row.employee_id, row.attraction_id_snapshot, months, operation)
 
 
 def original_upgrade_preview(db: Session, row: DeductionRecord, effective_day: date) -> dict:

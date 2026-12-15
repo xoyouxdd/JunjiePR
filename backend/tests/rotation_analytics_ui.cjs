@@ -30,7 +30,7 @@ async function main(){
     const shot=async(name,width,height=1050)=>{
       await page.setViewportSize({width,height});
       await page.evaluate(()=>{window.scrollTo(0,0);return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));});
-      assert.deepEqual(await q('.ra-stat,.ra-cap,.ra-reading,.ra-meta,.ra-hrow button,.ra-breakdown button,.ra-commands,.rr-nav').evaluateAll(nodes=>nodes
+      assert.deepEqual(await q('.ra-stat,.ra-cap,.ra-reading,.ra-meta,.ra-hrow button,.ra-breakdown button,.ra-commands,.rr-view-nav').evaluateAll(nodes=>nodes
         .filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.clientWidth,n.scrollWidth,n.innerText.slice(0,42)])),[],'content clipped '+name);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'overflow '+name);
       assert(await q('[data-area]').evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth+1)), 'section labels clipped '+name);
@@ -114,7 +114,9 @@ async function main(){
     await q('[name=preset]').selectOption('custom');
     await q('[name=mainFrom]').fill('2001-02-01');await q('[name=mainTo]').fill('2001-02-03');
     await q('.ra-more [type=submit]').click();await page.getByText(/所选范围没有可统计/).waitFor();
-    await q('[data-review-view=records]').click();await q('#personHistoryQuery').waitFor();
+    await q('[data-review-view=records]').click();
+    await q('[data-record-section=history]').click();
+    await q('#personHistoryQuery').waitFor();
     const mobile=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2,
       storageState:await context.storageState()});
     const phone=await mobile.newPage();

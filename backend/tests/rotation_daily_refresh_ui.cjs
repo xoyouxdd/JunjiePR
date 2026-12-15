@@ -38,15 +38,15 @@ let server,browser,log='';
   assert.match(await page.locator('#rtApp').innerText(),/上传班表/);
   assert(!await page.locator('[data-daily-error]').isVisible());
   await page.locator('[data-daily-reload]').click();
-  await page.locator('[data-daily-date-button="2026-10-06"]').waitFor();
+  await page.locator('[data-daily-date] option[value="2026-10-06"]').waitFor({state:'attached'});
   assert(!await page.locator('[data-daily-calendar-warning]').isVisible());
 
   await page.route('**/api/rotation-board/daily/2026-10-06',
    route=>route.fulfill({status:500,contentType:'text/plain',body:'Internal Server Error'}),{times:1});
-  await page.locator('[data-daily-date-button="2026-10-06"]').click();
+  await page.locator('[data-daily-date]').selectOption('2026-10-06');
   await page.locator('[data-daily-error]').waitFor();
   assert.match(await page.locator('[data-daily-error]').innerText(),/HTTP 500/);
-  assert(await page.locator('[data-daily-date-button="2026-10-05"]').isVisible());
+  assert(await page.locator('[data-daily-date]').isVisible());assert.equal(await page.locator('[data-daily-date] option[value="2026-10-05"]').count(),1);
   await page.locator('[data-daily-reload]').click();
   await page.waitForFunction(()=>daily.data?.date==='2026-10-06'&&!daily.loading);
   await page.evaluate(()=>{const load=RT.load;window.swapBoardLoads=0;RT.load=function(...args){if(new Error().stack.includes('dailySend'))window.swapBoardLoads++;return load(...args);};});
@@ -62,13 +62,19 @@ let server,browser,log='';
    }
    await route.continue();
   });
-  async function swap(mode,{postFailure=false,readFailure=false}={}){
+  async function swap(mode,{postFailure=false,readFailure=false,beforeConfirm}={}){
    faultPost=postFailure;faultRead=readFailure;
    postGate=new Promise(r=>releasePost=r);getGate=new Promise(r=>releaseGet=r);
    await page.waitForFunction(()=>!daily.busy&&!daily.loading&&!RT.modalOpen);
    // Drive the actual HTML drag handlers. This test measures the save and
    // scroll behavior independently of headless browser mouse drag synthesis.
-   await page.evaluate(mode=>{
+   if(await page.evaluate(()=>forecastPhoneBoard())){
+    await page.locator(mode==='post'?'[data-daily-post="A#0"]':'[data-daily-person="A#0"]').tap();
+    await page.locator(mode==='post'?'[data-swap-post]':'[data-daily-exchange]').tap();
+    await page.locator('#rtModal [name=group]').selectOption({label:'线路 B'});
+    await page.locator('#rtModal [name=target]').selectOption('B#0');
+    await page.getByRole('button',{name:'下一步'}).tap();
+   }else await page.evaluate(mode=>{
     const transfer=new DataTransfer();
     const source=document.querySelector(`[data-daily-${mode}="A#0"]`);
     const target=document.querySelector('[data-daily-slot="B#0"]');
@@ -77,6 +83,8 @@ let server,browser,log='';
     source.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:transfer}));
    },mode);
    await page.getByRole('button',{name:'确认交换',exact:true}).waitFor();
+   if(mode==='post')await page.locator('#rtModal [name=swapMode]').selectOption('with_people');
+   await beforeConfirm?.();
    await page.evaluate(()=>{
     scrollTo({top:700,behavior:'instant'});
     window.swapProbe={node:document.querySelector('[data-daily-person="A#0"]'),y:scrollY,bad:[],active:true};
@@ -123,9 +131,10 @@ let server,browser,log='';
    assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1));
   }
   let before=await data();await swap('person',{postFailure:true});assert.deepEqual((await data()).draft.plan,before.draft.plan);
-  // A competing operator updates the revision; recovery fetches only this day.
-  assert((await context.request.post(base+'/api/rotation-board/daily/2026-10-06',{data:{action:'draft_close',revision:before.revision,close:'20:00'}})).ok());
-  await swap('person');assert.deepEqual((await data()).draft.plan,before.draft.plan);
+  // Change the revision after opening the modal: an idle page may auto-sync sooner.
+  await swap('person',{beforeConfirm:async()=>{
+   assert((await context.request.post(base+'/api/rotation-board/daily/2026-10-06',{data:{action:'draft_close',revision:before.revision,close:'20:00'}})).ok());
+  }});assert.deepEqual((await data()).draft.plan,before.draft.plan);
   assert.equal(await page.locator('#draftClose').inputValue(),'20:00');
   // Save succeeds but reconciliation fails: preserve the old board and block edits.
   await swap('person',{readFailure:true});

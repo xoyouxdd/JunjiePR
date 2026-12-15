@@ -1,6 +1,8 @@
 """Recognition entry and review endpoints."""
 from __future__ import annotations
 from app.database.connection import reserve_writer
+from app.deduction_policy import lead_statement_filter
+from app.record_payloads import lead_statement_payload
 from app.employee_numbers import employee_number, employee_number_aliases
 
 from datetime import date, datetime
@@ -10,13 +12,13 @@ import json
 from typing import Literal
 from urllib.parse import quote
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from sqlalchemy import func, or_, select, update, text
+from sqlalchemy import case, func, or_, select, update, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.v2_auth import V2User, current_user, load_user_identity, require_permissions
 from app.database.connection import FILE_DIR, get_db
 from app.database.reference_data import LEGACY_CIRCLE_BY_VENUE
-from app.v2_models import Attraction, DeductionFollowUp, DeductionRecord, Employee, EmployeeRoleAssignment, RecognitionRecord, RecognitionAttachment, RecognitionInboxItem, RecognitionMonthlyQuota, RecognitionReissue, RecognitionReview, RecognitionType, Role, SickLeaveRecord, UserAccount
+from app.v2_models import Attraction, DeductionFollowUp, DeductionOriginalUpgrade, DeductionRecord, Employee, EmployeeRoleAssignment, RecognitionRecord, RecognitionAttachment, RecognitionInboxItem, RecognitionMonthlyQuota, RecognitionReissue, RecognitionReview, RecognitionType, Role, SickLeaveRecord, UserAccount
 from app.services import scoring_policies as scoring_config
 from app.recognition_encouragement import encouragement_options
 from app.recognition_timing import identify, stage
@@ -47,6 +49,7 @@ from app.services.identity import (
 from app.services.organization import current_leader_for_employee, direct_member_ids
 from app.upload_storage import save_image_upload
 from app.services.audit import historical_material_uploaders, write_audit
+from app.services.deduction_dates import correction_controls
 from app.record_payloads import (
     ATTENDANCE_FILTER_STATUSES,
     DEDUCTION_FILTER_STATUSES,
@@ -64,6 +67,8 @@ from app.recognition_policy import (
     SPECIAL_RECOGNITION_TYPES,
 )
 from app.access_policy import (
+    HR_PERFORMANCE_REGISTER,
+    PERFORMANCE_RECOGNITION_PERMISSIONS,
     SCOPED_HR_ROLE_CODE,
     ensure_enabled_frontline_target,
     ensure_enabled_scored_target,
@@ -81,6 +86,7 @@ from app.idempotency import (
     submission_payload_digest,
 )
 from app.data_cache import invalidate_data_caches
+from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 from app.search_utils import like_escaped_pattern
 from app.date_utils import parse_iso_date
 
@@ -202,9 +208,9 @@ def ensure_enabled_poc_target(db: Session, employee_id: int) -> tuple[Employee, 
     return target, target_role
 
 
-def apply_monthly_category_cap(db: Session, row: RecognitionRecord, recognition_type: RecognitionType) -> None:
+def apply_monthly_category_cap(db: Session, row: RecognitionRecord, recognition_type: RecognitionType, *, already_counted=False) -> None:
     """Freeze the actually credited score when a record becomes confirmed."""
-    if scoring_config.apply_credit(db, row):
+    if scoring_config.apply_credit(db, row, already_counted=already_counted):
         return
     row.credited_fraction = Decimal("0.00")
     row.monthly_cap_rule_code = None
@@ -246,7 +252,8 @@ def get_recognizers(attraction_id: int, recognition_date: str | None = None, db:
     circle = db.get(Attraction, attraction_id)
     if not circle or not circle.active or not circle.employee_circle:
         raise HTTPException(400, "请选择有效员工景点圈")
-    ensure_scoped_hr_attraction(db, user, attraction_id)
+    if user.base_role.code == "ADMIN" or HR_PERFORMANCE_REGISTER not in user.permissions:
+        ensure_scoped_hr_attraction(db, user, attraction_id)
     if recognition_date:
         parse_iso_date(recognition_date, "认可日期")
     rows = recognizer_options(db, attraction_id, recognition_date)
@@ -358,7 +365,9 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
         raise HTTPException(400, "认可内容必填且不能超过20字")
     target_id = int(employee_id or user.id)
     target, target_role = ensure_enabled_scored_target(db, target_id, "加分")
-    ensure_scoped_hr_employee(db, user, target)
+    cross_circle_performance = HR_PERFORMANCE_REGISTER in user.permissions
+    if not cross_circle_performance or user.base_role.code == "ADMIN":
+        ensure_scoped_hr_employee(db, user, target)
     target_category = scoring_category(target_role)
     target_duty_code = duty_code_at(db, target.id, recognition_date)
     is_self = target.id == user.id
@@ -367,7 +376,7 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
     if not is_self:
         if target_category == "supervisor":
             ensure_supervisor_target_allowed(db, user, target, recognition_date, "加分")
-        elif "EMPLOYEE_ADD" not in user.permissions:
+        elif not (PERFORMANCE_RECOGNITION_PERMISSIONS & user.permissions):
             raise HTTPException(403, "没有员工加分权限")
     attraction = db.get(Attraction, int(occurred_attraction_id or 0))
     if not attraction or not attraction.active or not attraction.recognition_venue:
@@ -375,7 +384,8 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
     target_circle = db.get(Attraction, target.attraction_id) if target.attraction_id else None
     if not target_circle or not target_circle.active or not target_circle.employee_circle:
         raise HTTPException(400, "被加分员工未配置有效景点圈")
-    if user.role.code == SCOPED_HR_ROLE_CODE and LEGACY_CIRCLE_BY_VENUE.get(attraction.name, attraction.name) != target_circle.name:
+    if (user.role.code == SCOPED_HR_ROLE_CODE and not cross_circle_performance
+            and LEGACY_CIRCLE_BY_VENUE.get(attraction.name, attraction.name) != target_circle.name):
         raise HTTPException(403, "景点圈HR只能登记所属景点圈发生的认可")
     recognition_type = db.get(RecognitionType, int(recognition_type_id or 0))
     if not recognition_type or not recognition_type.active:
@@ -735,7 +745,7 @@ async def create_self_recognition_batch(
 
 
 def ensure_poc_issuer(user: V2User) -> None:
-    if user.role.code not in SENIOR_RECOGNIZER_CODES or "POC_ISSUE" not in user.permissions:
+    if user.role.code not in SENIOR_RECOGNIZER_CODES | {"ADMIN"} or "POC_ISSUE" not in user.permissions:
         raise HTTPException(403, "仅TA GSM、GSM、AM、OM可以开具POC特别贡献")
 
 
@@ -1015,6 +1025,10 @@ def withdraw_recognition(
     row = db.get(RecognitionRecord, record_id)
     if not row:
         raise HTTPException(404, "签卡记录不存在")
+    if user.base_role.code == "ADMIN":
+        ensure_scoped_hr_attraction(db, user, row.home_attraction_id)
+    if row.source == EFFICIENCY_SOURCE:
+        raise HTTPException(409, "季度效率加分由对应的季度名单覆盖调整。")
     if user.id not in (row.employee_id, row.operator_employee_id) and "SYSTEM_ADMIN" not in user.permissions:
         raise HTTPException(403, "只有CM/TR本人、原代录人或管理员可以撤回")
     if row.status == "void":
@@ -1056,12 +1070,14 @@ def withdraw_recognition(
 
 @router.get("/entered-recognitions")
 def entered_recognitions(month: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    if "EMPLOYEE_ADD" not in user.permissions and "SYSTEM_ADMIN" not in user.permissions:
+    if "EMPLOYEE_ADD" not in user.permissions and "SYSTEM_ADMIN" not in user.permissions and not user.delegated("entries","void"):
         raise HTTPException(403, "没有代录查询权限")
     query = db.query(RecognitionRecord).filter(
         RecognitionRecord.operator_employee_id == user.id,
         RecognitionRecord.status != "void",
     )
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+        query = query.filter(RecognitionRecord.home_attraction_id.in_(user.admin_circles))
     if month:
         query = query.filter(RecognitionRecord.recognition_month == month)
     return [recognition_payload(row) for row in query.order_by(RecognitionRecord.submitted_at.desc()).limit(500).all()]
@@ -1118,7 +1134,7 @@ def supervisor_review_query(db: Session, user: V2User):
         raise HTTPException(403, "仅正式GSM、AM可以复核主管签卡")
     acting = RecognitionRecord.employee_acting_duty_code == "TA_GSM"
     not_acting = or_(RecognitionRecord.employee_acting_duty_code.is_(None), RecognitionRecord.employee_acting_duty_code != "TA_GSM")
-    scopes = ([not_acting, acting] if user.has_role("GSM") else []) + ([acting] if user.has_role("AM") else [])
+    scopes = ([not_acting, acting] if user.has_role("GSM") or user.delegated("supervisor") else []) + ([acting] if user.has_role("AM") else [])
     return db.query(RecognitionRecord).filter(
         RecognitionRecord.source == "self",
         RecognitionRecord.employee_role_code_snapshot == "SUPERVISOR",
@@ -1289,13 +1305,20 @@ def my_entries(
     db: Session = Depends(get_db),
     user: V2User = Depends(current_user),
 ):
-    can_view_entries = bool({"EMPLOYEE_ADD", "SICK_REGISTER", "DEDUCTION_DIRECT", "DEDUCTION_ALL", "SYSTEM_ADMIN"} & user.permissions)
+    can_view_entries = bool({"EMPLOYEE_ADD", "SICK_REGISTER", "DEDUCTION_DIRECT", "DEDUCTION_ALL",
+                             "SYSTEM_ADMIN", HR_PERFORMANCE_REGISTER} & user.permissions)
     poc_only = not can_view_entries and "POC_ISSUE" in user.permissions
     if not can_view_entries and not poc_only:
         raise HTTPException(403, "没有登记记录查询权限")
     if record_type not in {"all", "recognition", "deduction", "sick_leave", "follow_up"}:
         raise HTTPException(400, "记录类型无效")
-    if scope not in {"mine", "supervisors"}:
+    all_follow_ups = scope == "all_follow_ups"
+    if all_follow_ups:
+        if user.role.code not in GSM_CODES:
+            raise HTTPException(403, "仅GSM和TA GSM可查看全部景点圈的重复违规跟进单")
+        if record_type != "follow_up":
+            raise HTTPException(400, "全部景点圈范围仅适用于重复违规跟进单")
+    elif scope not in {"mine", "supervisors"}:
         raise HTTPException(400, "查询范围无效")
     if poc_only:
         if scope != "mine" or record_type not in {"all", "recognition"}:
@@ -1343,6 +1366,8 @@ def my_entries(
         ).outerjoin(
             RecognitionReissue, RecognitionReissue.original_id == RecognitionRecord.id,
         ).filter(RecognitionRecord.operator_employee_id == user.id)
+        if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+            query = query.filter(RecognitionRecord.home_attraction_id.in_(user.admin_circles))
         if poc_only:
             query = query.filter(RecognitionRecord.poc_period_type.is_not(None))
         if start_date:
@@ -1373,6 +1398,16 @@ def my_entries(
             items.append(payload)
     if record_type in {"all", "deduction"}:
         query = db.query(DeductionRecord)
+        if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+            query = query.filter(DeductionRecord.attraction_id_snapshot.in_(user.admin_circles))
+        business_date = DeductionRecord.occurred_on
+        business_month = DeductionRecord.deduction_month
+        if is_supervisor_entry_view:
+            query = query.outerjoin(DeductionOriginalUpgrade, DeductionOriginalUpgrade.record_id == DeductionRecord.id)
+            original_id = DeductionOriginalUpgrade.record_id
+            query = query.filter(or_(lead_statement_filter(), original_id.isnot(None))).add_entity(DeductionOriginalUpgrade)
+            business_date = case((original_id.isnot(None), DeductionRecord.incident_date), else_=business_date)
+            business_month = func.coalesce(DeductionOriginalUpgrade.original_month, business_month)
         if scope == "supervisors":
             if not supervisor_submitter_ids and not supervisor_role_names:
                 query = query.filter(DeductionRecord.id == -1)
@@ -1386,11 +1421,11 @@ def my_entries(
         else:
             query = query.filter(DeductionRecord.submitter_id == user.id)
         if start_date:
-            query = query.filter(DeductionRecord.occurred_on >= start_date)
+            query = query.filter(business_date >= start_date)
         if end_date:
-            query = query.filter(DeductionRecord.occurred_on <= end_date)
+            query = query.filter(business_date <= end_date)
         if month and not (start_date or end_date):
-            query = query.filter(DeductionRecord.deduction_month == month)
+            query = query.filter(business_month == month)
         if keyword:
             value = like_escaped_pattern(employee_number(keyword))
             query = query.filter(or_(DeductionRecord.employee_name.like(value, escape="\\"), DeductionRecord.employee_no.like(value, escape="\\")))
@@ -1398,13 +1433,24 @@ def my_entries(
             query = query.filter(DeductionRecord.status == status)
         elif status in RECOGNITION_FILTER_STATUSES or status in ATTENDANCE_FILTER_STATUSES:
             query = query.filter(DeductionRecord.id == -1)
-        for row in query.order_by(DeductionRecord.submitted_at.desc()).all():
+        for item in query.order_by(DeductionRecord.submitted_at.desc()):
+            row, original = item if is_supervisor_entry_view else (item, None)
             payload = deduction_payload(row)
+            if is_supervisor_entry_view:
+                lead_statement_payload(payload)
+                if original:
+                    payload.update(deduction_level=original.original_level_name, points=float(original.original_points),
+                                   actual_points=0, occurred_on=row.incident_date, deduction_month=original.original_month,
+                                   status_name="已处理", void_reason="", available_actions=[])
             if row.submitter_id == user.id and row.status in {"pending_material", "material_failed"}:
                 payload["available_actions"] = [*payload["available_actions"], "void"]
             items.append(payload)
     if record_type in {"all", "sick_leave"}:
         query = db.query(SickLeaveRecord).filter(SickLeaveRecord.import_source.notin_({"monthly_transaction_import", "single_backup"}))
+        if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+            query = query.filter(SickLeaveRecord.attraction_id_snapshot.in_(user.admin_circles))
+        if is_supervisor_entry_view:
+            query = query.filter(SickLeaveRecord.employee_id == user.id)
         if scope == "supervisors":
             query = query.filter(SickLeaveRecord.submitted_by.in_(supervisor_submitter_ids) if supervisor_submitter_ids else SickLeaveRecord.id == -1)
         else:
@@ -1423,8 +1469,11 @@ def my_entries(
         elif status in RECOGNITION_FILTER_STATUSES:
             query = query.filter(SickLeaveRecord.id == -1)
         items.extend(sick_leave_payloads(db, query.order_by(SickLeaveRecord.submitted_at.desc()).all()))
-    if scope != "supervisors" and record_type in {"all", "follow_up"}:
-        query = db.query(DeductionFollowUp).filter(DeductionFollowUp.supervisor_id == user.id)
+    follow_up_total = None
+    if user.base_role.code != "ADMIN" and scope != "supervisors" and record_type in {"all", "follow_up"}:
+        query = db.query(DeductionFollowUp)
+        if not all_follow_ups:
+            query = query.filter_by(supervisor_id=user.id)
         if start_date:
             query = query.filter(DeductionFollowUp.occurred_on >= start_date)
         if end_date:
@@ -1436,19 +1485,37 @@ def my_entries(
             query = query.filter(or_(DeductionFollowUp.employee_name.like(value), DeductionFollowUp.employee_no.like(value)))
         if status in {"pending", "issued"}:
             query = query.filter(DeductionFollowUp.status == status)
-        elif status in {"active", "void", "confirmed", "rejected"}:
+        elif status and (all_follow_ups or status in {"active", "void", "confirmed", "rejected"}):
             query = query.filter(DeductionFollowUp.id == -1)
-        items.extend(deduction_follow_up_payload(row) for row in query.order_by(DeductionFollowUp.created_at.desc()).all())
+        if all_follow_ups:
+            follow_up_total = query.count()
+        query = query.order_by(DeductionFollowUp.created_at.desc(), DeductionFollowUp.id.desc())
+        if all_follow_ups:
+            query = query.offset((page - 1) * page_size).limit(page_size)
+        for row in query.all():
+            payload = deduction_follow_up_payload(row)
+            if is_supervisor_entry_view:
+                payload.update(issued_deduction_id=None, issued_at="", issued_by_name="",
+                               status_name="已处理" if row.status == "issued" else "已提交经理处理")
+            items.append(payload)
     items.sort(key=lambda row: row["submitted_at"], reverse=True)
-    total = len(items)
+    total = follow_up_total if all_follow_ups else len(items)
     start = (page - 1) * page_size
-    page_items = items[start:start + page_size]
+    page_items = items if all_follow_ups else items[start:start + page_size]
     missing_uploaders = [
         row for row in page_items if row["record_type"] == "deduction" and not row["material_uploaded_by_name"]
     ]
     historical_uploaders = historical_material_uploaders(db, (row["id"] for row in missing_uploaders))
     for row in missing_uploaders:
         row["material_uploaded_by_name"] = historical_uploaders.get(row["id"], "")
+    if scope == "mine":
+        own_deduction_ids = [row["id"] for row in page_items if row["record_type"] == "deduction"]
+        if own_deduction_ids:
+            rows = db.query(DeductionRecord).filter(DeductionRecord.id.in_(own_deduction_ids)).all()
+            controls = correction_controls(db, user, rows)
+            for row in page_items:
+                if row["record_type"] == "deduction" and row["id"] in controls:
+                    row["effective_date_correction"] = controls[row["id"]]
     active_deductions = sum(row["actual_points"] for row in items if row["record_type"] == "deduction")
     recognition_score = sum(row.get("credited_fraction", row["fraction"]) for row in items if row["record_type"] == "recognition" and row["status"] == "confirmed")
     active_sick_days = sum(row["leave_days"] for row in items if row["record_type"] == "sick_leave" and row["status"] == "active")
@@ -1467,6 +1534,6 @@ def my_entries(
             "sick_leave_count": sum(row["record_type"] == "sick_leave" for row in items),
             "active_sick_days": round(active_sick_days, 1),
             "charged_sick_days": charged_sick_days,
-            "follow_up_count": sum(row["record_type"] == "follow_up" for row in items),
+            "follow_up_count": total if all_follow_ups else sum(row["record_type"] == "follow_up" for row in items),
         },
     }

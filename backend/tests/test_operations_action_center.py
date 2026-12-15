@@ -32,6 +32,27 @@ def login(client: TestClient, account: str, password: str = "1234") -> None:
     assert response.status_code == 200, response.text
 
 
+def test_repeated_workbench_reads_do_not_reconcile_announcements(monkeypatch):
+    from app import announcements
+
+    calls = []
+    original = announcements.sync_current
+
+    def track(db, *args, **kwargs):
+        calls.append('reconcile')
+        return original(db, *args, **kwargs)
+
+    with TestClient(app) as client:
+        login(client, 'CMTEST01')
+        monkeypatch.setattr(announcements, 'sync_current', track)
+        for _ in range(2):
+            assert client.get('/api/me').status_code == 200
+            assert client.get('/api/action-center').status_code == 200
+        assert calls == []
+        assert client.get('/api/announcements/summary').status_code == 200
+        assert calls == ['reconcile']
+
+
 def test_trial_and_reopened_medal_messages_do_not_reach_employee_action_center(monkeypatch):
     from datetime import date
     from app.services import attendance_medals

@@ -6,6 +6,15 @@ from uuid import uuid4
 from sqlalchemy import text
 
 
+def ensure_rotation_operator_time_indexes(db) -> None:
+    from app.rotation.namespace import OPERATION_TIME_INDEXES
+    from sqlalchemy import inspect
+    connection = db.connection()
+    for index in OPERATION_TIME_INDEXES:
+        if inspect(connection).has_table(index.table.name):
+            index.create(connection, checkfirst=True)
+
+
 def ensure_rotation_roster_name_remarks(db) -> None:
     for table in ('rotation_roster_entries', 'formal_rotation_roster_entries'):
         columns = {row[1] for row in db.execute(text(f'PRAGMA table_info({table})'))}

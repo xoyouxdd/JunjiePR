@@ -3,9 +3,15 @@ import base64
 from datetime import date, timedelta
 import json
 import math
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 import zlib
 
-from sqlalchemy import or_
+from sqlalchemy import case, create_engine, func, or_, select, true
+from sqlalchemy.orm import Session
+from app.employee_numbers import employee_number
 from app.rotation.namespace import tables_for
 from app.rotation.engine import ActionError
 
@@ -27,30 +33,44 @@ def bounds(start, end):
 
 def search(db, aid, query, start, end):
     bounds(start, end)
-    query = str(query or '').strip()[:100]
+    query = employee_number(query)[:100]
     if not query:
         return []
-    T = tables_for(db)
+    tables = tables_for(db)
     found = {}
-    # Include independent/archived rotation identities, not just active PR accounts.
-    escaped = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-    pattern = '%' + escaped + '%'
-    rows = (db.query(T.RotationRosterEntry.employee_no, T.RotationRosterEntry.name)
-            .filter(T.RotationRosterEntry.attraction_id == aid,
-                    T.RotationRosterEntry.work_date.between(start, end),
-                    or_(T.RotationRosterEntry.employee_no.like(pattern, escape='\\'),
-                        T.RotationRosterEntry.name.like(pattern, escape='\\')))
-            .distinct().order_by(T.RotationRosterEntry.employee_no).limit(12))
-    for no, name in rows:
-        found[no] = {'pid': no, 'name': name}
-    # Today's retained board can include manually added employees without a roster row.
-    for raw, in db.query(T.RotationDay.state_json).filter(T.RotationDay.attraction_id == aid,
-                                                        T.RotationDay.work_date.between(start, end)):
-        state = json.loads(raw)
-        for no, p in state.get('persons', {}).items():
-            if query.casefold() in (no + ' ' + p.get('name', '')).casefold():
-                found[no] = {'pid': no, 'name': p.get('name', no)}
-    return sorted(found.values(), key=lambda p: (p['pid'] != query, p['name'] != query, p['pid']))[:12]
+
+    def matches(table, number, name):
+        # SQLite's single max selects the name from the most recent matching workday.
+        return (select(number, name, func.max(table.work_date)).select_from(table)
+                .where(table.attraction_id == aid, table.work_date.between(start, end), number.is_not(None),
+                       or_(number.contains(query, autoescape=True), name.contains(query, autoescape=True)))
+                .group_by(number).order_by((number == query).desc(), (name == query).desc(), number).limit(12))
+
+    roster, day = tables.RotationRosterEntry, tables.RotationDay
+    for number, name, _ in db.execute(matches(roster, roster.employee_no, roster.name)):
+        found[number] = name
+    # Project identity fields in the database; a day also contains plans and live tasks.
+    person = func.json_each(day.state_json, '$.persons').table_valued('key', 'value')
+    rows = matches(day, person.c.key, func.json_extract(person.c.value, '$.name')).join(person, true())
+    for number, name, _ in db.execute(rows):
+        found[number] = name
+
+    # A retained historical event or segment may outlive both the roster and the day.
+    if len(found) < 12:
+        event = tables.RotationEvent
+        detail = case((func.json_valid(event.detail_json), event.detail_json))
+        event_name = func.coalesce(func.json_extract(detail, '$.rotation_identity.name'), event.employee_no)
+        for number, name, _ in db.execute(matches(event, event.employee_no, event_name)):
+            found.setdefault(number, name)
+    if len(found) < 12:
+        segment = tables.RotationSegment
+        numbers = (select(segment.employee_no).where(segment.attraction_id == aid,
+                   segment.work_date.between(start, end), segment.employee_no.contains(query, autoescape=True))
+                   .distinct().order_by((segment.employee_no == query).desc(), segment.employee_no).limit(12))
+        for number in db.scalars(numbers):
+            found.setdefault(number, number)
+    ordered = sorted(found, key=lambda no: (no != query, found[no] != query, no))[:12]
+    return [{'pid': no, 'name': found[no] or no} for no in ordered]
 
 
 def descriptor(state, pid):
@@ -202,12 +222,14 @@ def summary(days):
                             + sum(r['minutes'] for d in days for r in d['fallback']))}
 
 
-def payload(db, aid, pid, start, end):
+def payload(db, aid, pid, start, end, *, as_of=None):
     from app.rotation import service as S
     a, b, previous = bounds(start, end)
     T = tables_for(db)
-    cfg = db.query(T.RotationConfig).filter_by(attraction_id=aid).first()
-    clock_day, now = S.clock_now(cfg) if cfg else (date.today().isoformat(), 0)
+    if as_of is None:
+        cfg = db.query(T.RotationConfig).filter_by(attraction_id=aid).first()
+        as_of = S.clock_now(cfg) if cfg else (date.today().isoformat(), 0)
+    clock_day, now = as_of
     observations, names, damaged = {}, {}, set()
     records = (db.query(T.RotationSnapshot.work_date, T.RotationSnapshot.minute, T.RotationSnapshot.payload)
                .filter(T.RotationSnapshot.attraction_id == aid, T.RotationSnapshot.work_date.between(previous.isoformat(), end))
@@ -280,3 +302,42 @@ def payload(db, aid, pid, start, end):
             'start': start, 'end': end, 'previous': [previous.isoformat(), (a - timedelta(days=1)).isoformat()],
             'summary': summary(selected), 'priorSummary': summary(prior),
             'lines': sorted(lines.values(), key=lambda l: l['line']), 'days': selected}
+
+
+def read_isolated(db, aid, pid, start, end):
+    """Run the snapshot scan outside the process that serves live rotation."""
+    from app.rotation import service as S
+
+    bounds(start, end)
+    bind = db.get_bind()
+    database = bind.url.database
+    if bind.dialect.name != 'sqlite' or not database or database == ':memory:' or bind.url.query.get('uri'):
+        return payload(db, aid, pid, start, end)
+    table = tables_for(db).RotationConfig
+    cfg = db.query(table).filter_by(attraction_id=aid).first()
+    as_of = S.clock_now(cfg) if cfg else (date.today().isoformat(), 0)
+    db.rollback()  # The auth session does not hold a connection during the scan.
+    request = [str(Path(database).resolve()), aid, pid, start, end, as_of, bool(db.info.get('rotation_formal'))]
+    output = subprocess.run(
+        [sys.executable, '-m', 'app.rotation.person_insights'],
+        cwd=Path(__file__).resolve().parents[2], input=json.dumps(request),
+        capture_output=True, encoding='utf-8', check=True,
+        creationflags=getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    return json.loads(output.stdout)
+
+
+def _serve_read():
+    database, aid, pid, start, end, as_of, formal = json.load(sys.stdin)
+    uri = Path(database).as_uri() + '?mode=ro'
+    engine = create_engine('sqlite://', creator=lambda: sqlite3.connect(uri, uri=True))
+    try:
+        with Session(engine, info={'rotation_formal': formal}) as db:
+            db.connection().exec_driver_sql('BEGIN')
+            json.dump(payload(db, aid, pid, start, end, as_of=as_of), sys.stdout)
+    finally:
+        engine.dispose()
+
+
+if __name__ == '__main__':
+    _serve_read()

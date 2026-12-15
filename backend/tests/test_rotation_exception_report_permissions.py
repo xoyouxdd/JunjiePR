@@ -50,3 +50,48 @@ def test_screen_device_cannot_read_private_reports_but_managers_still_can():
             assert SECRET not in response.text
         login(manager, '9710020')
         assert SECRET in manager.get('/api/rotation-board/board').text
+
+
+def seed_incident(*, eligible=True):
+    aid = seed_today()
+    with SessionLocal() as db:
+        db.info['rotation_formal'] = True
+        with S.transaction(db):
+            clock = S.clock_now(S.load_config(db, aid))
+            day, minute = clock
+            row = S.day_row(db, aid, day)
+            state = S.day_state(row)
+            p = state['persons']['9710000']
+            p.update(state='exception', readyAt=None, assign=None,
+                     exception={'at': minute - 1, 'allowedAt': minute - 2, 'assignment': {'line': 'A1'}})
+            if not eligible:
+                p['absences'] = [{'start': minute - 5, 'end': minute + 10, 'label': '培训'}]
+            S.save_day(db, row, state)
+
+
+@pytest.mark.parametrize('eligible', [True, False])
+def test_screen_submits_current_reason_and_shared_board_only_grants_own_action(eligible):
+    seed_incident(eligible=eligible)
+    with TestClient(app) as screen, TestClient(app) as member, TestClient(app) as manager:
+        ok(screen.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
+        login(member, '9710000')
+        login(manager, '9710020')
+        day = ok(member.get('/api/rotation-board/board'))['day']
+        own = next(p for p in day['persons'] if p['pid'] == '9710000')
+        assert set(own['confirmationTokens']) == {'resolve_exception'}
+        assert all('confirmationTokens' not in p for p in day['persons'] if p != own)
+        endpoint = '/api/rotation-screen/act'
+        payload = dict(action='resolve_exception', pid=own['pid'], reason=SECRET,
+                       confirmation_token=own['confirmationTokens']['resolve_exception'], expected_recovery=eligible)
+        assert screen.post(endpoint, json={**payload, 'expected_recovery': not eligible}).status_code == 409
+        assert screen.post(endpoint, json={**payload, 'reason': '  '}).status_code == 400
+        result = ok(screen.post(endpoint, json=payload))
+        assert result['recovered'] is eligible and result['result']['source'] == 'screen'
+        assert ok(screen.post(endpoint, json=payload))['duplicate']
+        current = ok(manager.get('/api/rotation-board/board'))['day']
+        report = next(r for r in current['exceptionReports'] if r['pid'] == own['pid'])
+        assert report['reason'] == SECRET
+        assert report['status'] == ('manager_resolved' if eligible else 'reported')
+        assert (ok(member.get('/api/rotation-board/me'))['person']['state'] != 'exception') is eligible
+        assert SECRET not in screen.get('/api/rotation-screen/state').text
+        assert SECRET not in member.get('/api/rotation-board/board').text

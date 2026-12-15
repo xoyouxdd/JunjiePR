@@ -56,6 +56,17 @@ def reserve_writer(db: Session) -> None:
 
 
 @contextmanager
+def read_transaction(db: Session):
+    """Keep related SQLite reads on one snapshot without reserving the writer."""
+    db.rollback()
+    db.execute(text("BEGIN"))
+    try:
+        yield db
+    finally:
+        db.rollback()
+
+
+@contextmanager
 def write_transaction(db: Session):
     """Hold the writer for the block and release it as soon as the block fails.
 

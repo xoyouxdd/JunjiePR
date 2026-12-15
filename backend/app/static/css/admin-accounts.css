@@ -1,0 +1,12 @@
+.admin-grant {grid-column:1/-1;min-width:0;display:grid;gap:12px;padding:14px;border:1px solid #b9d0de;border-radius:14px}
+.admin-grant[hidden],.admin-grant [hidden],.admin-row[hidden]{display:none!important}
+.admin-grant details {border-top:1px solid #cedce5;padding:10px 0}
+.admin-grant summary {font-weight:650;cursor:pointer;padding:6px 0}
+.admin-grant summary small {float:right;font-variant-numeric:tabular-nums}
+.admin-grant .grant-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:4px 10px}
+.admin-grant .grant-grid label,.admin-grant details>label {display:flex!important;align-items:center;gap:8px;min-height:40px;cursor:pointer;font-size:14px}
+.admin-grant label:has(input:disabled){opacity:.55;cursor:default}
+.admin-grant input[type=checkbox]{width:18px!important;height:18px!important;min-height:0!important;margin:0;flex:none;accent-color:#126382}
+.admin-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;border-bottom:1px solid #cedce5;padding:16px 0;overflow-wrap:anywhere}
+.admin-row .actions,.admin-grant .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.admin-grant p,.admin-row p{margin:4px 0}

@@ -158,7 +158,7 @@ def test_paused_ticker_repairs_saved_early_plan_without_advancing(manager):
             shifts = {str(i): '07:00-16:00' for i in range(4)}
             roster = {'people': {pid: {'name': pid} for pid in shifts}, 'days': {DAY: shifts}}
             settings = S.settings_of(cfg)
-            state = E.build_draft(DAY, roster, {'lines': E.DEFAULT_LINES}, settings, {}, {}, push7_history={})
+            state = E.build_draft(DAY, roster, {'lines': E.DEFAULT_LINES}, settings, {}, push7_history={})
             engine = E.Engine(state, settings, Hooks({}))
             engine.publish(now, 'test')
             missing = state['plan']['seven'].pop('D1#3')
@@ -266,12 +266,29 @@ def test_two_people_confirm_separately_while_paused(manager):
     assert find(board(manager), second)['state'] == 'onpost'
 
 
-def test_off_duty_relief_uses_normal_business_rules(manager):
+@pytest.mark.parametrize('default_late', [True, False], ids=['default-late', 'daytime-relief'])
+def test_off_duty_relief_uses_normal_business_rules(manager, default_late, request):
     clock(manager, 'set', date=DAY, time='15:50:12')
+    # All three demo starts have at least two workers. Explicitly designate
+    # only the evening starts when exercising ordinary 07:15 shift relief.
+    path = '/api/rotation-board/config'
+    section = ok(manager.get(path))['late_shifts']
+    morning = (7 * 60 + 15) * 60
+    assert morning in section['defaults']
+    if not default_late:
+        evening = [16 * 3600, 19 * 3600]
+        ok(manager.put(path, json={'work_date': DAY, 'late_shifts': evening}))
+        request.addfinalizer(lambda: ok(manager.put(path, json={'work_date': DAY, 'late_shifts': section['selected']})))
+        assert ok(manager.get(path))['late_shifts']['selected'] == evening
+    else:
+        assert section['selected'] is None
     incoming = next(p for p in board(manager)['day']['persons'] if p['state'] == 'onpost')
     act(manager, action='shift', pid=incoming['pid'], start='07:15', end='20:00')
     pid = ready(manager)
     p = find(board(manager), pid)
+    if default_late:
+        assert p['assign']['kind'] == 'vacancy'
+        return
     assert p['assign']['kind'] == 'off'
     target = p['assign']['target']
     result = act(manager, action='depart', pid=pid, expected_line=p['assign']['line'], confirmation_token=p['confirmationTokens']['depart'])
@@ -312,10 +329,12 @@ def other_data(db, aid):
     # Compare every table, excluding only the exact run's mutable result rows
     # and the explicitly controlled clock column.
     from app.database.connection import Base
+    from app.rotation.namespace import FORMAL_OPERATION_ARCHIVE
     out = {}
     scoped = {getattr(F, name).__table__.name for name in [
         'RotationDay', 'RotationEvent', 'RotationSegment', 'RotationDuty', 'RotationNotice',
         'RotationSnapshot', 'RotationCapacitySample', 'RotationAnalysisDay']}
+    scoped.add(FORMAL_OPERATION_ARCHIVE.name)
     for table in Base.metadata.sorted_tables:
         rows = db.execute(table.select()).mappings().all()
         if table.name in scoped:
@@ -361,6 +380,11 @@ def test_restart_is_scoped_restores_initial_and_requires_two_confirmations(manag
         assert after['confirmationEpoch'] != prior['confirmationEpoch']
         assert not any(p['state'] == 'exception' for p in after['persons'].values())
     assert board(manager)['clock']['paused'] and board(manager)['clock']['speed'] == 1
+    account = ok(manager.get('/api/rotation-board/records/events', params={'date':DAY, 'scope':'account'}))['items']
+    restart = next(r for r in account if r['type'] == 'draft_reopen')
+    assert restart['actor_no'] == 'GSMTEST01' and restart['minute'] == pytest.approx(450.2)
+    assert any(r['type'] == 'pool_move' and r['employee_no'] == person['pid'] and r['id'] < restart['id']
+               for r in account)
     assert not ok(manager.get(status, params={'date': DAY, 'token': token}))['confirmed']
     assert manager.post('/api/rotation-board/act', json=confirmation).status_code == 409
     assert manager.post('/__local/rotation-clock', json={'action': 'restart', 'restart_token': preview['restart_token'], 'confirm_date': DAY}).status_code == 400
@@ -400,6 +424,10 @@ def test_control_requires_manager_but_personal_clock_is_readable():
         ok(member.post('/api/login', json={'employee_no': '9720001', 'password': 'rotation-local-2026'}))
         assert member.post('/__local/rotation-clock', json={'action': 'jump', 'minutes': 1}).status_code == 403
         assert anonymous.post('/__local/rotation-clock', json={'action': 'jump', 'minutes': 1}).status_code == 401
+        for page in ('events','actors','exceptions'):
+            url = f'/api/rotation-board/records/{page}'
+            assert member.get(url, params={'date':DAY}).status_code == 403
+            assert anonymous.get(url, params={'date':DAY}).status_code == 401
         assert ok(member.get('/__local/rotation-clock/state'))['clock']['localSimulation']
 
 

@@ -15,6 +15,7 @@ from app.date_utils import months_between, parse_iso_date
 from app.organization_queries import group_display_metadata_bulk
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, LEADER_CODES
 from app.score_policy import loa_month_exclusion
+from app.services.activities import EARNED_POINT_KINDS
 from app.v2_models import Attraction, AttendanceMonthlyScore, DeductionRecord, DeductionType, Employee, GroupMembership, RecognitionRecord, RecognitionType, Role, SickLeaveRecord
 from app.services.attendance import ensure_month_attendance
 from app.services.issuer_rankings import issuer_ranking_payload
@@ -72,6 +73,15 @@ def ranking_group_labels(db: Session, employee_ids: list[int], on_date: str) -> 
 
 def pr_ranking_scope(db: Session, user: V2User, attraction_id: int | None, population: str = "frontline", category: str = "overall") -> int | None:
     """Authorize before cache lookup; every ranking and export shares this scope."""
+    if user.base_role.code == "ADMIN":
+        if not user.delegated("ranking", "rank_export"):
+            raise HTTPException(403, "未授权排名数据")
+        if user.admin_circles is not None:
+            if attraction_id is None:
+                return min(user.admin_circles)
+            if attraction_id not in user.admin_circles:
+                raise HTTPException(403, "未授权此景点圈")
+        return attraction_id
     if category == "points" and user.role.code not in {"GSM", "AM", "OM"}:
         raise HTTPException(403, "仅GSM、AM和OM可以查看积点榜")
     if user.role.code not in GSM_CODES | {"AM", "OM", "HR_CIRCLE"}:
@@ -102,6 +112,8 @@ def pr_ranking_payload(
     page_size: int,
     attraction_id: int | None = None,
     population: str = "frontline",
+    *,
+    supervisor_details_for: int | None = None,
 ) -> dict:
     attraction_id = pr_ranking_scope(db, user, attraction_id, population, category)
     if population not in {"frontline", "supervisor", "all"} or (population == "all" and category != "gsm_leader") or (category == "leader" and population != "frontline"):
@@ -120,6 +132,8 @@ def pr_ranking_payload(
         raise HTTPException(400, "排名依据无效")
     if category == "points" and (subtype_id is not None or sort_by != "score"):
         raise HTTPException(400, "积点榜按区间累计积点排名")
+    if supervisor_details_for is not None and (category != "gsm_leader" or population == "frontline"):
+        raise HTTPException(403, "当前榜单和人群不支持查看主管认可明细")
 
     attraction = None
     if attraction_id is not None:
@@ -135,7 +149,8 @@ def pr_ranking_payload(
         if not attraction:
             raise HTTPException(400, "请选择有效的员工景点圈")
     if category in {"leader", "gsm_leader"}:
-        return issuer_ranking_payload(db, user, start_value, end_value, category, subtype_id, keyword, page, page_size, attraction, population)
+        return issuer_ranking_payload(db, user, start_value, end_value, category, subtype_id, keyword, page, page_size,
+                                      attraction, population, supervisor_details_for=supervisor_details_for)
     keyword_value = employee_number(keyword).lower()
     end_iso = end.isoformat()
     # Score rankings rank one population: CM/TR, or supervisors (主管绩效排行).
@@ -156,7 +171,7 @@ def pr_ranking_payload(
         entry = ActivityPointsEntry
         rows = db.query(entry.employee_id, func.sum(entry.delta), func.count(entry.id)).filter(
             entry.employee_id.in_(employee_ids),
-            entry.kind.in_(("recognition", "legacy_import")),
+            entry.kind.in_(EARNED_POINT_KINDS),
             entry.business_date.between(start.isoformat(), end_iso),
         ).group_by(entry.employee_id)
         for employee_id, score, count in rows:

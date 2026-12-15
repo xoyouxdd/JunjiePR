@@ -7,12 +7,13 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from app.database.migrations.rotation import (
     ensure_heat_pursuit_post_template_1126,
+    ensure_rotation_operator_time_indexes,
     ensure_rotation_five_posts,
     ensure_rotation_roster_name_remarks,
     ensure_rotation_six_posts,
     ensure_rotation_standby_e_line,
 )
-from app.database.migrations.upgrade_repair import ensure_rejected_upgrade_claim_release
+from app.database.migrations.upgrade_repair import ensure_rejected_upgrade_claim_release, release_reclassified_upgrade_claims
 
 from app.database.migrations.schema import (
     ensure_activity_auction_rules,
@@ -20,6 +21,8 @@ from app.database.migrations.schema import (
     ensure_deduction_incident_date,
     ensure_deduction_employee_type_snapshot,
     ensure_scoring_policy_snapshots,
+    ensure_score_exclusion_period_type,
+    separate_sta_periods,
     ensure_about_system_credit_columns,
     ensure_month_rank_comment_column,
     ensure_learning_categories,
@@ -52,6 +55,7 @@ from app.database.migrations.sick_leave import (
 
 from app.database.migrations.organization import (
     ensure_acting_duty_columns_and_migrate,
+    ensure_archive_statistics_close_policy,
     ensure_group_leader_types,
     ensure_group_codes,
     resequence_all_group_codes,
@@ -102,6 +106,11 @@ MIGRATION_RUNNERS: tuple[tuple[str, Callable[[Session], None]], ...] = (
     ('2026-11-rotation-heat-pursuit-post-template-1126', ensure_heat_pursuit_post_template_1126),
     ('2026-11-activity-template-key', ensure_activity_template_key),
     ('2026-11-activity-auction-rules', ensure_activity_auction_rules),
+    ('2026-12-archive-statistics-close-policy', ensure_archive_statistics_close_policy),
+    ('2026-12-rotation-operator-time-indexes', ensure_rotation_operator_time_indexes),
+    ('2026-12-score-exclusion-period-type', ensure_score_exclusion_period_type),
+    ('2026-12-separate-sta-periods', separate_sta_periods),
+    ('2026-12-reclassified-upgrade-claim-release', release_reclassified_upgrade_claims),
 )
 SCHEMA_MIGRATION_STEPS = [(key, runner.__name__) for key, runner in MIGRATION_RUNNERS]
 

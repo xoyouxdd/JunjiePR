@@ -11,7 +11,7 @@ from app.services.organization import (
     active_group_memberships, current_leader_for_employee, group_leader_of_type,
     groups_assigned_to, sync_pending_reviewers,
 )
-from app.v2_models import GroupMembership, RecognitionRecord, Role, WorkGroup
+from app.v2_models import GroupLeaderAssignment, GroupMembership, RecognitionRecord, Role, WorkGroup
 
 if TYPE_CHECKING:
     from app.services.employee_commands import EmployeeEditContext
@@ -26,22 +26,39 @@ def relinquish_ineligible_leadership(
             assignment = group_leader_of_type(context.db, group.id, leader_type, context.today_text)
             if not assignment or assignment.leader_employee_id != context.employee.id or keeps[leader_type]:
                 continue
-            other_type = "acting" if leader_type == "formal" else "formal"
-            if active_group_memberships(context.db, group.id, context.today_text) and not group_leader_of_type(
-                context.db, group.id, other_type, context.today_text,
-            ):
-                context.warnings.append(f"{group.name}现在没有负责人，组员的签卡暂时无人复核，请到小组管理设置")
-            assignment.status = "ended"
-            assignment.ends_on = max(assignment.starts_on, context.today_text)
-            group.revision += 1
-            context.db.flush()
-            sync_pending_reviewers(context.db, group.id)
-            label = "主管" if leader_type == "formal" else "代理主管"
-            context.audit(
-                f"卸任小组{label}", "work_group", group.id,
-                before={label: context.employee.name}, after={label: "无"},
-                reason=f"身份由{current_role.name}变更为{new_role.name}",
-            )
+            end_group_leadership(context, assignment, f"身份由{current_role.name}变更为{new_role.name}")
+
+
+def end_group_leadership(context: EmployeeEditContext, assignment: GroupLeaderAssignment, reason: str) -> None:
+    group, leader_type = assignment.group, assignment.leader_type
+    other_type = "acting" if leader_type == "formal" else "formal"
+    if active_group_memberships(context.db, group.id, context.today_text) and not group_leader_of_type(
+        context.db, group.id, other_type, context.today_text,
+    ):
+        context.warnings.append(f"{group.name}现在没有负责人，组员的签卡暂时无人复核，请到小组管理设置")
+    assignment.status = "ended"
+    assignment.ends_on = max(assignment.starts_on, context.today_text)
+    group.revision += 1
+    context.db.flush()
+    sync_pending_reviewers(context.db, group.id)
+    label = "主管" if leader_type == "formal" else "代理主管"
+    context.audit(
+        f"卸任小组{label}", "work_group", group.id,
+        before={label: context.employee.name}, after={label: "无"},
+        reason=reason,
+    )
+
+
+def end_unavailable_gsm_delegations(context: EmployeeEditContext) -> None:
+    if not context.existing_base_role or context.existing_base_role.code != "GSM":
+        return
+    moved = context.employee.attraction_id != context.original_attraction_id
+    disabled = "account_enabled" in context.payload and not context.payload["account_enabled"]
+    if moved or disabled:
+        for group in groups_assigned_to(context.db, context.employee.id):
+            assignment = group_leader_of_type(context.db, group.id, "acting", context.today_text)
+            if assignment and assignment.leader_employee_id == context.employee.id:
+                end_group_leadership(context, assignment, "GSM调离原景点圈" if moved else "GSM账号停用")
 
 
 def _current_membership(context: EmployeeEditContext) -> GroupMembership | None:

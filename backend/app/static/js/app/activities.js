@@ -1,6 +1,6 @@
 import { api, json } from './api.js';
 import { esc, portalPath } from './format.js';
-import { beginViewRequest, pageTimeout } from './context.js';
+import { beginViewRequest, pageTimeout, registerPageCleanup } from './context.js';
 import { formModal, noticeModal } from './dialogs.js';
 import { state } from './state.js';
 import { toast } from './toast.js';
@@ -8,6 +8,8 @@ import { newSubmissionKey as key } from './submission.js';
 import { prizePhotoFields, bindPrizePhotos, uploadPrizePhotos } from './activity-photo.js';
 import { signActivityAward, viewActivityReceipt } from './activity-signature.js';
 import { gotoTab } from './navigation.js';
+import { backPersonal, personalEntry, pushPersonal, updatePersonal } from './personal-history.js';
+import { loadUiLibrary } from './ui-libraries.js';
 
 const labels={draft:'草稿',published:'已发布',completed:'已结案',cancelled:'已取消',open:'开放',settled:'已开奖 / 成交',unsold:'流拍',pending:'待开奖',ready:'待领取',claimed:'旧核销（无签名）',issued:'已发放，待签收',disputed:'签收异常',signed:'已签收',refunded:'已退款',expired:'逾期关闭',defaulted:'竞拍违约'};
 const stamp=value=>String(value||'').replace('T',' ').slice(0,16);
@@ -259,29 +261,70 @@ async function activityDialog(templateKey,draft=null){
 
 export async function renderActivities(){
   const request=beginViewRequest();
-  const destination=state.activityDestination;
+  const saved=personalEntry();
+  const tracked=['activities','activityDetail','activityExpanded'].includes(saved?.screen);
+  const destination=state.activityDestination || (tracked?{...saved,from:'home'}:null);
   state.activityDestination=null;
   if(!request.write('<section id="activitiesPage" class="activities-page"><p class="empty">正在查询活动…</p></section>'))return;
   const host=document.getElementById('activitiesPage');
-  let data,filter=destination?.filter||'all',sequence=0,page=1,displayedFilter='all';
+  let data,filter=destination?.filter||'all',sequence=0,page=tracked?saved.page||1:1,displayedFilter='all';
   let loading=false;
-  let focusedEvent=destination?.eventId||null,displayedEvent=null,returnToPending=false;
+  let focusedEvent=destination?.eventId||null,displayedEvent=null,returnToPending=tracked && saved.parent==='activities' && saved.screen==='activityDetail';
   let revealDestination=Boolean(destination);
-  const details=new Map(),recordViews=new Map(),opened=new Set(),detailLoads=new Map();
+  const details=new Map(),recordViews=new Map(),opened=new Set(tracked?saved.opened:[]),detailLoads=new Map();
   if(focusedEvent)opened.add(focusedEvent);
   const pager=(current,total,size,kind,id='')=>{const pages=Math.max(1,Math.ceil(total/size));return `<nav class="activity-pagination" aria-label="${kind==='list'?'活动':'核销记录'}分页"><button type="button" class="secondary" data-page-kind="${kind}" data-page-event="${id}" data-page="${current-1}" ${current<=1?'disabled':''}>上一页</button><span>${current} / ${pages} · ${total}${kind==='list'?'场':'条'}</span><button type="button" class="secondary" data-page-kind="${kind}" data-page-event="${id}" data-page="${current+1}" ${current>=pages?'disabled':''}>下一页</button></nav>`;};
   const active=()=>request.isCurrent()&&host.isConnected;
+  const simpleCover=window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+  let featuredEventId,glassTarget,glassLoading,glassRuntime,unmountGlass;
+  function clearCoverGlass(){
+    glassTarget=null;
+    unmountGlass?.();
+    unmountGlass=null;
+  }
+  function disposeCoverGlass(){
+    clearCoverGlass();
+    glassRuntime?.disposeActivityCoverGlass();
+  }
+  function syncCoverGlass(){
+    if(!active())return;
+    if(simpleCover.matches||!featuredEventId){disposeCoverGlass();return;}
+    const target=host.querySelector('details:not([open]) > summary .activity-cover-glass');
+    if(target===glassTarget)return;
+    clearCoverGlass();
+    if(!target)return;
+    glassTarget=target;
+    const mount=runtime=>{
+      if(!runtime||!active()||target!==glassTarget||!target.isConnected||target.closest('details').open||unmountGlass)return;
+      glassRuntime=runtime;
+      try{unmountGlass=runtime.mountActivityCoverGlass(target);}
+      catch(_){/* The native activity summary and its CSS stay usable. */}
+    };
+    if(glassRuntime)mount(glassRuntime);
+    else{
+      glassLoading??=loadUiLibrary('activityGlass');
+      void glassLoading.then(mount);
+    }
+  }
+  simpleCover.addEventListener('change',syncCoverGlass);
+  registerPageCleanup(()=>{
+    simpleCover.removeEventListener('change',syncCoverGlass);
+    disposeCoverGlass();
+  });
   const backLink=()=>returnToPending
     ? '<button type="button" class="secondary" data-activity-back>‹ 返回待处理活动</button>'
     : destination?.from?'<button type="button" class="secondary" data-activity-back>‹ 返回积点卡</button>':'';
   function bindBack(){
     host.querySelector('[data-activity-back]')?.addEventListener('click',()=>{
+      if(tracked && backPersonal(returnToPending?'activities':'home'))return;
       if(returnToPending){
         focusedEvent=null;returnToPending=false;filter='pending';opened.clear();revealDestination=true;load();
       }else gotoTab(destination.from);
     });
   }
   function paintPending(result){
+    featuredEventId=undefined;
+    disposeCoverGlass();
     const rows=result.items.map(item=>`<li class="activity-pending-row">
       <div><strong>${esc(item.title)}</strong><small>${esc({issued:'待签收'}[item.state]||labels[item.state])} · 已支出 ${esc(item.cost)} 点</small></div>
       <button type="button" class="secondary" data-pending-event="${esc(item.event_id)}">${{ready:'查看领取',issued:'查看签收'}[item.state]||'查看活动'} ›</button>
@@ -294,6 +337,7 @@ export async function renderActivities(){
     bindBack();
     host.querySelectorAll('[data-pending-event]').forEach(button=>button.onclick=()=>{
       focusedEvent=Number(button.dataset.pendingEvent);
+      if(tracked)pushPersonal('activityDetail',{filter:'all',eventId:focusedEvent,page});
       returnToPending=true;
       filter='all';
       opened.clear();
@@ -306,9 +350,10 @@ export async function renderActivities(){
     });
   }
   function paint(){
+    clearCoverGlass();
     const funds=data.balance;
     const events=data.items;
-    host.innerHTML=`${focusedEvent?backLink():''}<section class="panel activity-heading"><header class="activity-heading-top"><div><h2>${focusedEvent?'活动详情':'活动中心'}</h2>${data.can_create||data.can_manage?`<button type="button" class="activity-text-link" data-filter="manage" aria-pressed="${filter==='manage'}">管理活动</button>`:''}</div><button type="button" class="activity-text-link" data-my-records>我的记录 ›</button></header><div class="activity-wallet">${walletMarkup(funds)}</div></section>
+    host.innerHTML=`${backLink()}<section class="panel activity-heading"><header class="activity-heading-top"><div><h2>${focusedEvent?'活动详情':'活动中心'}</h2>${data.can_create||data.can_manage?`<button type="button" class="activity-text-link" data-filter="manage" aria-pressed="${filter==='manage'}">管理活动</button>`:''}</div><button type="button" class="activity-text-link" data-my-records>我的记录 ›</button></header><div class="activity-wallet">${walletMarkup(funds)}</div></section>
       <div class="activity-toolbar"><nav class="activity-tabs" aria-label="活动筛选">${[['all','全部活动'],['mine','我的活动'],['sign',signatureMarkup(data.pending_signatures||0)]].map(([id,name])=>`<button type="button" data-filter="${id}" aria-pressed="${filter===id}">${name}</button>`).join('')}</nav><button type="button" class="activity-refresh" data-refresh aria-label="刷新" title="刷新活动"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.4 7M20 4v6h-6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
       ${filter==='manage'?`<div class="activity-manage-bar"><span>活动管理</span>${data.can_create?'<div class="activity-create-actions"><button type="button" class="secondary" data-create="ichiban">使用一番赏模板</button><button type="button" class="secondary" data-create="auction">使用拍卖模板</button><button type="button" class="primary" data-create>创建活动</button></div>':''}</div>`:''}
       <div class="activity-events">${events.map(event=>eventMarkup(details.get(event.id)||event,funds,opened.has(event.id))).join('')||'<section class="panel empty">暂无符合条件的活动</section>'}</div>${!focusedEvent&&data.total>data.page_size?pager(page,data.total,data.page_size,'list'):''}`;
@@ -318,12 +363,25 @@ export async function renderActivities(){
     host.querySelector('[data-my-records]').onclick=()=>host.querySelector('[data-filter=mine]').click();
     host.querySelectorAll('[data-create]').forEach(button=>button.addEventListener('click',async()=>{if(await activityDialog(button.dataset.create)){page=1;await load();}}));
     bindEventControls(host);
+    if(tracked && !focusedEvent){
+      host.querySelectorAll('details[data-event] > summary').forEach(summary=>summary.addEventListener('click',()=>{
+        const node=summary.parentElement, id=Number(node.dataset.event);
+        const ids=new Set(opened);
+        if(node.open)ids.delete(id);else ids.add(id);
+        if(!ids.size && backPersonal('activities'))return;
+        const fields={filter,page,opened:[...ids]};
+        if(personalEntry()?.screen==='activities')pushPersonal('activityExpanded',fields);
+        else updatePersonal('activityExpanded',fields);
+      }));
+    }
     host.querySelectorAll('details[data-event]').forEach(node=>node.addEventListener('toggle',()=>{
       if(!node.isConnected)return;const id=Number(node.dataset.event);
-      node.querySelector('.activity-card-cta').textContent=node.open?'收起详情 −':'查看活动 ›';
+      node.querySelector('.activity-card-cta-label').textContent=node.open?'收起详情 −':'查看活动 ›';
+      syncCoverGlass();
       if(node.open){opened.add(id);if(!details.has(id)&&!detailLoads.has(id))loadDetail(id);}else opened.delete(id);
     }));
     host.querySelectorAll('[data-page-kind]').forEach(b=>b.onclick=()=>{if(b.dataset.pageKind==='list'){page=Number(b.dataset.page);opened.clear();load();}else{const id=Number(b.dataset.pageEvent);recordViews.get(id).page=Number(b.dataset.page);loadRecords(id);}});
+    syncCoverGlass();
   }
   function bindEventControls(root){
     root.querySelectorAll('[data-prize-photo-view]').forEach(button=>button.onclick=()=>noticeModal(button.dataset.photoName,`<img class="activity-photo-full" src="${esc(portalPath(button.dataset.photoUrl))}" alt="${esc(button.dataset.photoName)}">`,'关闭预览'));
@@ -364,7 +422,8 @@ export async function renderActivities(){
     const status=labels[event.state];
     const ichiban=event.template_key==='ichiban';
     const auction=event.template_key==='auction';
-    const summary=`<summary>${ichiban||auction?'':`<span class="activity-cover activity-cover-${event.kind==='auction'?'auction':'draw'}">${giftArt}<span>${event.kind==='draw'?'必得抽奖':'积点拍卖'}</span></span>`}<span class="activity-card-copy"><b>${esc(event.title)}</b><span class="activity-status" data-status="${esc(event.state)}">${esc(status)}</span><small>${auction?'使用可用积点竞拍':ichiban?`必得抽奖，适用范围：${circles}`:`${event.kind==='draw'?'参与即有礼':'以积点竞价'} · ${circles}`}</small><span class="activity-card-cta">${open?'收起详情 −':'查看活动 ›'}</span></span></summary>`;
+    const glass=event.id===featuredEventId?' activity-cover-glass':'';
+    const summary=`<summary>${ichiban||auction?'':`<span class="activity-cover activity-cover-${event.kind==='auction'?'auction':'draw'}">${giftArt}<span>${event.kind==='draw'?'必得抽奖':'积点拍卖'}</span></span>`}<span class="activity-card-copy"><b>${esc(event.title)}</b><span class="activity-status" data-status="${esc(event.state)}">${esc(status)}</span><small>${auction?'使用可用积点竞拍':ichiban?`必得抽奖，适用范围：${circles}`:`${event.kind==='draw'?'参与即有礼':'以积点竞价'} · ${circles}`}</small><span class="activity-card-cta${glass}"><span class="activity-card-cta-label">${open?'收起详情 −':'查看活动 ›'}</span></span></span></summary>`;
     const cardStart=`<details class="panel activity-event${ichiban?' activity-ichiban':auction?' activity-auction-template':''}" data-event="${event.id}" ${open?'open':''}>${summary}`;
     if(!event.lots)return `${cardStart}<div class="activity-event-body"><p class="field-hint">展开后加载奖池和领取记录</p><button type="button" class="secondary" data-detail-retry="${event.id}">加载详情</button></div></details>`;
     return `${cardStart}
@@ -412,7 +471,9 @@ export async function renderActivities(){
       const oldRecords=node.querySelector('.activity-records'),nextBody=template.content.querySelector('.activity-event-body');
       const focus=oldRecords?.contains(document.activeElement)?document.activeElement:null;
       if(oldRecords&&nextBody.querySelector('.activity-records'))nextBody.querySelector('.activity-records').replaceWith(oldRecords);
+      if(node.contains(glassTarget))clearCoverGlass();
       node.querySelector('summary').innerHTML=template.content.querySelector('summary').innerHTML;
+      syncCoverGlass();
       node.querySelector('.activity-event-body').replaceWith(nextBody);
       if(oldRecords){updateRecords(id);focus?.focus();}
       bindEventControls(node);
@@ -565,7 +626,12 @@ export async function renderActivities(){
     if(success&&active())await load();
   }
   async function load(quiet=false){
+    if(!active())return;
     const current=++sequence;
+    if(tracked && !focusedEvent){
+      const screen=personalEntry()?.screen;
+      if(screen)updatePersonal(screen,{screen:opened.size?'activityExpanded':'activities',filter,page,opened:[...opened],eventId:null});
+    }
     loading=true;
     try{
       if(filter==='pending'){
@@ -589,7 +655,11 @@ export async function renderActivities(){
       const samePage=data&&data.page===result.page&&displayedFilter===filter&&displayedEvent===focusedEvent
         &&data.items.map(e=>e.id).join(',')===result.items.map(e=>e.id).join(',');
       data=result;displayedFilter=filter;displayedEvent=focusedEvent;detailLoads.clear();
+      featuredEventId=!focusedEvent&&filter==='all'
+        ?result.items.find(event=>event.state==='published'&&['ichiban','auction'].includes(event.template_key))?.id
+        :undefined;
       if(samePage){
+        clearCoverGlass();
         host.querySelector('.activity-wallet').innerHTML=walletMarkup(data.balance);
         const signFilter=host.querySelector('[data-filter="sign"]');
         if(signFilter)signFilter.innerHTML=signatureMarkup(data.pending_signatures||0);
@@ -605,12 +675,21 @@ export async function renderActivities(){
           const next=[...template.content.querySelectorAll('button')];nav.querySelectorAll('button').forEach((button,i)=>{button.disabled=next[i].disabled;button.dataset.page=next[i].dataset.page;});
           nav.querySelector('span').textContent=template.content.querySelector('span').textContent;
         }
+        syncCoverGlass();
       }
       else{details.clear();paint();}
       await Promise.all(result.items.filter(e=>opened.has(e.id)).map(e=>loadDetail(e.id)));
       if(active()&&current===sequence&&revealDestination){host.scrollIntoView({block:'start'});revealDestination=false;}
     }
-    catch(error){if(!active()||current!==sequence||error.name==='AbortError')return;if(data){if(!quiet)toast(error.message,true);}else{host.innerHTML=`<section class="panel"><p role="alert">${esc(error.message)}</p><button type="button" class="secondary" data-retry>重新加载</button></section>`;host.querySelector('[data-retry]').onclick=()=>load();}}
+    catch(error){
+      if(!active()||current!==sequence||error.name==='AbortError')return;
+      if(data){if(!quiet)toast(error.message,true);}
+      else{
+        host.innerHTML=`${backLink()}<section class="panel"><p role="alert">${esc(error.message)}</p><button type="button" class="secondary" data-retry>重新加载</button></section>`;
+        bindBack();
+        host.querySelector('[data-retry]').onclick=()=>load();
+      }
+    }
     finally{if(current===sequence)loading=false;}
   }
 

@@ -10,8 +10,9 @@
   <link rel="manifest" href="static/manifest.json?v=__STATIC_CACHE_VERSION__">
   <link rel="icon" type="image/png" href="static/images/fzpr-icon.png?v=__STATIC_CACHE_VERSION__">
   <link rel="apple-touch-icon" href="static/images/fzpr-icon.png?v=__STATIC_CACHE_VERSION__">
-  <title>FZ 团队工作台</title>
+  <title>FZ团队工作台</title>
   <script src="static/js/appearance-boot.js?v=__STATIC_CACHE_VERSION__"></script>
+  <link rel="stylesheet" href="static/css/admin-accounts.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/style.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/workspace-ui.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/workbench.css?v=__STATIC_CACHE_VERSION__">
@@ -25,7 +26,6 @@
   <link rel="stylesheet" href="static/css/score-settings.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/avatars.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/monthly-memory.css?v=__STATIC_CACHE_VERSION__">
-  <link rel="stylesheet" href="static/css/legacy-points.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/personal-center.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/guest-letters.css?v=__STATIC_CACHE_VERSION__">
   <link rel="stylesheet" href="static/css/appearance.css?v=__STATIC_CACHE_VERSION__">
@@ -61,7 +61,6 @@
         "./static/js/app/absence.js": "./static/js/app/absence.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/attendance-medals.js": "./static/js/app/attendance-medals.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/activity-points.js": "./static/js/app/activity-points.js?v=__STATIC_CACHE_VERSION__",
-        "./static/js/app/legacy-points.js": "./static/js/app/legacy-points.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/activities.js": "./static/js/app/activities.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/activity-photo.js": "./static/js/app/activity-photo.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/activity-signature.js": "./static/js/app/activity-signature.js?v=__STATIC_CACHE_VERSION__",
@@ -76,6 +75,7 @@
         "./static/js/app/deduction-event.js": "./static/js/app/deduction-event.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/deduction-materials.js": "./static/js/app/deduction-materials.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/deductions.js": "./static/js/app/deductions.js?v=__STATIC_CACHE_VERSION__",
+        "./static/js/app/deduction-dates.js": "./static/js/app/deduction-dates.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/dialogs.js": "./static/js/app/dialogs.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/employee-picker.js": "./static/js/app/employee-picker.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/entries.js": "./static/js/app/entries.js?v=__STATIC_CACHE_VERSION__",
@@ -86,15 +86,20 @@
         "./static/js/app/guest-letters.js": "./static/js/app/guest-letters.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/guest-letter-manager.js": "./static/js/app/guest-letter-manager.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/home.js": "./static/js/app/home.js?v=__STATIC_CACHE_VERSION__",
+        "./static/js/app/personal-history.js": "./static/js/app/personal-history.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/monthly-memory.js": "./static/js/app/monthly-memory.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/monthly-memory-copy.js": "./static/js/app/monthly-memory-copy.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/honors.js": "./static/js/app/honors.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/hr.js": "./static/js/app/hr.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/score-settings.js": "./static/js/app/score-settings.js?v=__STATIC_CACHE_VERSION__",
+        "./static/js/app/admin-accounts.js": "./static/js/app/admin-accounts.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/hr-employees.js": "./static/js/app/hr-employees.js?v=__STATIC_CACHE_VERSION__",
+        "./static/js/app/hr-account-changes.js": "./static/js/app/hr-account-changes.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/members.js": "./static/js/app/members.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/monthly-report.js": "./static/js/app/monthly-report.js?v=__STATIC_CACHE_VERSION__",
+        "./static/js/app/hr-report-drafts.js": "./static/js/app/hr-report-drafts.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/navigation.js": "./static/js/app/navigation.js?v=__STATIC_CACHE_VERSION__",
+        "./static/js/app/quarterly-efficiency.js": "./static/js/app/quarterly-efficiency.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/operations.js": "./static/js/app/operations.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/daily-wish.js": "./static/js/app/daily-wish.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/rankings.js": "./static/js/app/rankings.js?v=__STATIC_CACHE_VERSION__",
@@ -107,6 +112,7 @@
         "./static/js/app/reviews.js": "./static/js/app/reviews.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/rotation-task-presentation.js": "./static/js/rotation-task-presentation.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/rotation.js": "./static/js/app/rotation.js?v=__STATIC_CACHE_VERSION__",
+        "./static/js/app/rotation-updates.js": "./static/js/app/rotation-updates.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/security.js": "./static/js/app/security.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/state.js": "./static/js/app/state.js?v=__STATIC_CACHE_VERSION__",
         "./static/js/app/statistics.js": "./static/js/app/statistics.js?v=__STATIC_CACHE_VERSION__",

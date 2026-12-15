@@ -11,12 +11,12 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.role_constants import DUTY_ROLE_CODES
-from app.services.identity import base_role_at, can_lead_on, role_at
-from app.services.organization import active_group_leader, formal_leader_eligible
+from app.services.identity import base_role_at, role_at
+from app.services.organization import active_group_leader, effective_acting_assignment_ids, formal_leader_eligible, sync_pending_reviewers
 from app.services.management_scopes import synchronize_gsm_management_scope
 from app.v2_models import (
     EmployeeActingDuty, EmployeeRoleAssignment, GroupLeaderAssignment,
-    RecognitionRecord, SystemAlert,
+    SystemAlert,
 )
 
 
@@ -84,24 +84,26 @@ def process_role_expirations(db: Session) -> None:
             current = role_at(db, duty.employee_id, today_text)
             synchronize_gsm_management_scope(db, duty.employee, current.code if current else None, today_text)
     db.flush()
-    for leader_assignment in db.query(GroupLeaderAssignment).filter(GroupLeaderAssignment.status == "active").all():
+    assignments = db.query(GroupLeaderAssignment).filter_by(status="active").all()
+    eligible_acting = effective_acting_assignment_ids(db, assignments, today_text)
+    for leader_assignment in assignments:
+        if leader_assignment.starts_on > today_text:
+            continue
         if leader_assignment.ends_on and leader_assignment.ends_on < today_text:
             still_valid = False
         elif leader_assignment.leader_type == "formal":
             # A 主管 acting as TA GSM keeps their group.
             still_valid = formal_leader_eligible(db, leader_assignment.leader_employee_id, today_text)
         else:
-            still_valid = can_lead_on(db, leader_assignment.leader_employee_id, today_text)
+            still_valid = leader_assignment.id in eligible_acting
         if still_valid:
             continue
         leader_assignment.status = "ended"
         leader_assignment.ends_on = min(leader_assignment.ends_on or today_text, today_text)
         group = leader_assignment.group
-        db.query(RecognitionRecord).filter(
-            RecognitionRecord.assigned_reviewer_id == leader_assignment.leader_employee_id,
-            RecognitionRecord.status == "pending",
-        ).update({RecognitionRecord.assigned_reviewer_id: None}, synchronize_session=False)
+        group.revision += 1
         db.flush()
+        sync_pending_reviewers(db, group.id)
         if active_group_leader(db, group.id, today_text):
             # The other leader (formal or acting) keeps the group running.
             continue

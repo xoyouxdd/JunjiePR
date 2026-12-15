@@ -24,7 +24,10 @@ def test_alias_is_strictly_one_zero_before_seven_ascii_digits(raw,want):
 
 
 def create(c, number, name='合成兼容员工'):
-    response=c.post('/api/hr/employees',json={'employee_no':number,'name':name,'role_code':'CM','attraction_id':circle(c)})
+    payload={'employee_no':number,'name':name,'role_code':'CM','attraction_id':circle(c)}
+    review=c.post('/api/hr/employee-account-changes/review',json=payload)
+    assert review.status_code==200,review.text
+    response=c.post('/api/hr/employees',json={**payload,'identity_review':review.json()['digest']})
     assert response.status_code==200,response.text
     return response.json()['employee']['id']
 

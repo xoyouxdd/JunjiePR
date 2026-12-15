@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.connection import Base
@@ -20,6 +21,15 @@ class AboutSystemSettings(Base):
     contributors: Mapped[str] = mapped_column(Text, default="")
     maintainers: Mapped[str] = mapped_column(Text, default="赵君杰、张森", server_default="赵君杰、张森")
     feedback: Mapped[str] = mapped_column(Text, default="", server_default="")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class AdminGrant(Base):
+    __tablename__ = "admin_grants"
+
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True)
+    features: Mapped[str] = mapped_column(Text)
+    circles: Mapped[str] = mapped_column(Text)
     revision: Mapped[int] = mapped_column(Integer, default=1)
 
 
@@ -139,10 +149,25 @@ class EmployeeNumberHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
 
 
-class EmployeeLOAPeriod(Base):
-    __tablename__ = "employee_loa_periods"
-    __table_args__ = (Index("ix_employee_loa_lookup", "employee_id", "starts_on", "ends_on", "status"),)
+class EmployeeAccountChange(Base):
+    """Reversible HR openings and internship conversions without storing credentials."""
 
+    __tablename__ = "hr_employee_account_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
+    duplicate_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"))
+    kind: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(100))
+    old_no: Mapped[str | None] = mapped_column(String(50))
+    new_no: Mapped[str] = mapped_column(String(50))
+    attraction_id: Mapped[int | None] = mapped_column(ForeignKey("attractions.id"), index=True)
+    snapshot_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class EmployeeScoreExclusionPeriod:
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), index=True)
     starts_on: Mapped[str] = mapped_column(String(10), index=True)
@@ -155,6 +180,18 @@ class EmployeeLOAPeriod(Base):
     ended_by: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
     ended_by_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class EmployeeLOAPeriod(EmployeeScoreExclusionPeriod, Base):
+    __tablename__ = "employee_loa_periods"
+    __table_args__ = (Index("ix_employee_loa_lookup", "employee_id", "starts_on", "ends_on", "status"),)
+    period_type: Mapped[str] = mapped_column(String(3), default="LOA", server_default="LOA")
+
+
+class EmployeeSTAPeriod(EmployeeScoreExclusionPeriod, Base):
+    __tablename__ = "employee_sta_periods"
+    __table_args__ = (Index("ix_employee_sta_lookup", "employee_id", "starts_on", "ends_on", "status"),)
+    period_type = "STA"
 
 
 class EmployeeRoleAssignment(Base):
@@ -209,7 +246,7 @@ class EmployeeActingDuty(Base):
 
 
 class TemporaryRecognitionQualification(Base):
-    """Date-only recognition eligibility; never an identity or permission grant."""
+    """Date-specific eligibility for recognition and weekly roster maintenance, independent of roles."""
 
     __tablename__ = "temporary_recognition_qualifications"
     __table_args__ = (UniqueConstraint("employee_id", "qualified_on", name="uq_temporary_recognizer_day"),)
@@ -543,7 +580,7 @@ class GroupLeaderAssignment(Base):
     ends_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
     # A group has at most one active `formal` leader (主管, a base 主管) and
-    # one active `acting` leader (代理主管, an acting TA主管).  The acting
+    # one active `acting` leader (代理主管, an acting TA主管 or formal GSM).  The acting
     # leader runs the group and reviews members; the formal leader views.
     # A person is the formal leader of at most one group and the acting
     # leader of at most one group.
@@ -885,6 +922,7 @@ class MonthClosure(Base):
     closed_by_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     close_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    uses_archive_statistics: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     reopened_by: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
     reopened_by_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     reopened_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -927,6 +965,22 @@ class GovernanceCase(Base):
     due_at: Mapped[datetime] = mapped_column(DateTime, index=True)
 
     attraction = relationship("Attraction")
+
+
+class HRMonthlyReportArchive(Base):
+    """Immutable data revision for a calendar month and one report scope."""
+
+    __tablename__ = "hr_monthly_report_archives"
+    __table_args__ = (UniqueConstraint("month", "scope_key", "version", name="uq_hr_monthly_report_revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    month: Mapped[str] = mapped_column(String(7))
+    scope_key: Mapped[str] = mapped_column(String(20))
+    version: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(String(120), default="")
+    archived_by: Mapped[int] = mapped_column(ForeignKey("employees.id"))
+    archived_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
 class EmployeeMonthOrganizationSnapshot(Base):
@@ -1090,8 +1144,8 @@ class DeductionRecord(Base):
     points: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     scoring_policy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     occurred_on: Mapped[str] = mapped_column(String(10), index=True)
-    # Advanced dispositions use occurred_on for the effective date. Keep the
-    # original incident date for traceability and related incident workflows.
+    # occurred_on is the scoring date. Legacy records without a separate
+    # incident date used the same date for the event and scoring.
     incident_on: Mapped[str | None] = mapped_column(String(10), nullable=True)
     deduction_month: Mapped[str] = mapped_column(String(7), index=True)
     description: Mapped[str] = mapped_column(Text)
@@ -1128,6 +1182,15 @@ class DeductionRecord(Base):
     upgrade_request_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     upgrade_role: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     upgrade_state: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
+
+    @hybrid_property
+    def incident_date(self) -> str:
+        return self.incident_on or self.occurred_on
+
+    @incident_date.inplace.expression
+    @classmethod
+    def _incident_date_expression(cls):
+        return func.coalesce(cls.incident_on, cls.occurred_on)
 
 
 class DeductionOriginalUpgrade(Base):
@@ -1189,7 +1252,7 @@ class DeductionUpgradeRequest(Base):
     __table_args__ = (
         Index("ix_deduction_upgrade_assignee_status", "reviewer_id", "status", "created_at"),
         Index("uq_deduction_upgrade_occupied_first", "first_deduction_id", unique=True,
-              sqlite_where=text("status != 'rejected'")),
+              sqlite_where=text("status NOT IN ('rejected', 'reclassified')")),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1210,6 +1273,32 @@ class DeductionUpgradeRequest(Base):
     resolved_by_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+
+class DeductionWarningEscalation(Base):
+    """Confirmation that an approved warning was escalated using a prior warning."""
+
+    __tablename__ = "deduction_warning_escalations"
+
+    work_id: Mapped[int] = mapped_column(ForeignKey("deduction_upgrade_requests.id"), primary_key=True)
+    prior_record_id: Mapped[int] = mapped_column(ForeignKey("deduction_records.id"), unique=True)
+    operator_id: Mapped[int] = mapped_column(ForeignKey("employees.id"))
+    operator_name: Mapped[str] = mapped_column(String(100))
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    reason: Mapped[str] = mapped_column(Text)
+
+
+class DeductionWarningWithdrawal(Base):
+    __tablename__ = "deduction_warning_withdrawals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    work_id: Mapped[int] = mapped_column(ForeignKey("deduction_upgrade_requests.id"), index=True)
+    prior_record_id: Mapped[int] = mapped_column(ForeignKey("deduction_records.id"), index=True)
+    escalation_reason: Mapped[str] = mapped_column(Text)
+    operator_id: Mapped[int] = mapped_column(ForeignKey("employees.id"))
+    operator_name: Mapped[str] = mapped_column(String(100))
+    withdrawn_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    reason: Mapped[str] = mapped_column(Text)
 
 
 class DeductionUpgradeNoticeDismissal(Base):

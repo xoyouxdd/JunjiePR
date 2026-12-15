@@ -100,6 +100,66 @@ def approval(ids):
     return {"decision": "approve", "result_level_id": ids["memo"], "handling_note": "已完成真实开具", "issued_confirmed": True}
 
 
+@pytest.mark.parametrize("replace_first", [False, True])
+def test_type_change_that_still_pairs_requires_fresh_review(upgrade_db, replace_first):
+    sessions, ids = upgrade_db
+    with sessions() as db:
+        first = db.get(DeductionRecord, ids["first"])
+        new_type = DeductionType(code="ATT_MISSING_CLOCK" if replace_first else "ATT_LATE_CLOCK", name="更正类型")
+        db.add(new_type)
+        db.flush()
+        matched = first
+        if replace_first:
+            matched = DeductionRecord(**{column.name: getattr(first, column.name)
+                for column in DeductionRecord.__table__.columns if column.name != "id"})
+            matched.deduction_type_id, matched.deduction_type_name = new_type.id, new_type.name
+            matched.upgrade_role, matched.upgrade_state, matched.upgrade_request_id = None, None, None
+            db.add(matched)
+        db.commit()
+        previous = {"expected_first_id": first.id, "expected_type_id": first.deduction_type_id}
+        reviewer = user_for(db, ids["next_reviewer"])
+        out = deductions.correct_upgrade_type(ids["request"], {**previous, "type_id": new_type.id,
+            "reason": "核对第二张材料"}, REQUEST, db, reviewer)["request"]
+        assert out["status"] == "pending" and out["first_record"]["id"] == matched.id
+        assert out["second_record"]["deduction_type"] == new_type.name and out["second_record"]["actual_points"] == 0
+        if replace_first:
+            assert first.upgrade_request_id is None and first.upgrade_state == "eligible"
+        for stale in [previous, {}]:
+            with pytest.raises(HTTPException) as error:
+                deductions.resolve_deduction_upgrade(ids["request"], {**approval(ids), **stale}, REQUEST, db, reviewer)
+            assert error.value.detail["code"] == "UPGRADE_PAIR_CHANGED"
+        current = {"expected_first_id": matched.id, "expected_type_id": new_type.id}
+        result = deductions.resolve_deduction_upgrade(ids["request"], {**approval(ids), **current}, REQUEST, db, reviewer)
+        assert result["request"]["status"] == "approved"
+        assert db.query(DeductionRecord).filter_by(upgrade_role="result").one().deduction_type_id == new_type.id
+
+
+def test_reclassification_to_fixed_type_is_atomic(upgrade_db, monkeypatch):
+    from app.v2_models import ScoringPolicy
+    sessions, ids = upgrade_db
+    with sessions() as db:
+        target = DeductionType(code="SAFETY", name="安全")
+        db.add_all([target, ScoringPolicy(kind="deduction", scope="all", code="SAFETY", effective_date="2099-01-01",
+                       policy_json='{"mode":"fixed","repeat":"sum","score":4.5}')])
+        db.commit()
+        first = db.get(DeductionRecord, ids["first"])
+        payload = {"type_id": target.id, "expected_type_id": first.deduction_type_id,
+                   "expected_first_id": first.id, "reason": "类型更正"}
+        reviewer = user_for(db, ids["reviewer"])
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("audit unavailable")
+        with monkeypatch.context() as broken:
+            broken.setattr(deductions, "write_audit", fail_audit)
+            with pytest.raises(RuntimeError, match="audit unavailable"):
+                deductions.correct_upgrade_type(ids["request"], payload, REQUEST, db, reviewer)
+        assert_result(db, ids, "pending")
+        assert first.upgrade_request_id == ids["request"]
+        out = deductions.correct_upgrade_type(ids["request"], payload, REQUEST, db, reviewer)["request"]
+        assert out["status"] == "reclassified" and out["second_record"]["actual_points"] == 4.5
+        assert out["first_record"]["actual_points"] == 1 and out["first_record"]["upgrade_state"] == "eligible"
+        assert db.query(AuditLog).one().reason == payload["reason"]
+
+
 def invoke(db, ids, command, reviewer_id=None):
     user = user_for(db, reviewer_id or ids["reviewer"])
     payload = approval(ids) if command == "approve" else {"decision": "reject", "handling_note": "审核不通过"}

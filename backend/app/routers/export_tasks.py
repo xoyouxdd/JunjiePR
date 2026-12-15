@@ -18,7 +18,7 @@ from time import monotonic, time, sleep
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import TypeAdapter, ValidationError
 from python_multipart.multipart import parse_options_header
@@ -66,6 +66,7 @@ class Job:
     headers: dict = field(default_factory=dict)
     retry_filters: dict[str, str] | None = None
     retry_task_id: str | None = None
+    report_recovery_id: str | None = None
 
     def payload(self):
         data = {"id": self.id, "label": self.label, "status": self.status,
@@ -74,6 +75,8 @@ class Job:
         if self.status == "failed" and self.retry_filters is not None:
             data["retry_filters"] = self.retry_filters
             data["retry_task_id"] = self.retry_task_id
+        if self.report_recovery_id:
+            data["report_recovery_id"] = self.report_recovery_id
         return data
 
 
@@ -110,6 +113,15 @@ def export_scope(db, user, parts):
     if user.rotation_temporary:
         raise HTTPException(403, "轮岗专用账号不可导出")
     path = parts.path
+    if user.base_role.code == "ADMIN":
+        required = {"/api/statistics/export": "export", "/api/pr-rankings/export": "rank_export",
+                    "/api/declaration-statistics/export": "declare_export", MONTHLY_REPORT: "report"}
+        if not user.delegated(required.get(path)):
+            raise HTTPException(403, "未开通此导出功能")
+        if user.admin_circles is not None and path == "/api/statistics/export":
+            circle = optional_int(query_args(parts), "attraction_id", "景点圈参数无效")
+            if circle not in user.admin_circles:
+                raise HTTPException(403, "请选择已授权的导出景点圈")
     visible = ()
     data = None
     if path == "/api/statistics/export":
@@ -121,6 +133,8 @@ def export_scope(db, user, parts):
         pr_ranking_scope(db, user, attraction_id, params.get("population", "frontline"), params.get("category", "overall"))
     elif path == "/api/declaration-statistics/export":
         declaration_statistics.require_declaration_export(user)
+        if user.role.code in declaration_statistics.LEADER_CODES:
+            visible = ("lead-statements-only",)
     elif path == MONTHLY_REPORT:
         require_report(user)
     else:
@@ -131,7 +145,7 @@ def export_scope(db, user, parts):
         # leadership and announcement grants, before serving a completed file.
         visible = tuple(sorted(str(row.get("employee_id", row.get("id"))) for row in data["items"]))
     return (user.id, user.account.id, user.employee.employee_no, user.employee.attraction_id,
-            user.role.code, user.base_role.code, tuple(sorted(user.permissions)), visible), data
+            user.role.code, user.base_role.code, tuple(sorted(user.permissions)), user.admin_revision, visible), data
 
 
 def checked_query(model, params):
@@ -314,13 +328,17 @@ def enqueue_task(job, request):
 
 
 @router.post("/export-tasks", status_code=202)
-async def create_task(request: Request, target: str, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
+async def create_task(request: Request, target: str, report_recovery_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
+                      db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     parts, label = target_kind(target)
+    if report_recovery_id and parts.path != MONTHLY_REPORT:
+        raise HTTPException(400, "恢复草稿标识仅适用于HR月报")
     scope, _ = export_scope(db, user, parts)
     size_limit = MAX_BODY if parts.path == MONTHLY_REPORT else 0
     with _lock:
         expire()
         job = reserve_task(user.id, target, label, scope)
+        job.report_recovery_id = report_recovery_id
     try:
         size = 0
         with open(Path(job.directory.name) / "request", "wb") as output:
@@ -372,7 +390,10 @@ def retry_task(key: str, request: Request, db: Session = Depends(get_db), user: 
 def list_tasks(user: V2User = Depends(current_user)):
     with _lock:
         expire()
-        return {"items": [j.payload() for j in reversed(list(_jobs.values())) if j.owner == user.id]}
+        jobs = [job for job in reversed(list(_jobs.values())) if job.owner == user.id]
+        if user.base_role.code == "ADMIN":
+            jobs = [job for job in jobs if job.scope[-2] == user.admin_revision]
+        return {"items": [job.payload() for job in jobs]}
 
 
 @router.get("/export-tasks/{key}/file")

@@ -307,8 +307,9 @@ const rotationReview = (() => {
   function applyForm(form,change){
     const msg=root().querySelector('[data-review-message]');
     const read=k=>{
-      const v=form.elements[k].valueAsNumber;
-      return Number.isFinite(v)?Math.floor(v/1000)+Number(form.elements[k+'Day']?.value||0)*daySeconds:NaN;
+      const time=form.elements[k].value.match(/^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
+      if(!time)return NaN;
+      return Number(time[1])*3600+Number(time[2])*60+Number(time[3]||0)+Number(form.elements[k+'Day']?.value||0)*daySeconds;
     };
     const span=Number(form.elements.span.value);
     let pin=read('pin'),start=read('start'),end=read('end');
@@ -376,14 +377,14 @@ const rotationReview = (() => {
   }
   function nav(){
     const analytics=rotationAnalytics.active();
-    return `<div class="rr-nav" aria-label="轮岗记录"><button type="button" class="${s.active||analytics?'secondary':'primary'}" data-review-view="records">个人记录与操作日志</button>
+    return `<div class="rr-view-nav" aria-label="轮岗记录"><button type="button" class="${s.active||analytics?'secondary':'primary'}" data-review-view="records">轮岗记录</button>
       <button type="button" class="${s.active?'primary':'secondary'}" data-review-view="review">轮岗复盘</button>
       <button type="button" class="${analytics?'primary':'secondary'}" data-review-view="analytics">数据分析</button></div>`;
   }
   function panel(){
     return `<section class="panel rr-panel" data-review-root>
       <div class="rr-tools"><div><h2>现场核查 <small>历史只读</small></h2><p class="field-hint">按工作日查询系统记录，预排不计在岗。保存时间与现场交接时间可能不同。</p></div>
-      <div class="rr-date"><input type="date" aria-label="轮岗工作日" data-review-date value="${esc(s.date||RT.data.clock.date)}"><button type="button" class="secondary" data-review-reload>刷新记录</button></div></div>
+      <div class="rr-review-date"><input type="date" aria-label="轮岗工作日" data-review-date value="${esc(s.date||RT.data.clock.date)}"><button type="button" class="secondary" data-review-reload>刷新记录</button></div></div>
       <div data-review-body></div></section>`;
   }
   function bind(){
@@ -394,10 +395,15 @@ const rotationReview = (() => {
       rotationAnalytics.select(analytics);
       ++s.generation;s.active=active;
       if(!active){pause();s.data=null;s.loading=false;root()?.remove();}
-      openTab();
+      void openRotationRecords();
     };
     const host=root();
     if(!host)return;
+    if(!document.getElementById('rtReviewClock')){
+      const clock=document.createElement('div');
+      clock.id='rtReviewClock';
+      document.getElementById('rtClock').before(clock);
+    }
     host.onsubmit=e=>{e.preventDefault();applyForm(e.target,'search');};
     host.oninput=e=>{
       if(e.target.matches('[data-review-slider]')){pause();seek(Number(e.target.value));}
@@ -443,14 +449,13 @@ const rotationReview = (() => {
   function openLine(line){
     if(!me?.capabilities.can_records)return;
     rotationAnalytics.select(false);
-    closeModal();s.active=true;s.date=RT.data.clock.date;s.initialLine=line;
-    tab='records';renderTabs();openTab();
+    s.active=true;s.date=RT.data.clock.date;s.initialLine=line;
   }
   function jumpTo(item){
     if(!me?.capabilities.can_records)return;
     rotationAnalytics.select(false);
     s.active=true;s.date=item.date;s.jump=item;s.initialLine=item.line||'';
-    openTab();
+    void openRotationRecords();
   }
   function revoke(){
     pause();

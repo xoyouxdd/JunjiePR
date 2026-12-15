@@ -25,14 +25,14 @@
   border-radius:8px;font-weight:500;font-size:13px;min-height:34px;padding:5px 13px;width:auto;margin-left:4px}
 .ra-menu {display:none}
 .rotation-page:has([data-analytics-root]) .rt-main {max-width:none;padding:0 var(--ra-gutter) 26px}
-.rotation-page:has([data-analytics-root]) .rr-nav {margin:0 calc(-1 * var(--ra-gutter)) 24px;padding:0 var(--ra-gutter);
+.rotation-page:has([data-analytics-root]) .rr-view-nav {margin:0 calc(-1 * var(--ra-gutter)) 24px;padding:0 var(--ra-gutter);
   background:white;border-bottom:1px solid var(--ra-edge);gap:30px;flex-wrap:nowrap}
-.rotation-page:has([data-analytics-root]) .rr-nav button {
+.rotation-page:has([data-analytics-root]) .rr-view-nav button {
   padding:0 2px;min-height:49px;color:var(--ra-sub);font-weight:500;background:transparent;
   font-size:14px;border-radius:0;position:relative;
 }
-.rotation-page:has([data-analytics-root]) .rr-nav button:is(.primary,:hover) {color:var(--ra-blue);font-weight:650}
-.rr-nav [data-review-view=analytics].primary::after {content:"";position:absolute;bottom:-1px;inset-inline:0;
+.rotation-page:has([data-analytics-root]) .rr-view-nav button:is(.primary,:hover) {color:var(--ra-blue);font-weight:650}
+.rr-view-nav [data-review-view=analytics].primary::after {content:"";position:absolute;bottom:-1px;inset-inline:0;
   height:3px;border-radius:4px 4px 0 0;background:var(--ra-blue)}
 
 /* Common structure, controls and feedback */
@@ -308,8 +308,8 @@ tr:nth-child(3n) .ra-person i {background:#f2eeff;color:#6852b7}
     padding:2px var(--ra-gutter) 10px;gap:3px;box-shadow:0 10px 14px #071d421a}
   .rt-top:has(.ra-menu[aria-expanded=true]) .rt-tabs {display:flex}
   .rt-top .rt-tabs button {padding:6px 2px;font-size:13px;flex:1 0 auto;min-height:42px}
-  .rotation-page:has([data-analytics-root]) .rr-nav {gap:0;justify-content:space-between;margin-bottom:17px}
-  .rotation-page:has([data-analytics-root]) .rr-nav button {font-size:13px;min-height:43px;padding-inline:5px;white-space:nowrap}
+  .rotation-page:has([data-analytics-root]) .rr-view-nav {gap:0;justify-content:space-between;margin-bottom:17px}
+  .rotation-page:has([data-analytics-root]) .rr-view-nav button {font-size:13px;min-height:43px;padding-inline:5px;white-space:nowrap}
   .rotation-page:has([data-analytics-root]) .rt-main {padding-bottom:20px}
 }
 @container(max-width:1170px){

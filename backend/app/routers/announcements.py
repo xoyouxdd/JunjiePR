@@ -183,15 +183,19 @@ def ensure_version(announcement, expected):
         raise HTTPException(409, "公告已更新，请刷新后操作")
 
 
-def write_version(db, announcement, payload, user, number):
+def version_from_payload(announcement, payload, user, number):
     values = payload.model_dump(mode="json")
-    row = AnnouncementVersion(announcement_id=announcement.id, number=number,
+    return AnnouncementVersion(announcement_id=announcement.id, number=number,
         title=payload.title, summary=payload.summary, body=payload.body, category=payload.category,
         scope_kind=payload.scope_kind, project_id=payload.project_id, attraction_ids_json=domain.packed(payload.attraction_ids),
         tiers_json=domain.packed(payload.tiers), confirmation_level=payload.confirmation_level,
         effective_on=payload.effective_on.isoformat(), expires_on=payload.expires_on.isoformat() if payload.expires_on else None,
         due_on=payload.due_on.isoformat() if payload.due_on else None, attachments_json=domain.packed(values["attachments"]),
         change_summary=payload.change_summary, created_by=user.id, request_key=payload.request_key, payload_digest=domain.digest(values))
+
+
+def write_version(db, announcement, payload, user, number):
+    row = version_from_payload(announcement, payload, user, number)
     db.add(row)
     db.flush()
     if payload.training_required:
@@ -315,6 +319,39 @@ def create(payload: AnnouncementInput, request: Request, db: Session = Depends(g
     return result
 
 
+def validate_revision(db, row, payload, user, values):
+    ensure_version(row, payload.expected_version)
+    if row.status != "published":
+        raise HTTPException(409, "已撤下公告不能更新，请另发公告")
+    if not payload.change_summary.strip():
+        raise HTTPException(400, "请填写变更说明")
+    previous = domain.current_version(db, row)
+    if responsibilities.responsibility(db, row):
+        target_key = domain.packed({"category": payload.category, "scope_kind": payload.scope_kind,
+            "attraction_ids": sorted(payload.attraction_ids) if payload.scope_kind == "circle" else [],
+            "project_id": payload.project_id if payload.scope_kind == "project" else None})
+        if responsibilities.scope_key(previous) != target_key:
+            raise HTTPException(409, "该公告已纳入板块负责人管理，更新须保留板块和发布范围；调整范围请另发公告")
+    domain.validate_scope(db, user.id, values)
+    domain.validate_attachments(db, user, values["attachments"], previous)
+    return previous
+
+
+@router.post("/{id}/versions/preview")
+def preview_revision(id: int, payload: AnnouncementInput, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
+    row = get_announcement(db, id)
+    ensure_owner(db, row, user)
+    previous = validate_revision(db, row, payload, user, payload.model_dump(mode="json"))
+    version = version_from_payload(row, payload, user, previous.number + 1)
+    training_settings = {"training_required": payload.training_required,
+        "trainer_scope": payload.trainer_scope if payload.training_required else "circle",
+        "trainer_circle_id": user.employee.attraction_id if payload.training_required else None,
+        "trainer_ids": payload.trainer_ids}
+    attachments = domain.version_attachments(db, version)
+    return {"title": version.title, "summary": version.summary, "version": version.number,
+            "attachments": attachments, **domain.revision_markup(db, version, previous, training_settings, attachments)}
+
+
 @router.post("/{id}/versions")
 def revise(id: int, payload: AnnouncementInput, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     domain.lock(db)
@@ -328,21 +365,8 @@ def revise(id: int, payload: AnnouncementInput, request: Request, db: Session = 
         result = domain.payload(db, user, row, retry, True)
         db.commit()
         return result
-    ensure_version(row, payload.expected_version)
-    if row.status != "published":
-        raise HTTPException(409, "已撤下公告不能更新，请另发公告")
-    if not payload.change_summary.strip():
-        raise HTTPException(400, "请填写变更说明")
-    previous = domain.current_version(db, row)
-    if responsibilities.responsibility(db, row):
-        target_key = domain.packed({"category": payload.category, "scope_kind": payload.scope_kind,
-            "attraction_ids": sorted(payload.attraction_ids) if payload.scope_kind == "circle" else [],
-            "project_id": payload.project_id if payload.scope_kind == "project" else None})
-        if responsibilities.scope_key(previous) != target_key:
-            raise HTTPException(409, "该公告已纳入板块负责人管理，更新须保留板块和发布范围；调整范围请另发公告")
+    previous = validate_revision(db, row, payload, user, values)
     training.end_codes(db, previous.id)
-    domain.validate_scope(db, user.id, values)
-    domain.validate_attachments(db, user, values["attachments"], previous)
     seen = {d.employee_id for d in db.query(AnnouncementDelivery).filter_by(version_id=previous.id) if d.seen_at}
     for delivery in db.query(AnnouncementDelivery).filter_by(version_id=previous.id):
         if not delivery.confirmed_at:
@@ -354,9 +378,12 @@ def revise(id: int, payload: AnnouncementInput, request: Request, db: Session = 
         if group and user.id not in domain.unpack(group.member_ids_json):
             raise HTTPException(403, "目标板块已指定其他负责人")
         row.owner_id = user.id
-    for employee_id in seen:
-        domain.notify(db, employee_id, id, f"updated:{version.id}", "updated", f"{version.title} 已更新至 V{version.number}，请查看变化。")
     domain.sync_current(db)
+    for employee_id in seen:
+        # Current recipients receive the new title from reconciliation. Use the
+        # previous title for anyone who no longer has access to the notice.
+        domain.notify(db, employee_id, id, f"updated:{version.id}", "updated",
+                      f"《{previous.title}》已更新，请在公告中心查看适用版本。")
     write_audit(db, user.employee, "更新公告", "announcement", id, before={"version": previous.number}, after=values,
                 reason=payload.change_summary, ip_address=client_ip(request))
     result = domain.payload(db, user, row, version, True)
@@ -539,11 +566,14 @@ def withdraw(id: int, payload: ReasonInput, request: Request, db: Session = Depe
         raise HTTPException(400, "请填写撤下原因")
     if row.status != "withdrawn":
         row.status, row.withdrawn_at, row.withdrawn_reason = "withdrawn", datetime.now(), payload.reason.strip()
-        versions = {v.id for v in db.query(AnnouncementVersion).filter_by(announcement_id=id)}
-        for delivery in db.query(AnnouncementDelivery).filter(AnnouncementDelivery.version_id.in_(versions)):
+        deliveries = db.query(AnnouncementDelivery, AnnouncementVersion.title).join(
+            AnnouncementVersion, AnnouncementVersion.id == AnnouncementDelivery.version_id
+        ).filter(AnnouncementVersion.announcement_id == id).order_by(AnnouncementVersion.number.desc())
+        for delivery, title in deliveries:
             if not delivery.confirmed_at:
                 delivery.status = "withdrawn"
-            domain.notify(db, delivery.employee_id, id, f"withdrawn:{id}", "withdrawn", f"公告已撤下：{domain.current_version(db, row).title}。{payload.reason.strip()}")
+            # The deduplicated notification uses the last version delivered to this employee.
+            domain.notify(db, delivery.employee_id, id, f"withdrawn:{id}", "withdrawn", f"公告已撤下：{title}。{payload.reason.strip()}")
         write_audit(db, user.employee, "撤下公告", "announcement", id, reason=payload.reason, ip_address=client_ip(request))
     db.commit()
     return {"ok": True}

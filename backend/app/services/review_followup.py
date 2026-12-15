@@ -100,6 +100,10 @@ def pending_reviews_for_management(db: Session, now: datetime) -> list[PendingRe
         employee_id for employee_id, current in roles.items()
         if any("REVIEW_DIRECT" in permissions[role.id] for role in current)
     }
+    # The effective acting appointment grants direct review to its formal GSM.
+    direct.update(leader.leader_employee_id for leader in leaders.values()
+                  if leader and leader.leader_type == "acting" and
+                  (base := base_roles.get(leader.leader_employee_id)) and base.code == "GSM")
     shared = {"GSM": set(), "AM": set()}
     if have_shared:
         for employee_id, current in roles.items():

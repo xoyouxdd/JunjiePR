@@ -31,7 +31,7 @@ def add_personnel_groups(ws, data) -> None:
         elif node.get("node_type") == "employee":
             group_by_id[int(node["employee_id"])] = current_group
     by_no = {row["employee_no"]: group_by_id.get(int(row["employee_id"]), "")
-             for row in [*data.get("scores", []), *data.get("loa_rows", [])]}
+             for row in [*data.get("scores", []), *data.get("loa_rows", []), *data.get("archive_rows", [])]}
     column = ws.max_column + 1
     ws.cell(1, column, "小组")
     for row in ws.iter_rows(min_row=2, max_col=1):

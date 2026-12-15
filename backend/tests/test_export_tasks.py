@@ -5,6 +5,7 @@ from app.v2_models import AuditLog
 from io import BytesIO
 from zipfile import ZipFile
 from datetime import date
+from hashlib import sha256
 import time
 import json
 import pytest
@@ -19,8 +20,11 @@ def wait(c, key):
     pytest.fail('export worker did not finish')
 
 
-def create(c, target, **kwargs):
-    r=c.post('/api/export-tasks', params={'target':target}, **kwargs)
+def create(c, target, *, recovery_id=None, **kwargs):
+    params = {'target': target}
+    if recovery_id:
+        params['report_recovery_id'] = recovery_id
+    r=c.post('/api/export-tasks', params=params, **kwargs)
     assert r.status_code==202,r.text
     return r.json()
 
@@ -173,21 +177,38 @@ def test_announcement_reports_match_direct_download_and_audit_once():
 def test_real_pptx_preview_contract_is_not_bypassed():
     with TestClient(app) as c:
         ok(login(c,'9730040'))
+        target = '/api/hr-monthly-reports/export'
+        recovery_id = '01' * 16
         config={'month':date.today().strftime('%Y-%m'),'template':'minimal','sections':['overview','photos']}
-        row=wait(c,create(c,'/api/hr-monthly-reports/export',data={'config':json.dumps(config)})['id'])
+        row=wait(c,create(c,target,data={'config':json.dumps(config)})['id'])
         assert row['status']=='failed' and '预览' in row['error'],row
-        preview=ok(c.get('/api/hr-monthly-reports/preview',params={'month':config['month']}))
-        config['preview_digest']=preview['digest']
-        photo = BytesIO()
-        Image.new('RGB', (30, 30), 'red').save(photo, format='PNG')
-        row=wait(c,create(c,'/api/hr-monthly-reports/export',data={'config':json.dumps(config)},
-                          files={'photos': ('activity.png', photo.getvalue(), 'image/png')})['id'])
+        photos = []
+        for color in ('red', 'blue'):
+            stream = BytesIO()
+            Image.new('RGB', (30, 30), color).save(stream, format='PNG', compress_level=0)
+            photos.append(('photos', ('activity.png', stream.getvalue(), 'image/png')))
+        assert len(photos[0][1][1]) == len(photos[1][1][1])
+        config['photo_count'] = len(photos)
+        assert c.post('/api/hr-monthly-reports/plan',json=config).status_code == 400
+        config['photo_hashes'] = [sha256(photo[1][1]).hexdigest() for photo in photos]
+        plan=ok(c.post('/api/hr-monthly-reports/plan',json=config))
+        assert next(page['photos'] for page in plan['pages'] if page['section'] == 'photos') == [0, 1]
+        payload = {'config': json.dumps({**config, 'plan_digest': plan['digest']})}
+        same_count = [photos[0], photos[0]]
+        row = wait(c, create(c, target, recovery_id=recovery_id, data=payload, files=same_count)['id'])
+        assert row['status'] == 'failed' and '照片内容' in row['error'], row
+        assert row['report_recovery_id'] == recovery_id and not row.get('download_url')
+        assert c.post(target, data=payload, files=photos[::-1]).status_code == 409
+        row=wait(c,create(c,target,data=payload,files=photos)['id'])
         assert row['status']=='completed',row
         response=c.get(row['download_url']);assert response.status_code==200
-        with ZipFile(BytesIO(response.content)) as z:assert 'ppt/presentation.xml' in z.namelist()
+        with ZipFile(BytesIO(response.content)) as z:
+            assert 'ppt/presentation.xml' in z.namelist()
+            assert len([n for n in z.namelist() if n.startswith('ppt/slides/report') and n.endswith('.xml')]) == len(plan['pages'])
         with SessionLocal() as db:
             audit = db.query(AuditLog).filter_by(action='导出HR月报').order_by(AuditLog.id.desc()).first()
-            assert json.loads(audit.after_json)['photo_count'] == 1
+            assert json.loads(audit.after_json)['photo_count'] == 2
+            assert json.loads(audit.after_json)['photo_hashes'] == config['photo_hashes']
 
 
 def test_expiration_and_disabled_account():

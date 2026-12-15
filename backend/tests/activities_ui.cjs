@@ -142,6 +142,8 @@ async function run(){
     await pointCardPage.getByRole('button',{name:/返回积点卡/}).click();
     await pointCard.getByRole('button',{name:/去活动中心/}).click();
     await pointCardPage.locator('[data-filter=all][aria-pressed=true]').waitFor();
+    await pointCardPage.getByRole('button',{name:/返回积点卡/}).click();
+    await pointCard.getByRole('button',{name:/去活动中心/}).waitFor();
     await pointCardPage.close();
     await gsm.page.getByRole('button',{name:'刷新',exact:true}).click();
     const gmCard=gsm.page.locator(`details[data-event="${draw.id}"]`);
@@ -158,6 +160,7 @@ async function run(){
     const ac=cm.page.locator(`details[data-event="${auction.id}"]`);await ac.locator(':scope > summary').click();
     await ac.getByRole('button',{name:'我要出价'}).click();
     await cm.page.getByRole('dialog').getByRole('button',{name:'确认出价并冻结'}).click();await cm.page.getByRole('dialog').waitFor({state:'hidden'});
+    await cm.page.locator('.activity-wallet .activity-frozen').filter({hasText:/^冻结 20 点/}).waitFor();
     assert((await cm.page.locator('.activity-wallet').textContent()).includes('冻结 20'));
     const cm2=await session('CMTEST02');const ac2=cm2.page.locator(`details[data-event="${auction.id}"]`);await ac2.locator(':scope > summary').click();
     await ac2.getByRole('button',{name:'我要出价'}).click();await cm2.page.getByRole('dialog').locator('[name=amount]').fill('30');

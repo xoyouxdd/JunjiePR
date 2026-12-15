@@ -99,14 +99,14 @@ def control(db, aid, body, actor):
             if value['expires'] <= time.time():
                 _restart_tokens.pop(key, None)
         _restart_tokens[token] = {'day': day, 'epoch': original.get('confirmationEpoch'),
-                                  'actor': actor, 'aid': aid, 'expires': time.time() + 300}
+                                  'actor': getattr(actor, 'member_employee_no', actor), 'aid': aid, 'expires': time.time() + 300}
         return {'restart_token': token, 'date': day,
                 'message': '仅清理此景点圈此工作日的轮岗测试结果，保留初始班表、其他日期和其他业务数据。'}
     elif action == 'restart':
         token = body.get('restart_token')
         grant = _restart_tokens.get(token) if isinstance(token, str) else None
         original = S.day_state(row) if row else {}
-        if not grant or grant['expires'] <= time.time() or grant['actor'] != actor or grant['aid'] != aid or grant['day'] != day or grant['epoch'] != original.get('confirmationEpoch') or body.get('confirm_date') != day:
+        if not grant or grant['expires'] <= time.time() or grant['actor'] != getattr(actor, 'member_employee_no', actor) or grant['aid'] != aid or grant['day'] != day or grant['epoch'] != original.get('confirmationEpoch') or body.get('confirm_date') != day:
             raise S.ActionError('重测确认已失效或日期不符，请重新进行两次确认')
         baseline = original.get('initialDraft')
         if not baseline or original.get('ruleVersion') != 2:
@@ -120,7 +120,7 @@ def control(db, aid, body, actor):
                 post.pop('hold', None)
         S.save_day(db, row, original)
         S.do_draft_action(db, aid, actor, {'action': 'draft_generate', 'date': day,
-                                        'force': True, 'restore_initial': True})
+                                        'force': True, 'restore_initial': True}, audit_minute=minute)
         S.do_draft_action(db, aid, actor, {'action': 'publish', 'date': day})
     else:
         raise S.ActionError('不支持的本地测试时钟操作')
@@ -195,7 +195,7 @@ def install(app):
     @router.post('')
     def update_clock(body: dict, db: Session = Depends(B.formal_db), user=Depends(B.manager)):
         try:
-            return control(db, B.board_attraction_id(db,user), body, user.employee.employee_no)
+            return control(db, B.board_attraction_id(db,user), body, B.actor(user))
         except S.ActionError as exc:
             raise HTTPException(400, str(exc)) from exc
     @router.get('/assets/{name}')

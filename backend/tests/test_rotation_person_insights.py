@@ -101,6 +101,23 @@ def test_read_only_scoped_payload_and_historical_name_search(current):
     assert board(current)['forecastSnapshot'] == before['forecastSnapshot']
 
 
+def test_search_retained_identity_and_segment_without_roster(current):
+    aid = current.attraction_id
+    day = '2025-01-02'
+    with current.factory() as db:
+        T = tables_for(db)
+        db.add(T.RotationEvent(attraction_id=aid, work_date=day, minute=490, event_type='pool_move',
+                               actor_type='system', actor_name='系统', employee_no='9712266',
+                               detail_json='{"rotation_identity":{"name":"旧名_甲%"}}'))
+        db.add(T.RotationSegment(attraction_id=aid, work_date=day, employee_no='9712267', line='A',
+                                 start_min=480, end_min=500, minutes=20))
+        db.flush()
+        assert search(db, aid, '_甲%', day, day) == [{'pid': '9712266', 'name': '旧名_甲%'}]
+        assert search(db, aid, '09712267', day, day) == [{'pid': '9712267', 'name': '9712267'}]
+        assert [row['pid'] for row in search(db, aid, '1226', day, day)] == ['9712266', '9712267']
+        assert search(db, aid + 999, '1226', day, day) == []
+
+
 def test_legacy_line_segments_do_not_fabricate_posts_or_rests(current):
     day = board(current)['date']
     with current.factory() as db, S.transaction(db):

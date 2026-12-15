@@ -69,7 +69,7 @@ async function renderMonthClose(){
   const ownId=Number(state.me.attraction_id||0);
   const available=isCircleHr?circles.filter(row=>Number(row.id)===ownId):circles;
   if(!available.length){app.innerHTML='<section class="panel"><h2>月结</h2><p class="error">当前账号没有可月结的景点圈。</p></section>';return;}
-  app.innerHTML=`<div class="section-gap"><section class="panel"><h2>月结</h2><p>可关闭上月及更早月份，支持历史补结；当月和未来月份不能月结。关闭前须完成所选范围内所有待办与待跟进事项；最高管理员关闭全部景点圈时，待办检查覆盖所有圈。如确需更正，可填写原因后临时开放，所有操作均会写入审计。</p><form id="monthCloseForm" class="hr-filter"><label>结算月份<input name="month" type="month" value="${previousScoreMonth()}" required></label><label>景点圈<select name="attraction_id" ${isCircleHr?'disabled':''}>${state.me.role_code==='SYSTEM_ADMIN'?'<option value="">全部景点圈</option>':''}${opt(available)}</select></label><div class="actions form-sticky-actions"><button type="submit" class="primary">查询月结状态</button></div></form></section><section class="panel" id="monthCloseResult"><div class="empty">请选择月份并查询状态</div></section></div>`;
+  app.innerHTML=`<div class="section-gap"><section class="panel"><h2>月结</h2><p>可关闭上月及更早月份，支持历史补结；当月和未来月份不能月结。关闭前须完成所选范围内所有待办与待跟进事项；最高管理员关闭全部景点圈时，待办检查覆盖所有圈。如确需更正，可填写原因后临时开放，所有操作均会写入审计。</p><form id="monthCloseForm" class="hr-filter"><label>结算月份<input name="month" type="month" value="${previousScoreMonth()}" required></label><label>景点圈<select name="attraction_id" ${isCircleHr?'disabled':''}>${(state.me.role_code==='SYSTEM_ADMIN'||state.me.admin_circles===null)?'<option value="">全部景点圈</option>':''}${opt(available)}</select></label><div class="actions form-sticky-actions"><button type="submit" class="primary">查询月结状态</button></div></form></section><section class="panel" id="monthCloseResult"><div class="empty">请选择月份并查询状态</div></section></div>`;
   const form=document.getElementById('monthCloseForm'),result=document.getElementById('monthCloseResult');
   const filterOwner=`${state.me.employee_no}:${state.me.role_code}`;
   const saved=state.monthCloseFilters;
@@ -205,16 +205,21 @@ async function renderMonthClose(){
 function groupLeaderOptions(people,currentId,groupId,leaderType){
   const verb=leaderType==='formal'?'带':'代理';
   const label=person=>{
+    const roleLabel=[person.role_label,person.gsm_circle_name].filter(Boolean).join(' · ');
+    if(leaderType==='acting'&&person.formal_group_name)return `${person.name}（已任 ${person.formal_group_name} 主管）`;
     if(person.group_id&&person.group_id!==groupId)return `${person.name}（已${verb} ${person.group_name}）`;
-    if(groupId&&person.group_id===groupId)return `${person.name}（${person.role_label} · 当前）`;
-    return `${person.name}（${person.role_label}${leaderType==='formal'?' · 暂未带组':''}）`;
+    if(groupId&&person.group_id===groupId)return `${person.name}（${roleLabel} · 当前）`;
+    return `${person.name}（${roleLabel}${leaderType==='formal'?' · 暂未带组':''}）`;
   };
-  return `<option value="">不设置</option>${people.map(person=>`<option value="${person.id}" ${person.id===currentId?'selected':''} ${person.group_id&&person.group_id!==groupId?'disabled':''}>${esc(label(person))}</option>`).join('')}`;
+  return `<option value="">不设置</option>${people.map(person=>`<option value="${person.id}" ${person.id===currentId?'selected':''} ${((person.group_id&&person.group_id!==groupId)||(leaderType==='acting'&&person.formal_group_name))?'disabled':''}>${esc(label(person))}</option>`).join('')}`;
 }
 
 function groupLeaderFields(circle,group,reasonRequired){
   const groupId=group?group.id:null;
-  return `<label>主管<select name="supervisor_id">${groupLeaderOptions(circle.supervisors,group?.formal_leader?.id||null,groupId,'formal')}</select></label><p class="field-hint">只列本景点圈、本职为主管的人；已带其他组的不可选。可留空。</p><label>代理主管<select name="acting_id">${groupLeaderOptions(circle.acting_candidates,group?.acting_leader?.id||null,groupId,'acting')}</select></label><p class="field-hint">只列本景点圈、有代理TA主管职务的人；已代理其他组的不可选。有代理主管时由代理主管复核组员，主管可查看。可留空。</p><label>原因<input name="reason" maxlength="200" ${reasonRequired?'required':''} placeholder="${reasonRequired?'例如：奚志成接手B组':'选填'}"></label>`;
+  const supervisors=[...circle.supervisors];
+  const formal=group?.formal_leader;
+  if(formal&&!supervisors.some(person=>person.id===formal.id))supervisors.push({...formal,group_id:groupId});
+  return `<label>主管<select name="supervisor_id">${groupLeaderOptions(supervisors,formal?.id||null,groupId,'formal')}</select></label><p class="field-hint">只列本景点圈、本职为主管的人；已带其他组的不可选。可留空。</p><label>代理主管<select name="acting_id">${groupLeaderOptions(circle.acting_candidates,group?.acting_leader?.id||null,groupId,'acting')}</select></label><p class="field-hint">可选所有景点圈的正式 GSM，或本圈代理 TA 主管。代理人接手本组复核，原主管可查看组员记录。已带其他组的人员须先交接。</p><label>原因<input name="reason" maxlength="200" ${reasonRequired?'required':''} placeholder="${reasonRequired?'例如：奚志成接手B组':'选填'}"></label>`;
 }
 
 async function renderHrGroups(){
@@ -280,7 +285,7 @@ async function renderLogs(){
     const first=group.rows[0],count=group.rows.length,people=new Set(group.rows.map(r=>r.entity)).size,id=`audit-batch-${index}`;
     return `<tr class="audit-log-batch-row"><td>${timestamp(first.time)}</td><td>${esc(first.operator)}</td><td><strong>Excel批量更新</strong><button type="button" class="link-button audit-log-toggle" data-audit-batch="${id}" aria-controls="${id}" aria-expanded="false">展开明细（${count}条）</button></td><td>${people}名员工<span class="audit-log-batch-note">当前列表</span></td><td>${group.exact?'同一导入批次':'历史记录：相邻同秒更新合并展示'}<span class="audit-log-batch-note">原始日志逐条保留</span></td></tr><tr id="${id}" class="audit-log-detail-row" hidden><td colspan="5"><table class="audit-log-table audit-log-detail-table" aria-label="Excel更新明细">${columns}${header}<tbody>${group.rows.map(record).join('')}</tbody></table></td></tr>`;
   }).join('');
-  if(!request.write(`<section class="panel audit-log-panel"><h2>审计日志</h2><p class="field-hint">${scope}</p>${rows.length?`<p class="field-hint">批量更新默认收起；人数及条数仅统计当前已加载的日志。</p><div class="table-wrap sticky-col"><table class="audit-log-table">${columns}${header}<tbody>${content}</tbody></table></div>`:'<div class="empty">当前范围内暂无审计记录</div>'}</section>`))return;
+  if(!request.write(`<section class="panel audit-log-panel"><h2>审计日志</h2><p class="field-hint">${scope}</p>${rows.length?`<p class="field-hint">批量更新默认收起；人数及条数仅统计当前已加载的日志。</p><div class="table-wrap sticky-col mobile-frozen-table" role="region" aria-label="审计日志表格" tabindex="0"><table class="audit-log-table">${columns}${header}<tbody>${content}</tbody></table></div>`:'<div class="empty">当前范围内暂无审计记录</div>'}</section>`))return;
   app.querySelectorAll('[data-audit-batch]').forEach(button=>button.onclick=()=>{
     const detail=document.getElementById(button.dataset.auditBatch),open=button.getAttribute('aria-expanded')!=='true';
     detail.hidden=!open;button.setAttribute('aria-expanded',String(open));

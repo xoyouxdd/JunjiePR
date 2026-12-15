@@ -19,11 +19,11 @@
   .rotation-page:has([data-review-root]) .rt-tabs { padding-inline:6px; justify-content:space-between; }
   .rotation-page:has([data-review-root]) .rt-tabs button { padding-inline:5px; font-size:14px; }
 }
-.rr-nav,.rr-tools,.rr-date,.rr-filters,.rr-custom,.rr-field>div,.rr-skip,.rr-hits,.rr-scale,.rr-pair {
+.rr-view-nav,.rr-tools,.rr-review-date,.rr-filters,.rr-custom,.rr-field>div,.rr-skip,.rr-hits,.rr-scale,.rr-pair {
   display:flex; align-items:center; flex-wrap:wrap; gap:8px;
 }
-.rr-nav { margin:0 0 12px; }
-.rr-nav button,.rr-panel button { width:auto; min-width:0; }
+.rr-view-nav { margin:0 0 12px; }
+.rr-view-nav button,.rr-panel button { width:auto; min-width:0; }
 .rr-panel { min-width:0; container-type:inline-size; font-variant-numeric:tabular-nums; }
 .rr-panel :is(h2,h3,p) { margin:0; }
 .rr-panel h3 { color:var(--text-strong); font-size:16px; }
@@ -31,7 +31,7 @@
 .rr-panel :is(h2,h3) small { margin-inline-start:6px; }
 .rr-panel p.field-hint { margin:5px 0; }
 .rr-tools,.rr-scale,.rr-pair { justify-content:space-between; }
-.rr-date input { width:auto; }
+.rr-review-date input { width:auto; }
 .rr-filters { padding:14px 0 10px; border-top:1px solid var(--line); margin-top:12px; align-items:end; gap:10px; }
 .rr-filters label,.rr-field { display:grid; gap:5px; min-width:0; flex:1 1 130px; margin:0; color:var(--text-secondary); font-size:13px; }
 .rr-filters label:has(select[name=post]) { flex-basis:190px; }
@@ -91,8 +91,8 @@
 .rr-pair b { text-align:right; color:var(--text); max-width:100%; }
 @container(max-width:760px) {
   .rr-duo { grid-template-columns:1fr; gap:0; }
-  .rr-panel .rr-date { width:100%; }
-  .rr-date input { flex:1; }
+  .rr-panel .rr-review-date { width:100%; }
+  .rr-review-date input { flex:1; }
   .rr-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .rr-filters .rr-custom,.rr-filters .rr-field:has(select) { grid-column:1/-1; }
   .rr-filters .rr-custom { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -122,6 +122,7 @@
   .rr-lid { font-size:13px; }
   .rr-seat strong { font-size:14px; }
   .rr-filters { gap:8px; }
+  .rr-filters label:has(select[name=post]) { grid-column:1/-1; }
   .rr-filters :is(input,select) { padding-inline:4px; }
   .rr-custom:has(select) { grid-template-columns:1fr; }
   .rr-stamp { gap:4px; }

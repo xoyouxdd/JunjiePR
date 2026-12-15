@@ -1,16 +1,18 @@
 // Role-aware navigation, identity display and action badges. Pages are composed through context.render().
 import { api, json } from './api.js';
 import { setAnnouncementBadge, startAnnouncementNotifications } from './announcement-state.js';
+import { coalescedRefresh, subscribeRotationUpdates } from './rotation-updates.js';
 import { logout } from './auth.js';
 import { render } from './context.js';
 import { mountDailyWish } from './daily-wish.js';
 import { bindDialogLayer, leaveLayer } from './dialogs.js';
 import { esc } from './format.js';
 import { app, has, state, tabs } from './state.js';
+import { backPersonal, pushPersonal, syncPersonalHistory } from './personal-history.js';
 import { avatarMarkup, showAvatarSettings } from './avatars.js';
 import { showAppearanceSettings } from './appearance.js';
 
-const avatarAllowed=()=>!['HR_CIRCLE','HR_ADMIN'].includes(state.me?.base_role_code||state.me?.role_code)&&!state.me?.rotation_temporary;
+const avatarAllowed=()=>!['HR_CIRCLE','HR_ADMIN','ADMIN'].includes(state.me?.base_role_code||state.me?.role_code)&&!state.me?.rotation_temporary;
 const openAvatarSettings=()=>{document.getElementById('appearanceBtn')?.focus({preventScroll:true});showAvatarSettings({onSaved:renderUserBadge});};
 
 // 本职计分（CM/TR代理TA主管、主管含代理TA GSM）但菜单按管理角色显示时，补上本人成绩入口。
@@ -18,15 +20,19 @@ function isActingFrontline(){return ['CM','TR','SUPERVISOR'].includes(state.me?.
 
 function menuItems() {
   const r=state.me.role_code, items=[];
+  if(r==='ADMIN')return [...state.me.admin_menu,['password',has('PASSWORD_RESET')?'密码管理':'修改密码']];
   if (['CM','TR'].includes(r)) items.push(['home','个人中心'],['register','登记']);
   else if (['TA_SUPERVISOR','SUPERVISOR'].includes(r)) items.push(['review','复核'],['members','组员记录'],['register','绩效登记'],['entries','主管登记记录']);
   else if (['TA_GSM','GSM'].includes(r)) {items.push(['statistics',has('DATA_EXPORT')?'景点数据与导出':'景点数据查看'],['prRankings','PR排名数据'],['register','绩效登记'],['entries','我的登记记录']);}
   else if (['AM','OM'].includes(r)) {items.push(['statistics','景点数据与导出'],['prRankings','PR排名数据'],['register','POC特别贡献'],['entries','POC登记记录']);}
   else if (r==='SYSTEM_ADMIN') items.push(['hrEmployees','员工管理'],['monthClose','月结'],['circleHrAccounts','景点圈HR账号'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置']);
-  else if (r==='HR_CIRCLE') {items.push(['hrEmployees','员工管理'],['monthClose','月结'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置'],['prRankings','PR排名数据']);}
+  else if (r==='HR_CIRCLE') {
+    items.push(['hrEmployees','员工管理'],['monthClose','月结'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置'],['prRankings','PR排名数据']);
+    if(has('HR_PERFORMANCE_REGISTER'))items.push(['register','绩效登记'],['entries','我的登记记录']);
+  }
   else if (r==='HR_ADMIN') {items.push(['hrEmployees','员工管理'],['hrGroups','小组管理'],['circleTransfers','跨圈调动'],['logs','审计日志'],['hrScores','分值设置']);}
   else if (has('DATA_VIEW')) items.push(['statistics',has('DATA_EXPORT')?'景点数据与导出':'景点数据查看']);
-  if (r==='TA_GSM'&&state.me.base_role_code==='SUPERVISOR'&&state.me.led_groups?.some(group=>group.leader_type==='formal')){
+  if (r==='GSM'||(r==='TA_GSM'&&state.me.base_role_code==='SUPERVISOR'&&state.me.led_groups?.some(group=>group.leader_type==='formal'))){
     if(has('REVIEW_DIRECT'))items.push(['review','复核']);
     if(has('MEMBER_RECORDS'))items.push(['members','组员记录']);
   }
@@ -40,9 +46,11 @@ function menuItems() {
   if(has('REVIEW_SUPERVISOR'))items.splice(Math.min(items.length,1),0,['supervisorReview','主管复核']);
   if(has('LOA_REGISTER'))items.push(['loa','LOA登记']);
   if(has('SICK_LEAVE_IMPORT'))items.push(['sickLeaveImport','缺勤登记']);
+  if(['SUPERVISOR','GSM','TA_GSM'].includes(r)||has('ARCHIVED_SCORE_CORRECT'))items.push(['quarterlyEfficiency','季度效率加分']);
   if(has('DECLARATION_STATS_VIEW'))items.push(['declarationStatistics','声明登记统计']);
   if(has('HR_MONTHLY_REPORT')&&['GSM','AM','OM','SYSTEM_ADMIN'].includes(r))items.push(['hrMonthlyReport','HR月报制作']);
   if(r==='SYSTEM_ADMIN')items.splice(5,0,['operations','系统运营']);
+  if(r==='SYSTEM_ADMIN'&&state.me.base_role_code==='SYSTEM_ADMIN'&&has('SYSTEM_ADMIN'))items.push(['activityPointsGrant','积点补录']);
   const personalAllowed=!['HR_CIRCLE','HR_ADMIN'].includes(state.me.base_role_code||r);
   if(personalAllowed&&!items.some(([id])=>id==='home')){
     const scored=['CM','TR','SUPERVISOR'].includes(state.me.base_role_code)||['TA_SUPERVISOR','SUPERVISOR'].includes(r);
@@ -69,7 +77,7 @@ const MOBILE_PRIMARY_TABS={
   AM:['actionCenter','statistics','register','prRankings'],
   OM:['actionCenter','statistics','register','prRankings'],
   HR_ADMIN:['actionCenter','hrEmployees','logs','circleTransfers'],
-  HR_CIRCLE:['actionCenter','hrEmployees','monthClose','logs'],
+  HR_CIRCLE:['actionCenter','hrEmployees','register','monthClose','logs'],
   SYSTEM_ADMIN:['actionCenter','hrEmployees','monthClose','logs'],
 };
 
@@ -133,7 +141,7 @@ function mobileIdentityCard(){
 const NAV_FOOTER_IDS=['password'];
 
 const NAV_GROUP_DEFS=[
-  {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
+  {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','quarterlyEfficiency','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
   {id:'data',label:'数据',ids:['statistics','prRankings','declarationStatistics','sickLeaveImport','hrMonthlyReport']},
   {id:'people',label:'人事',ids:['hrEmployees','circleHrAccounts','hrGroups','circleTransfers','loa']},
   {id:'close',label:'结算',ids:['monthClose','hrScores']},
@@ -141,6 +149,8 @@ const NAV_GROUP_DEFS=[
   {id:'system',label:'系统',ids:['operations','guestLetterManagers']},
   {id:'rotation',label:'轮岗',ids:['rotationTest']},
 ];
+
+const mickeyHeadPath='M9.8 30.5C6.3 27.7 5.9 22.2 8.1 18.4 2.7 17.1 1.8 11.5 4.9 8.7 8.2 5.6 13.7 6.9 14.7 13.2 16.7 12.5 19.2 12.6 21.3 13.1 22 7.5 27.2 5.7 30.3 8.7 33.2 11.5 32.9 16.5 27.8 18.3 30.1 22.4 29.4 27.4 26.2 30.1 22.4 33.4 14.1 33.9 9.8 30.5Z';
 
 function navIcon(id){
   const inner={
@@ -180,7 +190,10 @@ function navIcon(id){
     filter:'<path d="M4 6h16M7 12h10M10 18h4"/>',
     inbox:'<path d="m5 5-2 9v6h18v-6l-2-9H5Z"/><path d="M3 14h5l2 3h4l2-3h5"/>',
     bookmark:'<path d="M6 4h12v17l-6-4-6 4V4Z"/>',
+    mickey:`<path d="${mickeyHeadPath}" transform="scale(.667)" stroke-width="2.1"/>`,
     check:'<path d="m5 12 4 4L19 6"/>',
+    pencil:'<path d="m4 16 12-12 4 4-12 12H4zm10-10 4 4"/>',
+    arrowBack:'<path d="m11 5-7 7 7 7M4 12h16"/>',
     chevron:'<path d="m8 5 7 7-7 7"/>',
     grid:'<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
     circle:'<circle cx="12" cy="12" r="8"/>',
@@ -242,9 +255,9 @@ function syncAppBadge(total){
 }
 
 let actionBadgeRequest=0;
+let rotationBadgeRequest=0,rotationBadge=null,actionBadgeBase=null;
 
-function setActionBadge(total,todoCount){
-  ++actionBadgeRequest;
+function paintActionBadge(total,todoCount){
   state.actionBadgeTotal=Math.max(0,Number(total)||0);
   document.querySelectorAll('[data-action-center-badge]').forEach(badge=>{
     badge.textContent=state.actionBadgeTotal>99?'99+':String(state.actionBadgeTotal);
@@ -259,10 +272,29 @@ function setActionBadge(total,todoCount){
   syncAppBadge(state.actionBadgeTotal);
 }
 
-async function refreshActionBadge(){
+function rotationBadgeRead(){return {account:state.me?.id,sequence:++rotationBadgeRequest};}
+
+function applyRotationBadge(count,read){
+  if(!state.me||!Number.isInteger(count)||count<0||read.account!==state.me.id)return;
+  if(rotationBadge?.account!==read.account||read.sequence>=rotationBadge.sequence)rotationBadge={...read,count};
+  if(actionBadgeBase?.account===read.account){
+    paintActionBadge(actionBadgeBase.total+rotationBadge.count,actionBadgeBase.todo+rotationBadge.count);
+  }
+}
+
+function setActionBadge(total,data,read){
+  ++actionBadgeRequest;
+  if(!data){paintActionBadge(total);return;}
+  const rotation=Number(data.items?.find(item=>item.type==='rotation_step')?.count||0);
+  actionBadgeBase={account:state.me?.id,total:total-rotation,todo:Number(data.total||0)-rotation};
+  applyRotationBadge(rotation,read);
+}
+
+async function fetchActionBadge(){
   if(state.me?.rotation_temporary)return;
   if(!state.me||!menuItems().some(([id])=>id==='actionCenter'))return;
   const request=++actionBadgeRequest;
+  const read=rotationBadgeRead();
   const employeeId=state.me.id;
   const isUpgradeReviewer=state.me.role_code==='GSM'&&has('DEDUCTION_ALL');
   try{
@@ -273,10 +305,27 @@ async function refreshActionBadge(){
     ]);
     if(request!==actionBadgeRequest||state.me?.id!==employeeId)return;
     const todoCount=Number(data.total||0);
-    setActionBadge(todoCount+(upgradeData.items||[]).length+(upgradeData.notices||[]).length+(recoveryData.items||[]).length,todoCount);
+    setActionBadge(todoCount+(upgradeData.items||[]).length+(upgradeData.notices||[]).length+(recoveryData.items||[]).length,data,read);
     if(data.announcement_counts)setAnnouncementBadge(data.announcement_counts);
     return data;
   }catch(_){/* A badge refresh must never interrupt the existing page workflow. */}
+}
+
+const refreshActionBadge=coalescedRefresh(fetchActionBadge);
+const refreshRotationBadge=coalescedRefresh(async()=>{
+  const read=rotationBadgeRead();
+  const result=await api('/api/rotation-board/todo-count',{viewScoped:false});
+  applyRotationBadge(result.rotation_todo_count,read);
+});
+let rotationBadgeIdentity=null,stopRotationBadge=null;
+
+function syncRotationBadge(){
+  const identity=state.me?.rotation_entry&&state.me.role_code!=='ADMIN'&&!state.me?.rotation_temporary?state.me.id:null;
+  if(identity===rotationBadgeIdentity)return;
+  stopRotationBadge?.();stopRotationBadge=null;rotationBadgeIdentity=identity;
+  if(identity!==null)stopRotationBadge=subscribeRotationUpdates(()=>{
+    if(state.me?.id===identity&&!document.querySelector('[data-rotation-live]'))void refreshRotationBadge();
+  });
 }
 
 function showAboutSystem(trigger){
@@ -355,9 +404,11 @@ function showAboutSystem(trigger){
 }
 
 function renderTabs() {
-  startAnnouncementNotifications(refreshActionBadge);
+  if(state.me.role_code!=='ADMIN'||state.me.admin_features.includes('news'))startAnnouncementNotifications(refreshActionBadge);
+  syncRotationBadge();
   const items=menuItems(),landingTab=items[0]?.[0];
   if (!state.tab || (!items.some(i=>i[0]===state.tab) && !['statisticsDetail','changelog'].includes(state.tab))) state.tab=landingTab;
+  syncPersonalHistory(state.tab, gotoTab);
   const url=new URL(location.href);
   const leavingDetail=state.tab!=='statisticsDetail'&&url.searchParams.has('employee_ids');
   const leavingSavedTree=state.tab!=='statistics'&&state.tab!=='statisticsDetail'&&history.state?.statisticsList;
@@ -371,7 +422,11 @@ function renderTabs() {
   if(wishHost){
     const onLandingPage=state.tab===landingTab;
     wishHost.hidden=!onLandingPage;
-    if(onLandingPage)mountDailyWish(wishHost,state.me.id,{integrated:true});
+    if(onLandingPage){
+      if(state.tab==='home')app.after(wishHost);
+      else app.before(wishHost);
+      mountDailyWish(wishHost,state.me.id,{integrated:true});
+    }
   }
   // Presentation scope only; navigation membership and permissions stay intact.
   app.dataset.view=state.tab;
@@ -401,7 +456,16 @@ function renderTabs() {
   const closeDrawer=()=>{drawerLayer?.close();};
   drawer?.addEventListener('click',event=>{if(event.target===drawer)closeDrawer();});
   tabs.querySelectorAll('[data-open-about]').forEach(button=>button.onclick=()=>{closeDrawer();showAboutSystem(button);});
-  tabs.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.tab;closeDrawer();renderTabs();render();});
+  tabs.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
+    closeDrawer();
+    const target=b.dataset.tab;
+    if(target==='home' && backPersonal('home'))return;
+    if(state.tab==='home'){
+      if(target==='guestLetters')pushPersonal('guestList',{pane:'all',page:1,selected:null});
+      if(target==='activities')pushPersonal('activities',{filter:'all',page:1});
+    }
+    gotoTab(target);
+  });
   tabs.querySelector('[data-open-more]')?.addEventListener('click',()=>{if(!drawer||!drawer.hidden)return;drawer.hidden=false;drawerLayer=bindDialogLayer(drawer,{root:drawer.querySelector('.mobile-more-drawer-panel')||drawer,initialFocus:drawer.querySelector('[data-close-more]'),remove:false,inertRoots:[document.getElementById('app'),document.getElementById('pageHeading'),tabs.querySelector('.tabs-desktop'),tabs.querySelector('.tabs-mobile')].filter(Boolean),onClose:()=>{drawerLayer=null;leaveLayer(drawer,()=>{drawer.hidden=true;});}});});
   tabs.querySelector('[data-close-more]')?.addEventListener('click',closeDrawer);
   tabs.querySelector('[data-avatar-settings]')?.addEventListener('click',()=>{closeDrawer();openAvatarSettings();});
@@ -411,4 +475,4 @@ function renderTabs() {
 
 function gotoTab(tab){state.tab=tab;renderTabs();render();}
 
-export { gotoTab, menuItems, mobilePrimaryIds, navIcon, refreshActionBadge, renderTabs, renderUserBadge, setActionBadge, updateIdentityMemberCount };
+export { applyRotationBadge, gotoTab, menuItems, mickeyHeadPath, mobilePrimaryIds, navIcon, refreshActionBadge, renderTabs, renderUserBadge, rotationBadgeRead, setActionBadge, updateIdentityMemberCount };

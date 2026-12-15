@@ -1,4 +1,6 @@
 """Version 2 semantics; no application startup, config edits or service restart."""
+
+from app.rotation.commands import configure_mode101
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -38,12 +40,149 @@ def occupants(e, lid='A'):
     return [x.get('occ') for x in e.line(lid)['posts']]
 
 
+def test_end_exception_before_timed_exit_replans_only_when_boardable():
+    eng=fixture((1,),now=600)
+    p=eng.P['new0']
+    p.update(state='exception',exception={'at':580},absences=[{'start':605,'end':640,'label':'TR'}])
+    assert F.can_resolve_exception(eng,p,600)
+    assert not F.can_resolve_exception(eng,p,605)
+    F.pool(eng,p['pid'],'rest',600,'test',remaining=0)
+    assert p['state']=='rest' and not p['assign']
+
+
+def test_daily_cell_training_starts_outside_without_checkin_and_keeps_all_reasons():
+    eng = fixture((1,), now=410)
+    p = eng.P['new0']
+    raw = '07:00-15:30\n1215-1415 kapa\n电子轮岗测试'
+    shift = E.classify(raw)
+    p.update(state='notyet', start=shift['start'], end=shift['end'], absences=shift['absences'], readyAt=None)
+    assert not F.can_check_in(eng, p, 410)
+    F.tick(eng, 420)
+    assert p['state'] == 'away' and p['away']['reason'].splitlines() == raw.splitlines()[1:]
+    assert p['away']['until'] == 855
+    assert F.fixed_away(E.classify('07:00-15:30\n电子轮岗测试')['absences'][0])['until'] is None
+    F.tick(eng, 735)
+    assert p['state'] == 'away' and F.can_reenter(p, 735)
+    F.pool(eng, p['pid'], 'rest', 735, 'member')
+    F.tick(eng, 736)
+    assert p['absences'][0]['done'] and p['state'] == 'rest'
+
+
+def test_kapa_at_start_time_vacates_post_once_and_waits_for_manual_return():
+    eng = fixture((2,), now=734)
+    p = eng.P['A0']
+    p['absences'] = E.classify('08:30-17:30\n1215-1415 kapa\n热力焕新')['absences']
+    assert eng.scheduled_exit(p, 734) is None
+    assert eng.scheduled_exit(p, 735) == p['absences'][0]
+    F.tick(eng, 735)
+    assert p['state'] == 'away' and p['away']['until'] == 855
+    assert eng.find_post(p['pid']) == (None, None)
+    assert p['away']['reason'].splitlines() == ['1215-1415 kapa', '热力焕新']
+    F.tick(eng, 862)
+    assert p['state'] == 'away' and F.can_reenter(p, 862)
+
+
+@pytest.mark.parametrize('open_request', [True, False])
+def test_due_scheduled_exit_beats_opening_or_vacancy_and_keeps_its_owner(open_request):
+    e = fixture((1, 2), now=600)
+    opening = e.line('A')['posts'][0]
+    opening.update(occ=None, openRequest=open_request)
+    e.P['A0'].update(state='done', line=None)
+    target = e.P['B1']
+    target['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    e.P['new1']['state'] = e.P['new2']['state'] = e.P['new3']['state'] = 'pending'
+    F.plan(e, 600)
+    owner = e.P['new0']
+    assert (owner['assign']['kind'], owner['assign']['target']) == ('out', 'B1')
+    task = F.task_view(e, owner, 600)
+    # Another ready employee comes first in the queue between preview and confirmation.
+    e.P['new1'].update(state='rest', readyAt=599)
+    F.plan(e, 600)
+    other, _ = F.confirmation_plan(e, 'new1', 600)
+    assert other['kind'] == ('opening' if open_request else 'vacancy')
+    assert F.execute(e, 'new1', 600, 'test', 'A')['executed']
+    assert target['state'] == 'onpost' and owner['assign']['target'] == 'B1'
+    assert F.execute(e, 'new0', 600, 'test', 'B', expected_kind='out',
+                     expected_route=task['routeSignature'])['executed']
+    assert target['state'] == 'away' and target['away'] == {'reason': 'TR', 'until': 660, 'fixed': True}
+    assert not any((p.get('assign') or {}).get('target') == 'B1' for p in e.P.values())
+
+
+@pytest.mark.parametrize('target_index', [0, 1, 2])
+def test_due_exit_keeps_its_seat_when_another_worker_confirms_first(target_index):
+    e = fixture((4,))
+    posts = e.line('A')['posts']
+    posts[3].update(occ=None, openRequest=True)
+    e.P['A3'].update(state='done', line=None)
+    target = posts[target_index]['occ']
+    e.P[target]['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    for pid in ('new1', 'new2', 'new3'):
+        e.P[pid]['state'] = 'pending'
+    F.plan(e, 600)
+    assert e.P['new0']['assign']['target'] == target
+    F.pool(e, 'new1', 'rest', 600, 'test', remaining=0)
+    F.plan(e, 600)
+    other, task = F.confirmation_plan(e, 'new1', 600)
+    assert other['kind'] == 'opening'
+    assert all(move['pid'] != target for move in task['routes'])
+    view = API.person_view(e, e.P['new1'], 600)
+    assert view['assign']['entryPost'] == view['task']['entryPost'] == task['entryPost']
+    assert F.execute(e, 'new1', 600, 'test', 'A', expected_route=task['routeSignature'])['executed']
+    assert posts[target_index]['occ'] == target and posts[target_index]['since'] == 435
+    assert e.P['new0']['assign']['target'] == target
+    assert F.execute(e, 'new0', 600, 'test', 'A')['executed']
+    assert e.P[target]['state'] == 'away'
+    assert len(set(occupants(e))) == len(posts)
+
+
+def test_two_due_exits_on_one_line_can_confirm_in_reverse_order():
+    e = fixture((2,))
+    for pid in ('A0', 'A1'):
+        e.P[pid]['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    F.plan(e, 600)
+    owners = {p['assign']['target']: p['pid'] for p in e.P.values()
+              if (p.get('assign') or {}).get('kind') == 'out'}
+    assert set(owners) == {'A0', 'A1'}
+    assert F.confirmation_plan(e, 'new3', 600) == (None, None)
+    assert F.execute(e, owners['A1'], 600, 'test', 'A')['executed']
+    assert occupants(e) == ['A0', owners['A1']]
+    assert e.P[owners['A0']]['assign']['target'] == 'A0'
+    assert F.execute(e, owners['A0'], 600, 'test', 'A')['executed']
+    assert occupants(e) == [owners['A0'], owners['A1']]
+
+
+def test_scheduled_exit_releases_unavailable_owner_and_ignores_expired_window():
+    e = fixture((1, 1), now=600)
+    e.P['B0']['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    F.plan(e, 600)
+    e.P['new0']['readyAt'] = 615
+    F.plan(e, 600)
+    assert e.P['new1']['assign']['target'] == 'B0'
+    F.plan(e, 660)
+    assert not any((p.get('assign') or {}).get('target') == 'B0' for p in e.P.values())
+
+
+def test_arriving_batch_cannot_take_a_reserved_timed_exit():
+    e = fixture((1, 1), now=600)
+    target = e.P['B0']
+    target['absences'] = [{'start': 600, 'end': 660, 'label': 'TR'}]
+    for pid in ('new1', 'new2', 'new3'):
+        e.P[pid].update(state='notyet', start=603, readyAt=None)
+    F.plan(e, 600)
+    e.P['new1']['batchCheckedInFor'] = 603
+    F.run_batch(e, 600, 603, [e.P['new1']])
+    assert e.P['new1']['state'] == 'onpost' and target['state'] == 'onpost'
+    assert e.P['new0']['assign']['target'] == 'B0'
+    assert F.execute(e, 'new0', 600, 'test', 'B')['executed']
+    assert target['state'] == 'away'
+
+
 def test_existing_1126_preplan_fills_fourth_seven_post_and_early_rest_starts_on_shift():
     day = '2026-11-26'
     shifts = {f'early{i}': '07:00-16:00' for i in range(5)}
     shifts.update({f'relief{i}': '07:15-16:00' for i in range(40)})
     roster = {'people': {pid: {'name': pid} for pid in shifts}, 'days': {day: shifts}}
-    state = E.build_draft(day, roster, {'lines': E.DEFAULT_LINES}, E.DEFAULT_SETTINGS, {}, {}, push7_history={})
+    state = E.build_draft(day, roster, {'lines': E.DEFAULT_LINES}, E.DEFAULT_SETTINGS, {}, push7_history={})
     engine = E.Engine(state, deepcopy(E.DEFAULT_SETTINGS), Hooks({}))
     engine.publish(240, 'test')
     post = engine.line('D1')['posts'][3]
@@ -104,14 +243,14 @@ def test_101_target_can_be_edited_and_replacement_starts_at_tower():
     tower, first, second, tail = line['posts']
     tower['name'] = '塔台'
     mode101.toggle(e, True, 600, 'test')
-    mode101.configure(e, {'action': 'mode101_target', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_target', 'post_key': tower['key'],
                           'target_post_key': second['key']}, 600, 'test')
     assert tower['mode101']['target'] == second['key']
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': tower['key'], 'pid': 'A1'}, 600, 'test')
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': tower['key'], 'pid': 'A1'}, 600, 'test')
     assert occupants(e) == ['A1', 'A0', 'A2', 'A3']
     assert tower['mode101']['target'] == tower['key']
     assert line['sortAt'] == 435
-    mode101.configure(e, {'action': 'mode101_target', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_target', 'post_key': tower['key'],
                           'target_post_key': tail['key']}, 600, 'test')
     mode101.toggle(e, False, 601, 'test')
     push = {'owner': 'new0', 'line': 'A', 'kind': 'push'}
@@ -130,21 +269,21 @@ def test_101_drag_from_fixed_post_keeps_the_marker_with_the_post():
     e.P['A0']['entrySortAt'] = 480
     e.P['B1']['entrySortAt'] = 500
     mode101.toggle(e, True, 600, 'test')
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': tower['key'],
                           'destination_post_key': normal['key'], 'pid': 'A0'}, 601, 'test')
     assert tower['occ'] == 'B1' and normal['occ'] == 'A0'
     assert e.held('B1') and not e.held('A0')
     assert e.P['A0']['line'] == 'B' and e.P['B1']['line'] == 'A'
     assert e.P['B1']['entrySortAt'] == 480 and e.P['A0']['entrySortAt'] == 500
 
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': tower['key'],
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': tower['key'],
                           'destination_post_key': assist['key'], 'pid': 'B1'}, 602, 'test')
     assert tower['occ'] == 'B0' and assist['occ'] == 'B1'
     assert e.held('B0') and e.held('B1')
     assert tower['mode101']['target'] == tower['key'] and assist['mode101']['target'] == assist['key']
 
     F.remove(e, e.P['B2'], 603)
-    mode101.configure(e, {'action': 'mode101_swap', 'post_key': assist['key'],
+    configure_mode101(e, {'action': 'mode101_swap', 'post_key': assist['key'],
                           'destination_post_key': vacant['key'], 'pid': 'B1'}, 603, 'test')
     assert assist['occ'] is None and mode101.fixed(assist)
     assert vacant['occ'] == 'B1' and not e.held('B1')
@@ -152,10 +291,10 @@ def test_101_drag_from_fixed_post_keeps_the_marker_with_the_post():
 
 
 @pytest.mark.parametrize('mode,exit_pid,expected,sort_time', [
-    ('push_off', 'A2', [None, 'A0', 'A1', 'A3'], 435),
+    ('push_off', 'A3', [None, 'A0', 'A1', 'A2'], 600),
     ('push', 'A3', [None, 'A0', 'A1', 'A2'], 600),
 ])
-def test_withdrawal_can_push_the_longest_standing_off_duty_worker(mode, exit_pid, expected, sort_time):
+def test_withdrawal_pushes_the_earliest_finishing_worker(mode, exit_pid, expected, sort_time):
     e = fixture((4,))
     e.S['lateShiftsByDay'] = {e.d['date']: []}
     e.P['A2'].update(end=625, continuousStart=None, lineStart=450)
@@ -209,12 +348,14 @@ def test_withdrawal_to_relieve_a_sick_worker_in_the_middle_keeps_tail_and_clock(
     assert line['sortAt'] == 435
 
 
-def add_later_shifts(people, starts=(480, 510)):
+def add_later_shifts(people, starts=(480, 495, 510)):
+    # Give the roster three qualifying batches when the earlier workers must remain ordinary.
     template = next(iter(people.values()))
     for start in starts:
-        pid = str(980000 + start)
-        people[pid] = dict(template, pid=pid, name=pid, start=start, end=1200,
-                           state='other', assign=None, line=None, lineStart=None, readyAt=None)
+        for index in range(2):
+            pid = str(980000 + start * 2 + index)
+            people[pid] = dict(template, pid=pid, name=pid, start=start, end=1200,
+                               state='other', assign=None, line=None, lineStart=None, readyAt=None)
 
 
 def test_sequential_forecasts_use_head_time_then_active_count_without_mutating_positions():
@@ -300,6 +441,7 @@ def test_push7_replaces_actual_post_and_updates_sort_time_only_at_tail(index, ex
 
 def test_priority_sick_then_push7_then_earliest_shift_and_later_post():
     e = fixture((4, 4))
+    e.S['lateShiftsByDay'] = {e.d['date']: []}
     e.P['A0']['requestedExit'] = 'sick'
     e.P['A1'].update(start=420, flags=['7点岗'])
     e.P['A2'].update(start=415, end=620)
@@ -322,6 +464,52 @@ def test_timeout_removes_only_unconfirmed_person_and_refreshes_forecasts():
         F.execute(e, 'new0', 601, 'test', 'A')
     F.manual_place(e, 'new0', 'A', 0, 'push', 604, 'screen')
     assert e.P['new0']['state'] == 'onpost' and not e.P['new0'].get('exception')
+
+
+@pytest.mark.parametrize('status', ['pending', 'reported'])
+def test_kapa_moves_timed_out_worker_without_resolving_original_incident(status):
+    eng = fixture()
+    person = eng.P['new0']
+    raw = '08:30-17:30\n1100-1130 Talent Pool\n1215-1415 KAPA\n热力焕新'
+    person['absences'] = E.classify(raw)['absences']
+    F.tick(eng, 600)
+    F.tick(eng, 601)
+    report = next(r for r in eng.d['exceptionReports'] if r['pid'] == person['pid'])
+    if status == 'reported':
+        report.update(reason='原异常说明', reportedAt=602, status=status)
+    original = deepcopy(report)
+    for minute in (660, 734):
+        F.tick(eng, minute)
+        assert person['state'] == 'exception'
+    for minute in (735, 735, 855, 862):
+        F.tick(eng, minute)
+        assert person['state'] == 'away' and not person.get('exception')
+        assert person['away'] == {'reason': '\n'.join(raw.splitlines()[1:]), 'until': 855, 'fixed': True}
+    moves = [event[-1] for event in eng.h.events if event[0] == 'pool_move' and event[2] == person['pid']]
+    assert len(moves) == 1 and not moves[0].get('endedException')
+    assert F.can_reenter(person, 862)
+    F.pool(eng, person['pid'], 'rest', 862, 'member')
+    assert [r for r in eng.d['exceptionReports'] if r['pid'] == person['pid']] == [original]
+
+
+def test_fixed_absence_does_not_clear_a_boarding_timeout_without_manager_action():
+    eng = fixture()
+    person = eng.P['new0']
+    person['absences'] = [{'start': 640, 'end': 670, 'label': '固定出圈'}]
+    F.tick(eng, 600)
+    F.tick(eng, 601)
+    assert person['state'] == 'exception'
+    report = next(item for item in eng.d['exceptionReports'] if item['pid'] == person['pid'])
+
+    F.tick(eng, 640)
+    F.tick(eng, 650)
+    assert person['state'] == 'exception' and report['status'] == 'pending'
+    assert not person.get('away') and not person['absences'][0].get('done')
+
+    F.pool(eng, person['pid'], 'away', 650, '主管')
+    assert person['state'] == 'away' and not person.get('exception')
+    assert report['status'] == 'manager_resolved'
+    assert person['absences'][0]['cancelledByManual']
 
 
 def test_saved_three_minute_deadline_shortens_without_losing_paused_time():
@@ -658,7 +846,7 @@ def test_early_manual_placement_obeys_inclusive_shift_end_on_push(legacy):
     relief.update(start=600, readyAt=930)
     for pid in ('new2', 'new3'):
         eng.P[pid].update(state='other')
-    add_later_shifts(eng.P, (945, 975))
+    add_later_shifts(eng.P, (945, 975, 990))
 
     F.manual_place(eng, person['pid'], 'A', 0, 'swap', early, 'test')
     assert person['manualRestored'] and occupants(eng) == [person['pid']]
@@ -674,7 +862,7 @@ def test_early_manual_placement_obeys_inclusive_shift_end_on_push(legacy):
 
 def test_early_manual_placement_keeps_late_shift_in_rotation_in_last_twenty_minutes():
     eng = fixture((1,), now=944)
-    add_later_shifts(eng.P, (810, 975))
+    add_later_shifts(eng.P, (810, 945, 975))
     person = eng.P['new0']
     person.update(state='notyet', start=945, end=1275, readyAt=None)
     for pid in ('new1', 'new2', 'new3'):

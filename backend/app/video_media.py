@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import time
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ MAX_BYTES = 500 * 1024 * 1024
 BRAND_REVISION = "fz-brand-v1"
 MAX_SECONDS = 1200
 CHUNK_BYTES = 4 * 1024 * 1024
+UPLOAD_LOCK = threading.Lock()
 MIN_FREE_BYTES = 2 * 1024**3
 STORAGE_LIMIT = 50 * 1024**3
 PROJECT_TOOL_DIR = Path(__file__).resolve().parent.parent / "tools" / "ffmpeg" / "bin"
@@ -153,7 +155,7 @@ def build_cover(video_id, title, second, stop=None):
     frame.unlink(missing_ok=True)
 
 
-def process_source(video, stop=None):
+def process_source(video, stop=None, *, preserve_cover=False):
     directory = video_dir(video.id)
     info = probe(directory / "source.mov")
     ensure_space(video.original_bytes * 2)
@@ -178,6 +180,12 @@ def process_source(video, stop=None):
         temp.replace(output)
         profiles[str(quality)] = {"bytes": output.stat().st_size, "width": output_info["width"], "height": output_info["height"], "brand": BRAND_REVISION}
     (directory/'brand-font.ttf').unlink(missing_ok=True)
+    if preserve_cover:
+        second = video.cover_second
+        if not (directory / "cover.jpg").is_file():
+            second = min(max(second, 0), info['duration'] - 1)
+            build_cover(video.id, video.cover_title, second, stop)
+        return info, profiles, second
     # Try a few real frames; avoid obvious black opening frames.
     candidates = [min(info['duration']*.1, 5), min(info['duration']*.35, 30), info['duration']*.6]
     chosen = candidates[0]

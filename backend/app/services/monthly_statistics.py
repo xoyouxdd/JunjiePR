@@ -16,9 +16,11 @@ from app.organization_queries import group_display_metadata_bulk
 from app.record_payloads import deduction_payload, recognition_payload, sick_leave_payloads
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, SCORED_BASE_CODES
 from app.month_rank_policy import monthly_ranks_enabled
+from app.score_policy import score_exclusion_periods
 from app.score_queries import employee_month_scores
-from app.v2_models import Attraction, AttendanceMonthlyScore, DeductionRecord, Employee, EmployeeMonthOrganizationSnapshot, EmployeeLOAPeriod, GroupMembership, ManagementScope, RecognitionAttachment, RecognitionInboxItem, RecognitionRecord, Role, SickLeaveRecord, WorkGroup
+from app.v2_models import Attraction, AttendanceMonthlyScore, DeductionRecord, Employee, EmployeeMonthOrganizationSnapshot, GroupMembership, ManagementScope, RecognitionAttachment, RecognitionInboxItem, RecognitionRecord, Role, SickLeaveRecord, WorkGroup
 from app.services.attendance import ensure_month_attendance, recalculate_attendance
+from app.services.employment import monthly_archive_cutoffs
 from app.services.identity import acting_period_notes, base_roles_at, identity_labels, roles_at
 from app.services.issuer_rankings import issuer_ranking_payload
 from app.services.performance_details import load_monthly_records
@@ -213,6 +215,7 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
                 "role_code": role.code if role else "",
                 "role_name": employee_labels.get(employee.id) or (role.name if role else ""),
                 "acting_note": score.get("acting_note", ""),
+                "archive_disabled_on": score.get("archive_disabled_on"),
                 "recognition_score": float(score["recognition_score"] or 0),
                 "deduction_score": float(score["deduction_score"] or 0),
                 "attendance_score": float(score["attendance_score"] or 0),
@@ -231,6 +234,7 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
                     employee["total_score"]
                     for leader in item[1]["leaders"].values()
                     for employee in leader["employees"]
+                    if not employee["archive_disabled_on"]
                 ),
                 item[1]["name"],
                 str(item[0]),
@@ -245,7 +249,8 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
             # Emit it before the common branch so table order also communicates that relationship.
             for ta_gsm, ta_gsm_role in ta_gsms:
                 result.append({"node_id": f"{attraction_id}-ta-gsm-{ta_gsm.id}", "parent_id": attraction_id, "level": 1, "node_type": "gsm", "name": ta_gsm.name, "role_name": ta_gsm_role.name})
-            branch_employees = [employee for leader in manager["leaders"].values() for employee in leader["employees"]]
+            branch_employees = [employee for leader in manager["leaders"].values() for employee in leader["employees"]
+                                if not employee["archive_disabled_on"]]
             if len(gsms) > 1:
                 result.append({
                     "node_id": manager_id,
@@ -254,7 +259,8 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
                     "node_type": "gsm_team",
                     "name": manager["name"],
                     "role_name": "",
-                    "supervisor_count": len(manager["leaders"]),
+                    "supervisor_count": sum(any(not employee["archive_disabled_on"] for employee in leader["employees"])
+                                            for leader in manager["leaders"].values()),
                     "member_count": len(branch_employees),
                     "cm_count": sum(employee["role_code"] == "CM" for employee in branch_employees),
                     "tr_count": sum(employee["role_code"] == "TR" for employee in branch_employees),
@@ -269,7 +275,7 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
                 manager["leaders"].items(),
                 key=lambda item: (
                     item[1]["name"] == "未分组",
-                    -sum(employee["total_score"] for employee in item[1]["employees"]),
+                    -sum(employee["total_score"] for employee in item[1]["employees"] if not employee["archive_disabled_on"]),
                     item[1]["name"],
                     item[0],
                 ),
@@ -277,13 +283,14 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
                 leader_id = f"{manager_id}-leader-{leader_key}"
                 sorted_employees = sorted(
                     leader["employees"],
-                    key=lambda item: (-item["total_score"], item["employee_name"], item["employee_no"]),
+                    key=lambda item: (bool(item["archive_disabled_on"]), -item["total_score"], item["employee_name"], item["employee_no"]),
                 )
-                leader_recognition_score = round(sum(employee["recognition_score"] for employee in leader["employees"]), 2)
-                leader_deduction_score = round(sum(employee["deduction_score"] for employee in leader["employees"]), 2)
-                leader_attendance_score = round(sum(employee["attendance_score"] for employee in leader["employees"]), 2)
-                leader_total_score = round(sum(employee["total_score"] for employee in leader["employees"]), 2)
-                leader_average_score = round(leader_total_score / len(leader["employees"]), 2) if leader["employees"] else 0
+                scored = [employee for employee in sorted_employees if not employee["archive_disabled_on"]]
+                leader_recognition_score = round(sum(employee["recognition_score"] for employee in scored), 2)
+                leader_deduction_score = round(sum(employee["deduction_score"] for employee in scored), 2)
+                leader_attendance_score = round(sum(employee["attendance_score"] for employee in scored), 2)
+                leader_total_score = round(sum(employee["total_score"] for employee in scored), 2)
+                leader_average_score = round(leader_total_score / len(scored), 2) if scored else 0
                 result.append(
                     {
                         "node_id": leader_id,
@@ -292,8 +299,8 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
                         "node_type": "supervisor",
                         "name": leader["name"],
                         "role_name": leader["role_name"],
-                        "member_count": len(leader["employees"]),
-                        "employee_ids": [employee["employee_id"] for employee in sorted_employees],
+                        "member_count": len(scored),
+                        "employee_ids": [employee["employee_id"] for employee in scored],
                         "recognition_score": leader_recognition_score,
                         "deduction_score": leader_deduction_score,
                         "attendance_score": leader_attendance_score,
@@ -314,7 +321,6 @@ def statistics_hierarchy(db: Session, score_rows: list[dict], month_end: str, us
     return result
 
 
-
 def statistics_payload(
     db: Session,
     month: str,
@@ -324,7 +330,9 @@ def statistics_payload(
     user: V2User | None = None,
     *,
     include_records: bool = False,
+    include_scores: bool = False,
     include_hierarchy: bool = True,
+    score_through: str | None = None,
     issuer_keyword: str = "",
     issuer_population: str = "frontline",
 ) -> dict:
@@ -332,7 +340,7 @@ def statistics_payload(
         month_start = date.fromisoformat(f"{month}-01")
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, "月份格式应为YYYY-MM") from exc
-    month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1]).isoformat()
+    month_end = score_through or month_start.replace(day=monthrange(month_start.year, month_start.month)[1]).isoformat()
     selected_title = (title or "").strip().upper()
     if selected_title and selected_title not in SCORED_BASE_CODES:
         raise HTTPException(400, "Title只能选择CM、TR或主管")
@@ -361,6 +369,8 @@ def statistics_payload(
     if keyword:
         keyword_value = f"%{employee_number(keyword)}%"
         candidate_query = candidate_query.filter(or_(Employee.employee_no.like(keyword_value), Employee.name.like(keyword_value)))
+    if score_through:
+        candidate_query = candidate_query.filter(or_(Employee.hired_on.is_(None), Employee.hired_on <= score_through))
     candidate_rows = candidate_query.all()
     if candidate_rows:
         # A month belongs to one scoring category: the base identity at month
@@ -376,33 +386,42 @@ def statistics_payload(
 
         wanted = {selected_title} if selected_title else FRONTLINE_CODES
         candidate_rows = [row for row in candidate_rows if month_category_code(row) in wanted]
+    archived_by_employee = monthly_archive_cutoffs(db, month_end, (
+        (employee, (snapshot.attraction_id if snapshot else None) or employee.attraction_id)
+        for employee, snapshot, _ in candidate_rows
+    ))
+    candidate_rows = [
+        row for row in candidate_rows
+        if row[0].id not in archived_by_employee or archived_by_employee[row[0].id].startswith(month)
+    ]
     candidate_ids = [row[0].id for row in candidate_rows]
 
     # Missing attendance is calculated transiently. Statistics/export reads
     # must not acquire a SQLite write lock merely to roll the rows back.
     attendance = ensure_month_attendance(db, month, candidate_ids, persist=False)
-    loa_employee_ids = {
-        eid for (eid,) in db.query(EmployeeLOAPeriod.employee_id).filter(
-            EmployeeLOAPeriod.employee_id.in_(candidate_ids) if candidate_ids else EmployeeLOAPeriod.employee_id == -1,
-            EmployeeLOAPeriod.status != 'cancelled', EmployeeLOAPeriod.starts_on <= month_end,
-            or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= month_start.isoformat()),
-        ).all()
-    }
+    periods = sorted(score_exclusion_periods(db, candidate_ids, month_start.isoformat(), month_end),
+                     key=lambda period: (period.starts_on, period.period_type, period.id))
+    excluded_by_employee: dict[int, set[str]] = {}
+    for period in periods:
+        excluded_by_employee.setdefault(period.employee_id, set()).add(period.period_type)
     scores_by_employee = {
         int(row["employee_id"]): row
         for row in employee_month_scores(db, month, candidate_ids, attendance_overrides={
-            eid: (row.eligible, row.final_score) for eid, row in attendance.items()
-        })
+            eid: (row.eligible, 0 if score_through else row.final_score) for eid, row in attendance.items()
+        }, through=score_through)
     }
     score_rows = []
     for employee, snapshot, current_attraction in candidate_rows:
         score = scores_by_employee.get(employee.id)
-        if not score:
+        archive_disabled_on = archived_by_employee.get(employee.id)
+        if not score and not archive_disabled_on:
             continue
         score_rows.append(
             {
-                **score,
+                **(score or {"employee_id": employee.id, "employee_no": employee.employee_no, "employee_name": employee.name,
+                             "recognition_score": 0, "attendance_score": 0, "deduction_score": 0, "total_score": 0}),
                 "account_deleted_at": employee.account_deleted_at,
+                "archive_disabled_on": archive_disabled_on,
                 "attraction_id": snapshot.attraction_id if snapshot else employee.attraction_id,
                 "attraction_name": snapshot.attraction_name if snapshot else (current_attraction.name if current_attraction else ""),
                 "organization_basis": "month_close_snapshot" if snapshot else "current",
@@ -413,42 +432,33 @@ def statistics_payload(
     for row in score_rows:
         row["acting_note"] = month_notes.get(int(row["employee_id"]), "")
     loa_rows = []
+    archive_rows = []
     filtered_score_rows = []
     for row in score_rows:
-        if int(row["employee_id"]) in loa_employee_ids:
+        if row["archive_disabled_on"]:
+            archive_rows.append(row)
+        elif int(row["employee_id"]) in excluded_by_employee:
             loa_rows.append({
                 **row,
                 "recognition_score": 0,
                 "attendance_score": 0,
                 "deduction_score": 0,
                 "total_score": 0,
-                "employment_status": "LOA（当月不参与计分）",
+                "employment_status": " / ".join(sorted(excluded_by_employee[int(row["employee_id"])])) + "（当月不参与计分）",
             })
         else:
             filtered_score_rows.append(row)
     score_rows = filtered_score_rows
-    loa_period_payloads = []
-    if candidate_ids:
-        for period in (
-            db.query(EmployeeLOAPeriod)
-            .filter(
-                EmployeeLOAPeriod.employee_id.in_(candidate_ids),
-                EmployeeLOAPeriod.status != "cancelled",
-                EmployeeLOAPeriod.starts_on <= month_end,
-                or_(EmployeeLOAPeriod.ends_on.is_(None), EmployeeLOAPeriod.ends_on >= month_start.isoformat()),
-            )
-            .order_by(EmployeeLOAPeriod.starts_on, EmployeeLOAPeriod.id)
-            .all()
-        ):
-            loa_period_payloads.append({
-                "employee_id": period.employee_id,
-                "starts_on": max(period.starts_on, month_start.isoformat()),
-                "ends_on": min(period.ends_on or month_end, month_end),
-                "note": period.note or "",
-            })
+    loa_period_payloads = [{
+        "employee_id": period.employee_id,
+        "period_type": period.period_type,
+        "starts_on": max(period.starts_on, month_start.isoformat()),
+        "ends_on": min(period.ends_on or month_end, month_end),
+        "note": period.note or "",
+    } for period in periods]
     visible_employee_ids = {
         int(row["employee_id"])
-        for row in [*score_rows, *loa_rows]
+        for row in [*score_rows, *loa_rows, *archive_rows]
     }
     data_updated_at = ""
     if visible_employee_ids:
@@ -537,7 +547,7 @@ def statistics_payload(
             "keyword": (keyword or "").strip(),
         },
         "data_updated_at": data_updated_at,
-        "organization_basis": "月结封存归属" if any(row.get("organization_basis") == "month_close_snapshot" for row in score_rows) else "当前组织归属（该月尚未月结）",
+        "organization_basis": "月结封存归属" if any(row.get("organization_basis") == "month_close_snapshot" for row in [*score_rows, *archive_rows]) else "当前组织归属（该月尚未月结）",
         "summary": {
             "employee_count": len(score_rows),
             "recognition_score": round(sum(float(row["recognition_score"] or 0) for row in score_rows), 2),
@@ -545,7 +555,8 @@ def statistics_payload(
             "deduction_score": round(sum(float(row["deduction_score"] or 0) for row in score_rows), 2),
             "total_score": round(sum(float(row["total_score"] or 0) for row in score_rows), 2),
         },
-        "hierarchy": statistics_hierarchy(db, score_rows, month_end, user, supervisor_page=supervisor_page) if user and include_hierarchy else [],
+        "hierarchy": statistics_hierarchy(db, [*score_rows, *archive_rows], month_end, user, supervisor_page=supervisor_page) if user and include_hierarchy else [],
+        "archive_count": len(archive_rows),
         "loa_rows": loa_rows,
         "loa_periods": loa_period_payloads,
         "by_attraction": sorted(attraction_totals.values(), key=lambda item: str(item["attraction_name"])),
@@ -564,10 +575,11 @@ def statistics_payload(
             1, max(1, db.query(func.count(Employee.id)).scalar()), issuer_attraction, issuer_population,
         )
         payload["issuer_keyword"] = issuer_keyword.strip()
+    if include_scores or include_records:
+        payload.update({"scores": score_rows, "archive_rows": archive_rows})
     if include_records:
         payload.update(
             {
-                "scores": score_rows,
                 "recognitions": recognition_payloads,
                 "deductions": deduction_payloads,
                 "sick_leaves": sick_leave_rows_payload,

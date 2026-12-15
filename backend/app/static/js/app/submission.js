@@ -15,7 +15,7 @@ function installFormProtection(){
   document.addEventListener('reset',event=>queueMicrotask(()=>clearFormEdits(event.target)),true);
   window.addEventListener('beforeunload',event=>{if(pendingForms().length){event.preventDefault();event.returnValue='';}});
   document.addEventListener('click',async event=>{
-    const target=event.target.closest?.('[data-tab],[data-register-mode],[data-register-target],[data-mobile-logout],#logoutBtn,[data-ann-back],[data-ann-view],[data-ann-compose],[data-ann-new],[data-ann-resume],[data-about-updates]');
+    const target=event.target.closest?.('[data-tab],[data-register-mode],[data-register-target],[data-mobile-logout],#logoutBtn,[data-ann-back],[data-ann-view],[data-ann-compose],[data-ann-new],[data-ann-resume],[data-about-updates],[data-export-recover]');
     if(!target)return;
     if(approved===target){approved=null;return;}
     const forms=pendingForms();if(!forms.length)return;
@@ -25,8 +25,11 @@ function installFormProtection(){
     const busy=forms.some(form=>form.dataset.submitting==='true');
     try{
       if(await confirmModal(busy?'操作仍在提交':'内容尚未提交',busy?'<p>提交仍在进行，离开后请先核对记录，避免重复操作。确定离开吗？</p>':'<p>离开后未提交的内容可能丢失，确定离开吗？</p>','确认离开')){
-        if(!target.isConnected)return;
-        forms.forEach(clearFormEdits);approved=target;target.click();approved=null;
+        // Task polling may replace this control while the confirmation is open.
+        const task=target.dataset.exportRecover;
+        const active=target.isConnected?target:task&&document.querySelector(`[data-export-recover="${CSS.escape(task)}"]`);
+        if(!active)return;
+        forms.forEach(clearFormEdits);approved=active;active.click();approved=null;
       }
     }finally{prompting=false;}
   },true);

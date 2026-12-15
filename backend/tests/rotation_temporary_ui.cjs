@@ -1,4 +1,5 @@
 'use strict';
+const {verifyDepartureReceipt}=require('./support/departure-receipt.cjs');
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),net=require('node:net');
 const {spawn}=require('node:child_process'),{chromium,webkit,firefox}=require('./support/browser-runtime.cjs');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -24,7 +25,7 @@ let server,browser;
     if(await page.locator('[data-rotation-task=depart]').count()){
       const submitted=page.waitForResponse(r=>r.url().endsWith('/api/rotation-board/me/act'));
       await page.locator('[data-rotation-task=depart]').click();
-      assert((await submitted).ok());await page.getByText(/最近安排生效/).waitFor();
+      await verifyDepartureReceipt(page,await submitted);
     }
     await page.getByRole('button',{name:'退出',exact:true}).click();await page.waitForURL('**/login');
     await page.locator('[name=employee_no]').fill('9730020');await page.locator('[name=password]').fill('rotation-temp-fixture');await page.locator('[type=submit]').click();await page.waitForURL(base+'/');

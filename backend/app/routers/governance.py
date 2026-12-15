@@ -16,6 +16,8 @@ from app.month_closure import month_close_period_policy, month_close_work_querie
 from app.services.identity import roles_at
 from app.services.monthly_ranks import capture_month_ranks, prepare_rank_attendance
 from app.services.review_followup import PendingReview, REVIEW_REMINDER_AGE, pending_reviews_for_management, shared_review_label
+from app.services.warning_escalation import can_escalate_warning, warning_escalation_reminders
+from app.deduction_policy import lead_statement_filter
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, LEADER_CODES
 from app.services.organization import (
     current_group_for_employee,
@@ -62,14 +64,16 @@ def month_close_attraction_id(payload: dict) -> int | None:
 def ensure_month_close_scope(db: Session, user: V2User, attraction_id: int | None) -> Attraction | None:
     if user.role.code not in MONTH_CLOSE_ROLE_CODES:
         raise HTTPException(403, "仅景点圈HR或最高管理员可以关闭月结")
+    if user.role.code == "ADMIN" and user.admin_circles is not None and attraction_id not in user.admin_circles:
+        raise HTTPException(403, "请选择已授权景点圈")
     if attraction_id is None:
-        if user.role.code != "SYSTEM_ADMIN":
+        if user.role.code not in {"SYSTEM_ADMIN","ADMIN"}:
             raise HTTPException(400, "请选择要关闭的景点圈")
         return None
     attraction = db.get(Attraction, attraction_id)
     if not attraction or not attraction.active or not attraction.employee_circle:
         raise HTTPException(400, "请选择有效景点圈")
-    if user.role.code != "SYSTEM_ADMIN" and attraction.id not in managed_attraction_ids(db, user.id):
+    if user.role.code not in {"SYSTEM_ADMIN","ADMIN"} and attraction.id not in managed_attraction_ids(db, user.id):
         raise HTTPException(403, "只能关闭自己管理范围内的景点圈")
     return attraction
 
@@ -113,6 +117,15 @@ def capture_month_organization_snapshots(db: Session, month: str, attraction_id:
         )
         captured += 1
     return captured
+
+
+def pending_follow_ups_for_user(db: Session, user: V2User):
+    query = db.query(DeductionFollowUp).filter_by(status="pending")
+    if user.role.code in GSM_CODES:
+        return query
+    if user.role.code in LEADER_CODES:
+        return query.filter_by(supervisor_id=user.id)
+    raise HTTPException(403, "无权查看重复违规跟进明细")
 
 
 def action_center_item(item_type: str, title: str, count: int, tab: str, severity: str, description: str) -> dict:
@@ -161,6 +174,13 @@ def action_center_recognition_details(
 def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     """A read-only queue built from existing workflow records and role scopes."""
     items: list[dict] = []
+    if can_escalate_warning(user):
+        warning_reminders = warning_escalation_reminders(db)
+        if warning_reminders:
+            items.append(action_center_item(
+                "warning_escalation", "二级警告待核对", len(warning_reminders), "declarationStatistics", "warning",
+                "新一级警告匹配到可用的历史警告，请打开原工单核对。",
+            ))
     from app.services import attendance_medals as medal_service
     from app.attendance_medals_models import MedalLeaveMonth, MedalNotice
     if medal_service.can_manage(user):
@@ -185,7 +205,7 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
         actionable_count = pending_formal_steps(db, user.employee.employee_no, user.employee.attraction_id)
         if actionable_count:items.append(action_center_item('rotation_step','本人轮岗待确认',actionable_count,'rotationTest','warning','确认班前已到、待上岗或待休息（吃饭），同步对应景点圈轮岗看板。'))
 
-    from app.announcements import summary as announcement_summary
+    from app.announcements import committed_summary as announcement_summary
     from app.learning import approval_rows
     learning_pending = len(approval_rows(db, user))
     if learning_pending:
@@ -220,33 +240,22 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
         if pending_reviews:
             items.append(action_center_item("recognition_review", "待复核签卡", pending_reviews, "review", "warning", "直属组员提交的签卡等待复核。"))
             overdue_queries.append(direct_queue)
-    if role_code in LEADER_CODES:
-        follow_ups = db.query(DeductionFollowUp).filter(
-            DeductionFollowUp.supervisor_id == user.id,
-            DeductionFollowUp.status == "pending",
-        ).count()
-        if follow_ups:
-            items.append(action_center_item("deduction_follow_up", "重复违规待跟进", follow_ups, "entries", "warning", "请完成声明、备忘录或警告的管理闭环。"))
+    if role_code in LEADER_CODES | GSM_CODES:
+        count = pending_follow_ups_for_user(db, user).count()
+        if count:
+            manager = role_code in GSM_CODES
+            title = "全部景点圈重复违规待跟进" if manager else "重复违规待跟进"
+            description = "查看各景点圈的未结跟进单及负责人。" if manager else "请完成声明、备忘录或警告的管理闭环。"
+            items.append(action_center_item("deduction_follow_up", title, count, "entries", "warning", description))
     if role_code in MATERIAL_COLLABORATOR_CODES:
         pending_materials = db.query(DeductionRecord).filter(
             DeductionRecord.status.in_({"pending_material", "material_failed"}),
-        ).count()
+        )
+        if role_code in LEADER_CODES:
+            pending_materials = pending_materials.filter(lead_statement_filter())
+        pending_materials = pending_materials.count()
         if pending_materials:
             items.append(action_center_item("deduction_material", "待补充声明材料", pending_materials, "entries", "warning", "TA主管、主管、TA GSM和GSM均可协作补充；材料处理成功后该扣分才会正式生效。"))
-
-    if role_code in GSM_CODES:
-        attraction_ids = managed_attraction_ids(db, user.id)
-        scoped_employee_ids = {
-            employee_id for (employee_id,) in db.query(Employee.id).filter(
-                Employee.attraction_id.in_(attraction_ids), Employee.is_active.is_(True)
-            ).all()
-        } if attraction_ids else set()
-        pending_follow_ups = db.query(DeductionFollowUp).filter(
-            DeductionFollowUp.employee_id.in_(scoped_employee_ids) if scoped_employee_ids else DeductionFollowUp.id == -1,
-            DeductionFollowUp.status == "pending",
-        ).count()
-        if pending_follow_ups:
-            items.append(action_center_item("deduction_follow_up", "范围内重复违规待处理", pending_follow_ups, "entries", "warning", "管理范围内存在尚未形成闭环的重复违规。"))
 
     if role_code in {"HR_CIRCLE", "HR_ADMIN", "SYSTEM_ADMIN"}:
         open_alerts = [row for row in visible_system_alerts(db, user) if row.status == "open"]
@@ -401,16 +410,12 @@ def action_center_details(
     """Expose only the concrete records behind a visible action-center item."""
     now = datetime.now()
     role_code = user.role.code
+    if item_type == "warning_escalation":
+        if not can_escalate_warning(user):
+            raise HTTPException(403, "仅最高管理员可以查看二级警告待办")
+        return {"type": item_type, "title": "二级警告待核对", "items": warning_escalation_reminders(db)}
     if item_type == "deduction_follow_up":
-        query = db.query(DeductionFollowUp).filter(DeductionFollowUp.status == "pending")
-        if role_code in GSM_CODES:
-            attractions = managed_attraction_ids(db, user.id)
-            employee_ids = db.query(Employee.id).filter(Employee.attraction_id.in_(attractions), Employee.is_active.is_(True))
-            query = query.filter(DeductionFollowUp.employee_id.in_(employee_ids))
-        elif role_code in LEADER_CODES:
-            query = query.filter(DeductionFollowUp.supervisor_id == user.id)
-        else:
-            raise HTTPException(403, "无权查看重复违规跟进明细")
+        query = pending_follow_ups_for_user(db, user)
         total = query.count()
         rows = query.order_by(DeductionFollowUp.created_at, DeductionFollowUp.id).offset((page - 1) * page_size).limit(page_size).all()
         return {"type": item_type, "title": "重复违规待跟进明细", "total": total, "page": page, "page_size": page_size,
@@ -615,6 +620,7 @@ def close_month(
         "closed_by_name": user.name,
         "closed_at": now,
         "close_reason": reason,
+        "uses_archive_statistics": True,
         "reopened_by": None,
         "reopened_by_name": None,
         "reopened_at": None,

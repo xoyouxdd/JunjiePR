@@ -5,14 +5,14 @@ from app.access_policy import scoped_hr_attraction_ids
 from app.date_utils import parse_score_month
 from app.services.organization import managed_attraction_ids
 from app.v2_auth import V2User
-from app.v2_models import Attraction, CircleTransferRequest, DeductionFollowUp, DeductionRecord, DeductionUpgradeRequest, Employee, MonthClosure, RecognitionRecord
+from app.v2_models import Attraction, CircleTransferRequest, DeductionFollowUp, DeductionRecord, DeductionUpgradeRequest, Employee, EmployeeMonthOrganizationSnapshot, MonthClosure, RecognitionRecord
 from datetime import date, datetime, timedelta
 from fastapi import HTTPException
-from sqlalchemy import and_, event, or_, text
+from sqlalchemy import and_, case, event, func, or_, text
 from sqlalchemy.orm import Session
 
 
-MONTH_CLOSE_ROLE_CODES = {"HR_CIRCLE", "SYSTEM_ADMIN"}
+MONTH_CLOSE_ROLE_CODES = {"ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}
 
 
 MONTH_CLOSE_EFFECTIVE_DATE = "2026-09-01"
@@ -53,6 +53,24 @@ def ensure_month_open(db: Session, month: str, attraction_id: int | None, operat
     # Reads/uploads need not reserve SQLite's writer. Validate again under the
     # actual write transaction, including callers which use SQL UPDATE directly.
     db.info.setdefault('_month_write_checks', {})[(month, attraction_id)] = operation
+
+
+def employee_score_month_circles(recorded_circle, current_circle, score_circle):
+    record_circle = recorded_circle or current_circle
+    return (record_circle, score_circle) if score_circle is not None and score_circle != record_circle else (record_circle,)
+
+
+def ensure_employee_score_months_open(db: Session, employee_id: int, recorded_circle: int | None,
+                                     months: tuple[str, ...], operation: str) -> None:
+    employee = db.get(Employee, employee_id)
+    current_circle = employee.attraction_id if employee else None
+    months = tuple(dict.fromkeys(months))
+    score_circles = dict(db.query(EmployeeMonthOrganizationSnapshot.score_month, EmployeeMonthOrganizationSnapshot.attraction_id)
+                         .filter_by(employee_id=employee_id)
+                         .filter(EmployeeMonthOrganizationSnapshot.score_month.in_(months)).all())
+    for month in months:
+        for circle in employee_score_month_circles(recorded_circle, current_circle, score_circles.get(month, current_circle)):
+            ensure_month_open(db, month, circle, operation)
 
 
 def reserve_month_write(db: Session) -> None:
@@ -100,6 +118,15 @@ def _check_month_open(db: Session, month: str, attraction_id: int | None, operat
     )
 
 
+def _deduction_work_in_circle(query, month: str, attraction_id: int):
+    snapshot = EmployeeMonthOrganizationSnapshot
+    recorded_circle = func.coalesce(DeductionRecord.attraction_id_snapshot, Employee.attraction_id)
+    score_circle = case((snapshot.id.is_not(None), snapshot.attraction_id), else_=Employee.attraction_id)
+    return query.outerjoin(Employee, Employee.id == DeductionRecord.employee_id).outerjoin(
+        snapshot, and_(snapshot.employee_id == DeductionRecord.employee_id, snapshot.score_month == month),
+    ).filter(or_(recorded_circle == attraction_id, score_circle == attraction_id))
+
+
 def month_close_work_queries(db: Session, month: str, attraction_id: int | None) -> dict:
     """Only unresolved work that can alter this month blocks the close."""
     month_start = date.fromisoformat(f"{month}-01")
@@ -116,7 +143,6 @@ def month_close_work_queries(db: Session, month: str, attraction_id: int | None)
     unresolved_materials = db.query(DeductionRecord).filter(
         DeductionRecord.deduction_month == month,
         DeductionRecord.status.in_({"pending_material", "material_processing", "material_failed"}),
-        *(() if attraction_id is None else (DeductionRecord.attraction_id_snapshot == attraction_id,)),
     )
     upgrade_query = db.query(DeductionUpgradeRequest).join(
         DeductionRecord, DeductionRecord.id == DeductionUpgradeRequest.second_deduction_id
@@ -129,7 +155,8 @@ def month_close_work_queries(db: Session, month: str, attraction_id: int | None)
         ),
     )
     if attraction_id is not None:
-        upgrade_query = upgrade_query.filter(DeductionRecord.attraction_id_snapshot == attraction_id)
+        unresolved_materials = _deduction_work_in_circle(unresolved_materials, month, attraction_id)
+        upgrade_query = _deduction_work_in_circle(upgrade_query, month, attraction_id)
     follow_up_query = db.query(DeductionFollowUp).filter(
         DeductionFollowUp.occurred_on.like(f"{month}%"),
         DeductionFollowUp.status == "pending",
@@ -191,7 +218,9 @@ def month_closure_payload(db: Session, month: str, attraction_id: int | None, us
     period_policy = month_close_period_policy(month)
     can_close = False
     if not effective and period_policy["close_period_allowed"] and user.role.code in MONTH_CLOSE_ROLE_CODES:
-        if user.role.code == "SYSTEM_ADMIN":
+        if user.role.code == "ADMIN":
+            can_close = user.delegated("close") and (user.admin_circles is None or attraction_id in user.admin_circles)
+        elif user.role.code == "SYSTEM_ADMIN":
             can_close = True
         elif attraction_id is not None and attraction_id in managed_attraction_ids(db, user.id):
             can_close = True
@@ -207,7 +236,7 @@ def month_closure_payload(db: Session, month: str, attraction_id: int | None, us
         "close_reason": effective.close_reason if effective else "",
         "can_close": can_close,
         **period_policy,
-        "can_reopen": bool(effective and (user.role.code == "SYSTEM_ADMIN" or (effective.attraction_id is not None and user.role.code == "HR_CIRCLE" and attraction_id is not None and attraction_id in scoped_hr_attraction_ids(db, user)))),
+        "can_reopen": bool(effective and (user.role.code == "SYSTEM_ADMIN" or (user.role.code == "ADMIN" and user.delegated("reopen") and (user.admin_circles is None or effective.attraction_id in user.admin_circles)) or (effective.attraction_id is not None and user.role.code == "HR_CIRCLE" and attraction_id is not None and attraction_id in scoped_hr_attraction_ids(db, user)))),
         "reopen_block_reason": "本月受全部景点圈月结限制，请联系最高管理员填写原因后临时开放；景点圈HR不能开放全局月结。" if global_row and user.role.code != "SYSTEM_ADMIN" else "",
         "reopen_target_attraction_id": effective.attraction_id if effective else attraction_id,
         "checklist": month_close_checklist(db, month, attraction_id, include_record_links=include_record_links),

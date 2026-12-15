@@ -8,6 +8,8 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.routers import (
+    admin_accounts,
+    archived_scores,
     activities,
     activity_points,
     attendance_medals,
@@ -27,6 +29,7 @@ from app.routers import (
     hr_monthly_reports,
     organization,
     recognitions,
+    quarterly_efficiency,
     rotation_board,
     rotation_screen,
     sick_leaves,
@@ -47,6 +50,8 @@ from app.warehouse.core import router as warehouse_router
 router = APIRouter(prefix="/api", tags=["v2"])
 
 for _module in (
+    admin_accounts,
+    archived_scores,
     activities,
     activity_points,
     attendance_medals,
@@ -66,6 +71,7 @@ for _module in (
     hr_monthly_reports,
     organization,
     recognitions,
+    quarterly_efficiency,
     rotation_board,
     rotation_screen,
     sick_leaves,

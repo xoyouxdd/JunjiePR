@@ -185,7 +185,9 @@ async function main() {
         manager.page.waitForEvent('download'), ledger.getByRole('link', {name: label}).click(),
       ]);
       assert(download.suggestedFilename().endsWith(suffix), download.suggestedFilename());
-      assert(fs.readFileSync(await download.path()).subarray(0, magic.length).toString('ascii') === magic);
+      const saved = path.join(os.tmpdir(), 'guest-ledger' + suffix);
+      await download.saveAs(saved);
+      assert(fs.readFileSync(saved).subarray(0, magic.length).toString('ascii') === magic);
     }
 
     await employee.page.reload();

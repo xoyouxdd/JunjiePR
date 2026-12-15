@@ -107,8 +107,8 @@ def test_open_loa_recalculates_later_months_and_completion_restores_them() -> No
         # The closed start month is unaffected by the completion, so it must not block it.
         closure_id = close_month("2091-08", employee.attraction_id)
         completed = client.post(
-            "/api/loa-periods",
-            json={"employee_id": employee.id, "starts_on": "2091-08-10", "ends_on": "2091-08-31"},
+            f'/api/loa-periods/{entered.json()["record"]["id"]}/end',
+            json={"ends_on": "2091-08-31"},
         )
         assert completed.status_code == 200, completed.text
         assert completed.json()["completed"] is True
@@ -157,8 +157,8 @@ def test_completion_rejected_when_restored_month_is_closed() -> None:
 
         # Ending in August would restore September and October; October is closed.
         rejected = client.post(
-            "/api/loa-periods",
-            json={"employee_id": employee.id, "starts_on": "2092-08-10", "ends_on": "2092-08-31"},
+            f'/api/loa-periods/{entered.json()["record"]["id"]}/end',
+            json={"ends_on": "2092-08-31"},
         )
         assert rejected.status_code == 423, rejected.text
         assert rejected.json()["detail"]["month"] == "2092-10"
@@ -171,8 +171,8 @@ def test_completion_rejected_when_restored_month_is_closed() -> None:
 
         # Ending inside the closed month changes no month's result, so it is allowed.
         completed = client.post(
-            "/api/loa-periods",
-            json={"employee_id": employee.id, "starts_on": "2092-08-10", "ends_on": "2092-10-05"},
+            f'/api/loa-periods/{entered.json()["record"]["id"]}/end',
+            json={"ends_on": "2092-10-05"},
         )
         assert completed.status_code == 200, completed.text
         assert completed.json()["excluded_months"] == months
@@ -181,8 +181,8 @@ def test_completion_rejected_when_restored_month_is_closed() -> None:
         second = client.post("/api/loa-periods", json={"employee_id": employee.id, "starts_on": "2092-12-01"})
         assert second.status_code == 200, second.text
         backwards = client.post(
-            "/api/loa-periods",
-            json={"employee_id": employee.id, "starts_on": "2092-12-01", "ends_on": "2092-11-30"},
+            f'/api/loa-periods/{second.json()["record"]["id"]}/end',
+            json={"ends_on": "2092-11-30"},
         )
         assert backwards.status_code == 400, backwards.text
 

@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from sqlalchemy.orm import Session
 
 from app.v2_models import (
-    AuditLog, Employee, EmployeeActingDuty, EmployeeLOAPeriod,
+    AuditLog, Employee, EmployeeActingDuty, EmployeeLOAPeriod, EmployeeSTAPeriod,
     RecognitionRecord, SickLeaveRecord,
 )
 
@@ -108,8 +108,8 @@ def audit_attraction_id(db: Session, entity_type: str, entity_id) -> int | None:
     if entity_type == "user_account":
         account = db.get(UserAccount, key)
         return employee_circle(account.employee_id) if account else None
-    if entity_type == "employee_loa_period":
-        row = db.get(EmployeeLOAPeriod, key)
+    if entity_type in {"employee_loa_period", "employee_sta_period"}:
+        row = db.get(EmployeeLOAPeriod if entity_type == "employee_loa_period" else EmployeeSTAPeriod, key)
         return employee_circle(row.employee_id) if row else None
     if entity_type == "acting_duty":
         row = db.get(EmployeeActingDuty, key)

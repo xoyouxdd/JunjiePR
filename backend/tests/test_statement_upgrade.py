@@ -157,3 +157,61 @@ def test_statement_upgrade_submit_approve_and_export_marking() -> None:
         assert any(color and color.endswith("DDEBF7") for color in colors)
         assert any(color and color.endswith("FFF2CC") for color in colors)
         assert any(color and color.endswith("E2F0D9") for color in colors)
+
+
+def test_review_type_change_scores_second_and_reuses_original_first():
+    with TestClient(app) as client:
+        login(client, "TATEST01")
+        options = client.get("/api/options").json()
+        types = {row["code"]: row["id"] for row in options["deduction_types"]}
+        level = next(row for row in options["deduction_levels"] if row["code"] == "STATEMENT")
+        employee = next(row for row in client.get("/api/employee-targets", params={
+            "usage": "deduction", "keyword": "CMTEST02"}).json()["items"] if row["employee_no"] == "CMTEST02")
+        today = date.today()
+        form = statement_form(employee["id"], types["ATT_REMOTE_CLOCK"], level["id"], "异地打卡")
+        first = client.post("/api/deductions", data={**form, "occurred_on": (today-timedelta(days=2)).isoformat()}, files=pdf_file())
+        assert first.status_code == 200, first.text
+        first_id = first.json()["record"]["id"]
+        preview = client.get("/api/deduction-upgrades/preview", params=form).json()
+        reviewer = next(r for r in preview["reviewers"] if r["employee_no"] == "GSMTEST01")
+        form["reviewer_id"] = reviewer["id"]
+        submitted = client.post("/api/deduction-upgrades", data={**form, "occurred_on": (today-timedelta(days=1)).isoformat()}, files=pdf_file())
+        assert submitted.status_code == 200, submitted.text
+        work = submitted.json()["request"]
+        url = f"/api/deduction-upgrades/{work['id']}/type"
+        change = {"expected_first_id": first_id, "expected_type_id": types["ATT_REMOTE_CLOCK"],
+                  "type_id": types["ATT_MISSING_CLOCK"], "reason": "核对材料后确认为漏打卡"}
+        assert client.patch(url, json=change).status_code == 403
+        client.post("/api/logout")
+        login(client, "GSMTEST01")
+        second_month = work["second_record"]["deduction_month"]
+        with SessionLocal() as db:
+            baseline = employee_month_scores(db, second_month, [employee["id"]])[0]["deduction_score"]
+        changed = client.patch(url, json=change)
+        assert changed.status_code == 200, changed.text
+        closed = changed.json()["request"]
+        assert closed["status"] == "reclassified" and not closed["result_level"]
+        assert closed["first_record"]["upgrade_state"] == "eligible"
+        second = closed["second_record"]
+        assert second["id"] == work["second_record"]["id"] and second["status"] == "active"
+        assert second["actual_points"] == level["points"] and second["document_url"] == work["second_record"]["document_url"]
+        assert second["deduction_month"] == second_month
+        assert client.patch(url, json=change).status_code == 409
+        assert all(item["id"] != work["id"] for item in client.get("/api/deduction-upgrades/pending").json()["items"])
+        for record in (closed["first_record"], second):
+            details = client.get("/api/declaration-statistics", params={"month": record["deduction_month"],
+                                 "keyword": f"#{record['id']}"}).json()["records"]
+            assert len(details) == 1 and details[0]["upgrade_slot_open"]
+            assert details[0]["upgrade_links"][0]["status"] == "reclassified"
+            assert details[0]["actual_points"] == level["points"]
+        with SessionLocal() as db:
+            score = employee_month_scores(db, second_month, [employee["id"]])[0]["deduction_score"]
+            assert score == baseline + level["points"]
+            assert db.execute(text("SELECT deduction_score FROM v_employee_month_scores WHERE employee_id=:id AND score_month=:month"),
+                              {"id": employee["id"], "month": second_month}).scalar_one() == score
+        for kind, expected_first in [("ATT_REMOTE_CLOCK", first_id), ("ATT_MISSING_CLOCK", second["id"])]:
+            preview = client.get("/api/deduction-upgrades/preview", params={**form, "deduction_type_id": types[kind]}).json()
+            assert preview["first_record"]["id"] == expected_first
+        next_work = client.post("/api/deduction-upgrades", data=form, files=pdf_file())
+        assert next_work.status_code == 200, next_work.text
+        assert next_work.json()["request"]["first_record"]["id"] == first_id

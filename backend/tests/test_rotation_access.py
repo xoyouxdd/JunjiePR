@@ -91,6 +91,24 @@ def test_device_login_locks_after_repeated_wrong_passwords(restore_screen_pin):
         assert client.post("/api/login", json={"employee_no": SCREEN[0], "password": SCREEN[1]}).status_code == 423
 
 
+def test_direct_employee_login_revokes_device_and_changes_browser_marker():
+    with TestClient(app) as client:
+        login(client, *SCREEN)
+        marker = client.cookies.get('rc_rotation_session_change')
+        device_session = client.cookies.get(ACCOUNT_COOKIE)
+        assert marker and device_session
+        login(client, 'SUPTEST01', '1234')
+        employee_marker = client.cookies.get('rc_rotation_session_change')
+        assert employee_marker and employee_marker != marker
+        assert not client.cookies.get(ACCOUNT_COOKIE)
+        assert 'data-receipt-scope' not in client.get('/rotation/screen').text
+        # The old session is revoked on the server as well.
+        client.cookies.set(ACCOUNT_COOKIE, device_session)
+        assert client.get(f'{SCREEN_API}/me').status_code == 401
+        assert client.post('/api/logout').status_code == 200
+        assert client.cookies.get('rc_rotation_session_change') != employee_marker
+
+
 def test_only_heat_gsm_can_manage_device_pins():
     with TestClient(app) as client:
         for number in ("TRTEST01", "CMTEST01", "SUPTEST01", "TAGSMTEST01", add_other_circle_gsm()):

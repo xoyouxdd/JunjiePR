@@ -5,6 +5,41 @@ const root=path.resolve(__dirname,'../..'),work=fs.mkdtempSync(path.join(os.tmpd
 const report=path.join(root,'.handover_review/rotation-meal-reserve');fs.mkdirSync(report,{recursive:true});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function ok(response){assert(response.ok(),await response.text());return response.json();}
+
+async function checkParameterEditsSurviveLiveUpdate(manager, base, clock) {
+  const config = base + '/api/rotation-board/config';
+  const {settings} = await ok(await manager.request.get(config));
+  const page = await manager.newPage();
+  try {
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto(base + '/rotation-board?tab=settings');
+    const walk = page.locator('#settingsForm [name=walkMin]');
+    const earliest = page.locator('#settingsForm [name=mealEarliest]');
+    const save = page.locator('#settingsForm button[type=submit]');
+    const draft = {walkMin: settings.walkMin + 1, mealEarliest: '09:31'};
+    await walk.fill(String(draft.walkMin));
+    await earliest.fill(draft.mealEarliest);
+    await page.evaluate(() => document.activeElement.blur());
+
+    await clock({action: 'set', date: '2026-11-05', time: '09:59:00'});
+    await page.waitForFunction(() => RT.data?.clock.minute === 599);
+    assert.equal(await walk.inputValue(), String(draft.walkMin));
+    assert.equal(await earliest.inputValue(), draft.mealEarliest);
+
+    const [saved] = await Promise.all([
+      page.waitForResponse(r => r.url() === config && r.request().method() === 'PUT'),
+      save.click(),
+    ]);
+    await ok(saved);
+    const committed = (await ok(await manager.request.get(config))).settings;
+    assert.equal(committed.walkMin, draft.walkMin);
+    assert.equal(committed.mealEarliest, draft.mealEarliest);
+  } finally {
+    await page.close();
+    await ok(await manager.request.put(config, {data: {settings}}));
+  }
+}
+
 let server,browser,log='';
 async function main(){try{
   const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
@@ -18,6 +53,8 @@ async function main(){try{
     const clock=async data=>ok(await request.post(base+'/__local/rotation-clock',{data}));
     const reset=await clock({action:'restart-preview'});await clock({action:'restart',confirm_date:reset.date,restart_token:reset.restart_token});
     await ok(await request.put(base+'/api/rotation-board/config',{data:{settings:{mealReserveMinPeople:5,mealReserveLeft:20}}}));
+    await clock({action:'set',date:'2026-11-05',time:'09:58:00'});
+    await checkParameterEditsSurviveLiveUpdate(manager, base, clock);
     await clock({action:'set',date:'2026-11-05',time:'10:00:00'});
     const post=async data=>ok(await request.post(base+'/api/rotation-board/act',{data}));
     const board=async()=>(await ok(await request.get(base+'/api/rotation-board/board'))).day;
@@ -37,8 +74,10 @@ async function main(){try{
     for(const view of [page,phone,screen])view.on('pageerror',e=>errors.push(e.message));
     await Promise.all([page.goto(base+'/rotation-board'),phone.goto(base+'/?view=actionCenter'),screen.goto(base+'/rotation/screen')]);
     const mealCandidate=(await own()).person;
-    const pendingCard=view=>view.locator('[data-f-pool=pending] .rt-chip').filter({hasText:mealCandidate.name});
-    for(const view of [page,screen])await pendingCard(view).getByText('未休饭',{exact:true}).waitFor();
+    const personCard=(view,pool)=>view.locator(`[data-f-pool="${pool}"] .rt-chip`).filter({
+      has:view===screen?view.getByTitle(mealCandidate.name,{exact:true}):view.locator(`[data-f-person="${pid}"]`),
+    });
+    for(const view of [page,screen])await personCard(view,'pending').getByText('未休饭',{exact:true}).waitFor();
     await phone.locator('[data-formal-rotation-todo]').getByText('未休饭',{exact:true}).waitFor();
     await page.locator('[data-tab=settings]').click();
     assert.equal(await page.locator('[name=mealReserveMinPeople]').inputValue(),'5');
@@ -76,7 +115,9 @@ async function main(){try{
     for(const view of [page,screen])await view.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='meal',pid);
     let person=(await own()).person;assert.equal(person.state,'meal');assert.equal(person.readyAt,645);assert(person.task&&person.assign);
     await phone.locator('[data-formal-rotation-todo]').getByText('未休饭',{exact:true}).waitFor({state:'detached'});
-    assert.equal(await screen.locator('[data-f-pool=meal] .rt-chip').filter({hasText:person.name}).getByText('未休饭',{exact:true}).count(),0);
+    const mealPerson=personCard(screen,'meal');
+    await mealPerson.waitFor();
+    assert.equal(await mealPerson.getByText('未休饭',{exact:true}).count(),0);
     const extra=reserves.at(-1);await post({action:'pool',pid:extra,pool:'pending'});
     await screen.locator('[data-f-arrive="'+extra+'"]').click();await screen.locator('[name=kind]').selectOption('rest');
     await screen.getByRole('button',{name:'确定',exact:true}).click();
@@ -85,43 +126,102 @@ async function main(){try{
     await clock({action:'set',date:'2026-11-05',time:'10:24:59'});
     assert.equal((await own()).person.state,'meal');
     await clock({action:'set',date:'2026-11-05',time:'10:25:00'});
-    const restCard=screen.locator('[data-f-pool=rest] .rt-chip').filter({hasText:person.name});
-    await restCard.getByText('饭后休息 · 20分钟 · 10:45:00可上岗',{exact:true}).waitFor();
+    const restCard=personCard(screen,'rest');
+    assert.match(await restCard.innerText(),/饭后休息/);
+    assert(await restCard.getByRole('button',{name:'休息至 10:45',exact:true}).isDisabled());
     assert.equal(await restCard.locator('[data-f-board]').count(),0);
     person=(await own()).person;assert.equal(person.breakKind,'meal_rest');assert.equal(person.readyAt,645);
     await clock({action:'set',date:'2026-11-05',time:'10:45:00'});
     await phone.locator('[data-rotation-task=depart]:enabled').waitFor();
     for(const view of [page,screen])await view.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).canDepart,pid);
+    assert(await screen.locator(`[data-f-board="${pid}"]`).isEnabled());
     assert.equal((await own()).person.state,'rest','Finishing a meal still requires manual confirmation');
     const a=(await own()).person.task,managerTask=(await board()).persons.find(p=>p.pid===pid).task;
     assert.deepEqual(a.routes,managerTask.routes);
     await phone.locator('[data-rotation-task=depart]').click();
-    await phone.locator('[data-formal-rotation-todo]').filter({hasText:'已确认安排'}).waitFor();
+    await phone.locator('[data-formal-rotation-todo]').getByText('已手动确认，请出发',{exact:true}).waitFor();
     for(const view of [page,screen])await view.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',pid);
     person=(await own()).person;const final=await board();assert.equal(final.lines.find(l=>l.id===person.line).posts[0].occ,pid);assert.equal(final.lines.find(l=>l.id===person.line).sortAt,645);
     for(const id of reserves.slice(0,4))assert.equal(final.persons.find(p=>p.pid===id).state,'exception');
     await setCount(1);
     await post({action:'pool',pid:reserves[0],pool:'pending'});
+    const roomWorker=reserves[1];
+    await post({action:'pool',pid:roomWorker,pool:'rest'});
     await post({action:'pool',pid:extra,pool:'rest'});
     await clock({action:'set',date:'2026-11-05',time:'10:55:00'});
+    const openShift=screen.locator('#screen-pool-other .rt-shift-group').first();
+    await openShift.locator('summary').click();
+    const roomSource=screen.locator(`[data-f-pool=rest] [data-f-drag="${roomWorker}"]`);
+    const roomTarget=screen.locator('[data-f-pool=meal] > h2');
+    await roomSource.waitFor();
+    await screen.waitForFunction(()=>nowMin()===655);
+    await roomSource.dragTo(roomTarget);
+    const roomConfirm=screen.getByRole('button',{name:'确认移动',exact:true});
+    await roomConfirm.waitFor();
+    await screen.getByRole('button',{name:'取消',exact:true}).click();
+    assert.equal((await board()).persons.find(p=>p.pid===roomWorker).state,'rest');
+    await roomSource.dragTo(screen.locator('[data-f-pool=away] > h2'));
+    assert.equal(await roomConfirm.count(),0);
+    await roomSource.dragTo(roomTarget);
+    await roomConfirm.waitFor();
+    await setCount(30);
+    await roomConfirm.click();
+    await screen.getByText(/轮岗储备不足，继续原休息/).waitFor();
+    assert.equal((await board()).persons.find(p=>p.pid===roomWorker).state,'rest');
+    await roomConfirm.waitFor({state:'hidden'});
+    await setCount(1);
+
+    // A touch drag uses the same scoped action as the mouse gesture.
+    await roomSource.scrollIntoViewIfNeeded();
+    await roomTarget.scrollIntoViewIfNeeded();
+    await screen.evaluate(worker=>{
+      const source=document.querySelector(`[data-f-pool=rest] [data-f-drag="${worker}"]`);
+      const target=document.querySelector('[data-f-pool=meal] > h2');
+      const send=(type, element)=>{
+        const box=element.getBoundingClientRect();
+        const touch={identifier:1,target:source,clientX:box.x+box.width/2,clientY:box.y+box.height/2};
+        const event=new Event(type,{bubbles:true,cancelable:true});
+        Object.defineProperties(event,{changedTouches:{value:[touch]},touches:{value:type==='touchend'?[]:[touch]}});
+        source.dispatchEvent(event);
+      };
+      send('touchstart',source);send('touchmove',target);send('touchend',target);
+    },roomWorker);
+    let pendingWhilePosting=false;
+    await screen.route('**/api/rotation-screen/act',async route=>{
+      const body=route.request().postDataJSON();
+      assert.equal(body.action,'rest_to_meal');
+      pendingWhilePosting=await screen.evaluate(token=>RT.pendingConfirmation?.token===token,body.confirmation_token);
+      assert((await route.fetch()).ok());
+      await route.abort('connectionreset');
+    },{times:1});
+    await roomConfirm.click();
+    await screen.waitForFunction(id=>personOf(id)?.state==='meal',roomWorker);
+    assert(pendingWhilePosting,'The screen must record the pending request before sending it');
+    await screen.getByText('已核实：确认成功，画面已同步',{exact:true}).waitFor();
+    const roomMoved=(await board()).persons.find(p=>p.pid===roomWorker);
+    assert.equal(roomMoved.readyAt,690);
+    assert(roomMoved.ate);
+    assert.equal(await openShift.evaluate(group=>group.open),true);
+
     await page.locator('[data-tab=board]').click();
     const resting=page.locator('[data-f-pool=rest] [data-f-drag="'+extra+'"]');
     await resting.waitFor();
     await page.waitForFunction(()=>nowMin()===655);
+    await page.evaluate(pid=>{
+      // Resolve both nodes during the same render, before dispatching the drag.
+      const source=document.querySelector('[data-f-pool=rest] [data-f-drag="'+pid+'"]');
+      const target=document.querySelector('[data-f-pool=meal] > h2');
+      if(!source||!target)throw new Error('Meal-pool drag elements missing');
+      const dataTransfer=new DataTransfer();
+      source.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer}));
+      if(dataTransfer.getData('application/x-rotation-person')!==pid)throw new Error('Drag did not identify the resting person');
+      target.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer}));
+      target.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer}));
+      source.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer}));
+    },extra);
     const [moved]=await Promise.all([
       page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/api/rotation-board/act')&&r.request().postDataJSON()?.pid===extra),
-      page.evaluate(pid=>{
-        // Resolve both nodes during the same render, before dispatching the drag.
-        const source=document.querySelector('[data-f-pool=rest] [data-f-drag="'+pid+'"]');
-        const target=document.querySelector('[data-f-pool=meal] > h2');
-        if(!source||!target)throw new Error('Meal-pool drag elements missing');
-        const dataTransfer=new DataTransfer();
-        source.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer}));
-        if(dataTransfer.getData('application/x-rotation-person')!==pid)throw new Error('Drag did not identify the resting person');
-        target.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer}));
-        target.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer}));
-        source.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer}));
-      },extra),
+      page.getByRole('button',{name:'确认移动',exact:true}).click(),
     ]);
     assert(moved.ok(),await moved.text());
     const mealCard=page.locator('[data-f-pool=meal] [data-f-drag="'+extra+'"]');

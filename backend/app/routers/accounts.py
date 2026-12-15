@@ -70,13 +70,16 @@ def hr_account_status(request: Request, db: Session = Depends(get_db), user: V2U
     if user.role.code == SCOPED_HR_ROLE_CODE:
         permitted_roles = CIRCLE_HR_MANAGED_ROLE_CODES
         scope_label = "全部景点圈的 CM/TR、TALEAD、Lead"
-    elif user.role.code == "SYSTEM_ADMIN":
+    elif user.role.code in {"SYSTEM_ADMIN","ADMIN"}:
         permitted_roles = REGULAR_ACCOUNT_ROLE_CODES
         scope_label = "全部常规账号"
     else:
         raise HTTPException(403, "仅景点圈HR和最高管理员可以查看账号状态")
 
     employees = db.query(Employee).order_by(Employee.name, Employee.employee_no).all()
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+        employees = [e for e in employees if e.attraction_id in user.admin_circles]
+        scope_label = "授权范围内常规账号"
     role_map = roles_at(db, [employee.id for employee in employees])
     target_employees = [employee for employee in employees if role_map.get(employee.id) and role_map[employee.id].code in permitted_roles]
     target_ids = [employee.id for employee in target_employees]
@@ -165,7 +168,7 @@ def reset_employee_password(
     if not target_role:
         raise HTTPException(400, "该员工当前没有有效角色")
     ensure_scoped_hr_employee(db, user, employee)
-    if target_role.code in {"HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
+    if target_role.code in {"ADMIN", "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
         raise HTTPException(403, "HR管理员、景点圈HR和系统管理员账号不能在此处重置")
     if user.role.code == SCOPED_HR_ROLE_CODE and target_role.code not in CIRCLE_HR_MANAGED_ROLE_CODES:
         raise HTTPException(403, "景点圈HR只能重置LEAD及以下员工密码")
@@ -234,7 +237,7 @@ def reset_password_targets(
     rows = []
     for employee in candidates:
         role = role_at(db, employee.id)
-        if not role or role.code in {"HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
+        if not role or role.code in {"ADMIN", "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
             continue
         try:
             ensure_scoped_hr_employee(db, user, employee)
@@ -256,7 +259,7 @@ def account_name_targets(
     user: V2User = Depends(require_permissions("HR_MANAGE")),
 ):
     """Return only accounts whose current display name this HR user may correct."""
-    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN"}:
+    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN", "ADMIN"}:
         raise HTTPException(403, "仅景点圈HR和最高管理员可以修改账号中文姓名")
     normalized = employee_number(keyword)
     if not normalized:
@@ -277,11 +280,13 @@ def account_name_targets(
     allowed = []
     for employee in candidates:
         role = roles.get(employee.id)
-        if not role or role.code in {"HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
+        if not role or role.code in {"ADMIN", "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
             continue
         if user.role.code == SCOPED_HR_ROLE_CODE:
             if employee.attraction_id != user.employee.attraction_id or role.code not in CIRCLE_HR_MANAGED_ROLE_CODES:
                 continue
+        if user.base_role.code == "ADMIN" and user.admin_circles is not None and employee.attraction_id not in user.admin_circles:
+            continue
         allowed.append(
             {
                 "id": employee.id,
@@ -302,7 +307,7 @@ def update_account_name(
     db: Session = Depends(get_db),
     user: V2User = Depends(require_permissions("HR_MANAGE")),
 ):
-    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN"}:
+    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN", "ADMIN"}:
         raise HTTPException(403, "仅景点圈HR和最高管理员可以修改账号中文姓名")
     employee_id = int(payload.get("employee_id") or 0)
     new_name = str(payload.get("name") or "").strip()
@@ -318,7 +323,7 @@ def update_account_name(
     if not account or not role:
         raise HTTPException(400, "该员工尚未配置有效登录账号或角色")
     ensure_scoped_hr_employee(db, user, employee)
-    if role.code in {"HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
+    if role.code in {"ADMIN", "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}:
         raise HTTPException(403, "HR和系统管理员账号不能在此处修改姓名")
     if user.role.code == SCOPED_HR_ROLE_CODE and role.code not in CIRCLE_HR_MANAGED_ROLE_CODES:
         raise HTTPException(403, "景点圈HR只能修改本圈CM、TR、TA主管或主管的姓名")
@@ -345,7 +350,7 @@ def update_account_name(
 
 def ensure_login_account_archive_target(db: Session, user: V2User, employee: Employee) -> tuple[Role, UserAccount, dict]:
     """Authorize credential removal without ever deleting the employee archive."""
-    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN"}:
+    if user.role.code not in {SCOPED_HR_ROLE_CODE, "SYSTEM_ADMIN", "ADMIN"}:
         raise HTTPException(403, "仅景点圈HR和最高管理员可以删除登录账号")
     ensure_scoped_hr_employee(db, user, employee)
     role = role_at(db, employee.id)
@@ -399,7 +404,7 @@ def _archive_employee(employee_id: int, request: Request, payload: dict | None, 
     db.delete(account)
     employee.account_deleted_at = datetime.now()
     employee.account_deleted_by_name = user.name
-    retain_deleted_employment(employee)
+    retain_deleted_employment(employee, disabled_at=account.disabled_at)
     employee.updated_at = datetime.now()
     write_audit(
         db,

@@ -1,7 +1,7 @@
 """Video learning is separate from performance, announcements and scoring."""
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.connection import Base
@@ -75,6 +75,14 @@ class VideoProgress(Base):
     video_id: Mapped[int] = mapped_column(ForeignKey("learning_videos.id"), index=True)
     position: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class VideoEngagement(Base):
+    __tablename__ = "learning_video_engagements"
+    video_id: Mapped[int] = mapped_column(ForeignKey("learning_videos.id"), primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), primary_key=True, index=True)
+    liked: Mapped[bool] = mapped_column(Boolean, default=False)
+    saved: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class VideoJob(Base):

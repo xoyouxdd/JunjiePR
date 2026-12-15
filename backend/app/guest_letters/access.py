@@ -23,6 +23,8 @@ CAST_ROLES = FRONTLINE_CODES | LEADER_CODES | GSM_CODES | {"AM", "OM"}
 
 
 def can_view(user: V2User) -> bool:
+    if not user.rotation_temporary and user.base_role.code == "ADMIN":
+        return user.delegated("letters", "publish", "reward")
     return (
         is_regular(user) and user.account.enabled and not user.account.must_change_password
         and user.employee.is_active and user.base_role.active and user.base_role.code in CAST_ROLES
@@ -38,7 +40,7 @@ def can_assign(user: V2User) -> bool:
 
 
 def can_manage(db: Session, user: V2User) -> bool:
-    return can_view(user) and user.base_role.code == "GSM" and db.get(GuestLetterManager, user.id) is not None
+    return (not user.rotation_temporary and user.base_role.code == "ADMIN" and user.delegated("publish","reward")) or can_view(user) and user.base_role.code == "GSM" and db.get(GuestLetterManager, user.id) is not None
 
 
 def require_employee(user: V2User) -> None:

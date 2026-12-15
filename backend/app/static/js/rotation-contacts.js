@@ -32,7 +32,15 @@ const syncRotationContacts = (() => {
     top.style.setProperty('--rt-contacts-panel-x', `${Math.max(12, Math.min(left, header.width - panel.offsetWidth - 12))}px`);
   }
 
-  const observe = new ResizeObserver(place);
+  // Positioning can resize the observed header. Apply it after resize delivery.
+  let layoutFrame = null;
+  const observe = new ResizeObserver(() => {
+    if (layoutFrame !== null) return;
+    layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = null;
+      place();
+    });
+  });
   [top, ...top.children].filter(element => element !== panel)
     .forEach(element => observe.observe(element));
 

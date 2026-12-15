@@ -27,7 +27,7 @@ def login_admin(client: TestClient) -> None:
 def create_employee(client: TestClient, number: str = "1234567") -> int:
     response = client.post(
         "/api/hr/employees",
-        json={"employee_no": number, "name": "员工号迁移测试", "role_code": "CM", "attraction_id": ""},
+        json={"employee_no": number, "name": "员工号迁移测试" + number, "role_code": "CM", "attraction_id": ""},
     )
     assert response.status_code == 200, response.text
     return int(response.json()["employee"]["id"])

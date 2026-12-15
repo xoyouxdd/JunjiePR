@@ -111,7 +111,9 @@ function managerRows(rows, { allowCancel = true, showScore = false } = {}) {
 export async function renderGuestLetterManage() {
   const request = beginViewRequest();
   const draft = draftForUser();
-  let pane = 'publish';
+  const publish=!state.me.admin_features||state.me.admin_features.includes('publish');
+  const reward=!state.me.admin_features||state.me.admin_features.includes('reward');
+  let pane = publish?'publish':'warehouse';
   let requestSerial = 0;
   let writeBusy = false;
   let ledgerPage = 1;
@@ -122,12 +124,14 @@ export async function renderGuestLetterManage() {
   let publishResult = null;
 
   if (!request.write(`<div class="guest-workspace section-gap">
-    <section class="panel guest-heading"><div><h2>游客来信管理</h2><p>礼仪 GSM</p></div></section>
+    <section class="panel guest-heading"><div><h2>游客来信管理</h2><p>${state.me.admin_features?'ADMIN':'礼仪 GSM'}</p></div></section>
     <section class="panel guest-panel"><nav class="guest-tabs" aria-label="游客来信管理">
     <button type="button" data-guest-manage-tab="publish">来信发布</button>
     <button type="button" data-guest-manage-tab="warehouse">奖品仓库</button>
     <button type="button" data-guest-manage-tab="ledger">领取台账</button></nav>
     <div class="guest-pane" data-guest-manage-content></div></section></div>`)) return;
+  if(!publish)app.querySelector('[data-guest-manage-tab="publish"]').remove();
+  if(!reward)app.querySelector('[data-guest-manage-tab="warehouse"]').remove();
   const host = app.querySelector('[data-guest-manage-content]');
   const alive = () => request.isCurrent() && host.isConnected;
 

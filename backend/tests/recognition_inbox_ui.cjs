@@ -146,6 +146,26 @@ async function run() {
     const safetyCard = member.page.locator('.personal-records .record-card').filter({hasText:'浏览器验证SAFETY'});
     await safetyCard.getByText(`加分人：${records[1].operator_name}（主动发信）`,{exact:true}).waitFor();
     assert(await member.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    // Split the three fixture letters across two pages. The previously read one sorts last.
+    const inboxPath = '/api/recognition-inbox';
+    const snapshot = await (await member.context.request.get(base + inboxPath)).json();
+    let failSecondPage = true;
+    await member.page.route('**' + inboxPath + '?*', route => {
+      const page = Number(new URL(route.request().url()).searchParams.get('page'));
+      if (page === 2 && failSecondPage) {
+        failSecondPage = false;
+        return route.fulfill({status:503, json:{detail:'分页暂时不可用'}});
+      }
+      return route.fulfill({json:{...snapshot, page, page_size:2, items:snapshot.items.slice((page-1)*2,page*2)}});
+    });
+    await home.locator('[data-inbox-entry]').click();
+    await home.locator('[data-inbox-page="2"]').click();
+    await home.locator('[data-inbox-retry]').click();
+    await home.locator(`[data-letter-id="${readId}"]`).click();
+    await home.locator('[data-inbox-list]').click();
+    await home.getByText('第 2 / 2 页',{exact:true}).waitFor();
+    await home.locator('[data-inbox-home]').click();
+    await home.locator('[data-inbox-entry]').filter({hasText:'2 封未读'}).waitFor();
     await member.context.close();
 
     const reviewer = await session('TATEST01',1280);

@@ -17,7 +17,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(await page.locator('[data-tab=settings]').count(),0);assert.equal(await page.locator('#rtClockBar').isVisible(),false);assert.equal(await page.locator('#rtTabs').isVisible(),false);
     assert.equal(await page.locator('#rtApp button[data-f-person]').count(),0);assert.equal(await page.locator('[data-mode101-toggle],[data-f-post]').count(),0);
     // The normal workspace inbox exposes only this employee's token-confirmed task.
-    await page.goto(base+'/?view=actionCenter');await page.locator('[data-formal-rotation-todo] .rt-task-comparison').waitFor({timeout:12000}).catch(async e=>{console.error(errors,await page.locator('body').innerText());throw e;});
+    await page.goto(base+'/?view=actionCenter');await page.locator('[data-formal-rotation-todo] .rt-boarding-route').waitFor({timeout:12000}).catch(async e=>{console.error(errors,await page.locator('body').innerText());throw e;});
     if(engine==='edge'){
       const cookie=(await context.cookies()).map(c=>c.name+'='+c.value).join('; ');
       const streams=await Promise.all(Array.from({length:15},()=>new Promise((resolve,reject)=>{const req=http.get(base+'/api/rotation-board/stream',{headers:{Cookie:cookie}},res=>{if(res.statusCode!==200){reject(new Error('Stream auth '+res.statusCode));return;}res.once('data',()=>resolve({req,res}));res.on('error',()=>{});});req.on('error',reject);req.setTimeout(12000,()=>{req.destroy();reject(new Error('Stream timeout'));});})));
@@ -29,23 +29,24 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
       // The server commits, then the browser loses the response: recover by the same step token.
       await page.route('**/api/rotation-board/me/act',async route=>{await route.fetch();await route.abort('failed');},{times:1});
       await page.locator('[data-rotation-task=depart]').click();
-      await page.waitForFunction(()=>document.querySelector('[data-formal-rotation-todo]')?.textContent.includes('最近安排生效'));
-      assert.match(await page.locator('[data-formal-rotation-todo]').innerText(),/已确认上岗安排.*前往/s);
-      assert.equal(await page.locator('[data-formal-rotation-todo] .rt-task-comparison').count(),0,'Confirmed routes stay collapsed');
+      const recovered=page.getByRole('dialog',{name:'已确认上岗',exact:true});
+      await recovered.locator('[data-departure-receipt] .rt-boarding-route').waitFor();
+      await recovered.getByRole('button',{name:'关闭',exact:true}).click();
+      const card=page.locator('[data-formal-rotation-todo] .rt-boarding-task');
+      await card.getByText('已手动确认，请出发',{exact:true}).waitFor();
+      const finalPosts=card.locator('.rt-boarding-route li');
+      assert.equal(await finalPosts.count(),3);
+      assert.equal(await finalPosts.filter({hasText:'本人'}).count(),1);
       const {person}=await context.request.get(base+'/api/rotation-board/me').then(r=>r.json());
       let reviewWrites=0;
       const countWrite=request=>{if(new URL(request.url()).pathname==='/api/rotation-board/me/act'&&request.method()==='POST')reviewWrites++;};
       page.on('request',countWrite);
-      await page.getByRole('button',{name:'查看推岗路线',exact:true}).click();
-      await page.getByRole('heading',{name:'本次已确认推岗路线',exact:true}).waitFor();
-      const finalPosts=page.getByRole('dialog').locator('.rt-movement-row');
-      assert.equal(await finalPosts.count(),3);
-      assert.equal(await finalPosts.getByText(person.name,{exact:true}).count(),1);
-      await page.locator('[data-modal-confirm]').click();
-      assert.equal(reviewWrites,0,'viewing the confirmed route must not submit again');
+      await page.locator('[data-live-posts] summary').click();
+      assert.match(await page.locator('[data-live-posts] .rt-post.me').innerText(),new RegExp(person.name));
+      assert.equal(reviewWrites,0,'Viewing current occupancy must not submit again');
       page.off('request',countWrite);
       await page.reload();
-      await page.getByRole('button',{name:'查看推岗路线',exact:true}).waitFor();
+      await card.getByText('已手动确认，请出发',{exact:true}).waitFor();
       assert.equal((await context.request.get(base+'/api/rotation-board/me').then(r=>r.json())).person.state,'onpost');
 
       await page.waitForFunction(()=>document.querySelector('.workbench-heading strong')?.textContent==='0');
@@ -55,6 +56,9 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     for(const width of [320,390,430,768,1440]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,engine+' inbox overflow '+width);}
     const shots=process.env.ROTATION_FORMAL_SCREENSHOTS;
     if(shots){await page.locator('#toast.show').waitFor({state:'hidden'});fs.mkdirSync(shots,{recursive:true});await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(shots,engine+'-formal-todo.png'),fullPage:true});}
+    // Leave the old live page before changing its session through the fixture API.
+    await page.goto('about:blank');
+    await page.setViewportSize({width:1440,height:900});
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710010',password:'formal-fixture-2026'}})).ok());
     await page.goto(base+'/rotation-board');await page.locator('.rt-line').first().waitFor();
     assert.equal(await page.locator('[data-tab=records]').count(),0);assert.equal(await page.locator('[data-tab=settings]').count(),0);
@@ -84,6 +88,19 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     await page.getByRole('button',{name:'确认',exact:true}).click();
     await towerRow.locator(`[data-f-drag="${tower.occ}"]`).waitFor();
     await normalRow.locator(`[data-f-drag="${nextPost.occ}"]`).waitFor();
+    await page.setViewportSize({width:390,height:844});
+    for(const occupant of [nextPost.occ,tower.occ]){
+      const dialog=page.getByRole('dialog');
+      await fixed.click();
+      await dialog.getByRole('button',{name:'交换人员',exact:true}).click();
+      await dialog.locator('[name=scope]').selectOption('line:A1');
+      await dialog.locator('[name=choice]').selectOption(nextPost.key);
+      await dialog.getByRole('button',{name:'下一步',exact:true}).click();
+      await dialog.getByRole('button',{name:'确认',exact:true}).click();
+      await dialog.waitFor({state:'hidden'});
+      await page.waitForFunction(pid=>RT.data.day.lines[0].posts[0].occ===pid,occupant);
+    }
+    await page.setViewportSize({width:1440,height:900});
     await fixed.click();
     await page.getByRole('button',{name:'调整应到岗位',exact:true}).click();
     await page.getByLabel('应到岗位').selectOption(nextPost.key);
@@ -93,10 +110,12 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     await page.getByRole('button',{name:'确认结束',exact:true}).click();
     await page.waitForFunction(()=>RT.data.day.lines[0].posts[0].mode101.phase==='return');
     await page.locator('.rt-mode101-fixed').waitFor({state:'detached'});
+    // Leave the old live page before changing its session through the fixture API.
+    await page.goto('about:blank');
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710020',password:'formal-fixture-2026'}})).ok());
     await page.goto(base+'/rotation-board');await page.locator('[data-tab=settings]').click();await page.locator('#settingsForm').waitFor();
     assert.equal(await page.locator('[data-reset]:visible').count(),0);assert.equal(await page.locator('#rtClockBar').isVisible(),false);
-    await page.locator('[data-tab=draft]').click();await page.locator('.rt-daily-calendar').waitFor();
+    await page.locator('[data-tab=draft]').click();await page.locator('[data-daily-date]').waitFor();
     assert.deepEqual(errors,[]);console.log(engine+': formal CM read-only, personal inbox/line, TR operations and restricted tabs, manager settings/daily, five widths passed');
     await browser.close();browser=null;
   }

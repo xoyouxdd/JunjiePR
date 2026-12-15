@@ -20,17 +20,26 @@ REGULAR_ACCOUNT_ROLE_CODES = CIRCLE_HR_MANAGED_ROLE_CODES | {"TA_GSM", "GSM", "A
 SCOPED_HR_ROLE_CODE = "HR_CIRCLE"
 
 
+HR_PERFORMANCE_REGISTER = "HR_PERFORMANCE_REGISTER"
+
+
 CIRCLE_HR_SCORE_RULE_ROLE_CODES = CIRCLE_HR_MANAGED_ROLE_CODES & RECOGNIZER_CODES
 
 
 MATERIAL_COLLABORATOR_CODES = LEADER_CODES | GSM_CODES
 
 
+PERFORMANCE_RECOGNITION_PERMISSIONS = {"EMPLOYEE_ADD", HR_PERFORMANCE_REGISTER}
+FULL_DEDUCTION_PERMISSIONS = {"DEDUCTION_ALL", HR_PERFORMANCE_REGISTER}
+PERFORMANCE_DEDUCTION_PERMISSIONS = FULL_DEDUCTION_PERMISSIONS | {"DEDUCTION_DIRECT"}
+
+
 EMPLOYEE_TARGET_PERMISSIONS = {
-    "recognition": {"EMPLOYEE_ADD"},
-    "deduction": {"DEDUCTION_DIRECT", "DEDUCTION_ALL"},
+    "recognition": PERFORMANCE_RECOGNITION_PERMISSIONS,
+    "deduction": PERFORMANCE_DEDUCTION_PERMISSIONS,
     "attendance": {"SICK_REGISTER"},
     "loa": {"LOA_REGISTER"},
+    "sta": {"LOA_REGISTER"},
     "circle_transfer": {"HR_MANAGE"},
     "poc": {"POC_ISSUE"},
 }
@@ -41,6 +50,8 @@ SUPERVISOR_SCORER_CODES = {"GSM", "TA_GSM"}
 
 def scoped_hr_attraction_ids(db: Session, user: V2User) -> set[int] | None:
     """Return the circle restriction for a scoped HR account; global roles remain unrestricted."""
+    if user.role.code == "ADMIN":
+        return user.admin_circles
     if user.role.code != SCOPED_HR_ROLE_CODE:
         return None
     if not user.employee.attraction_id:
@@ -64,11 +75,13 @@ def ensure_operational_target_scope(user: V2User, employee: Employee) -> None:
     Search UI is only a convenience: TA主管 is confined to its own circle;
     主管、TA GSM、GSM may support active frontline staff across circles.
     """
+    if user.role.code == "ADMIN" and user.admin_circles is not None and employee.attraction_id not in user.admin_circles:
+        raise HTTPException(403, "员工不在授权范围内")
     if employee.id == user.id:
         raise HTTPException(403, "不能对本人登记")
     if user.role.code == "TA_SUPERVISOR" and employee.attraction_id != user.employee.attraction_id:
         raise HTTPException(403, "TA主管仅可登记本景点圈CM/TR")
-    if user.role.code not in {"TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "HR_CIRCLE", "SYSTEM_ADMIN"}:
+    if user.role.code not in {"TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "HR_CIRCLE", "ADMIN", "SYSTEM_ADMIN"}:
         raise HTTPException(403, "当前角色无权登记该员工")
 
 
@@ -145,6 +158,8 @@ def void_operator_snapshot(db: Session, user: V2User) -> tuple[str, str, str]:
             for row in db.query(Attraction).filter(Attraction.id.in_(attraction_ids)).order_by(Attraction.name).all()
         ] if attraction_ids else []
         scope = f"景点圈：{'、'.join(attraction_names)}" if attraction_names else "景点圈：未配置"
+    elif HR_PERFORMANCE_REGISTER in user.permissions:
+        scope = "本人登记的绩效记录"
     elif user.role.code == "HR_ADMIN":
         scope = "HR人员与组织管理"
     else:

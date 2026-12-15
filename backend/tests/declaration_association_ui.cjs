@@ -181,5 +181,41 @@ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://x')
  assert.ok((await card(80,filteredPair).innerText()).includes('备忘录 #80'));
  await page.evaluate(()=>show(false));await press(circle);await open(71);
  assert.equal(await page.locator('[data-correct-type],[data-correct-level],[data-declaration-action]').count(),0);
- assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);await page.close();
+ assert.deepEqual(writes,[]);
+ let escalation;
+ await page.unroute('**/api/**');
+ await page.route('**/api/**',route=>{
+  const request=route.request();
+  if(request.url().endsWith('/upgrades/90/warning-escalation')){
+   if(request.method()==='POST')escalation=request.postDataJSON();
+   return route.fulfill({json:{work_id:90,record_id:92,employee_name:base.employee_name,prior_record_id:57,
+    prior_effective_on:'2026-08-01',prior_type_name:'考勤-迟到30分钟以上',month:'2026-09',
+    old_points:5,new_points:10,prior_points:5,total_points:15,target_level_id:4,confirmation:'fixture-confirmation'}});
+  }
+  const data=structuredClone(dataFor());
+  const result=data.detail_records.find(record=>record.id===92);
+  result.can_escalate_warning=!escalation;
+  if(escalation){
+   Object.assign(result,{level_id:4,level_code:'WARNING_2',level_name:'二级警告',actual_points:10,
+    warning_escalation:{reason:escalation.reason,prior_record_id:57,operator_name:'最高管理员',confirmed_at:'2026-09-05 11:00:00'}});
+  }
+  return route.fulfill({json:data});
+ });
+ await page.evaluate(()=>show(false));await press(circle);await open(92);
+ assert.equal(await row(92).locator('[data-escalate-warning]').count(),0);
+ await page.evaluate(()=>show(true));await press(circle);await open(92);
+ await press(row(92).getByRole('button',{name:'升级为二级警告'}));
+ const warningDialog=page.getByRole('dialog');
+ assert.match(await warningDialog.innerText(),/#57.*保留扣分 5\.00 分/s);
+ assert.match(await warningDialog.innerText(),/5\.00 分改为 10\.00 分.*合计扣 15\.00 分/s);
+ await warningDialog.getByLabel('升级备注').fill('与历史警告一同核对');
+ await warningDialog.getByRole('button',{name:'确认升级'}).click();
+ await warningDialog.waitFor({state:'detached'});
+ const updated=card(92,row(92));
+ await updated.getByText('二级警告 #92').waitFor();
+ assert.match(await updated.innerText(),/与历史警告一同核对.*历史一级警告 #57/s);
+ assert.match(await updated.locator('.declaration-score').innerText(),/−10/);
+ assert.equal(await row(92).locator('[data-escalate-warning]').count(),0);
+ assert.deepEqual(escalation,{reason:'与历史警告一同核对',confirmation:'fixture-confirmation'});
+ assert.deepEqual(errors,[]);await page.close();
  }console.log(name+': cards, both upgrade outcomes, cross-filter reciprocal links, score states, readonly and 1440/390/320 bounds passed');}finally{await browser.close()}}}finally{server.closeAllConnections();await new Promise(r=>server.close(r))}})().catch(e=>{console.error(e);process.exitCode=1});

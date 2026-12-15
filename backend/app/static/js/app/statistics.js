@@ -1,13 +1,13 @@
 import { queueExport } from './export-tasks.js';
 // Statistics hierarchy, detail navigation and filtered queries.
-import { api } from './api.js';
+import { api, json } from './api.js';
 import { mountTrialMedalResults } from './attendance-medals.js';
 import { beginViewRequest, pageTimeout, registerPageCleanup, render } from './context.js';
-import { confirmModal } from './dialogs.js';
+import { confirmModal, formModal } from './dialogs.js';
 import { bindFilePreviews } from './files.js';
 import { actingNoteMarkup, esc, fmt, fmtDeduction, monthNow, portalPath } from './format.js';
 import { memberRecordCard } from './members.js';
-import { menuItems, renderTabs } from './navigation.js';
+import { gotoTab, menuItems, renderTabs } from './navigation.js';
 import { opt } from './records.js';
 import { app, has, state } from './state.js';
 import { toast } from './toast.js';
@@ -15,25 +15,38 @@ import { TREND_SPANS, mountTrendChart, trendResultsHtml } from './trends.js';
 
 const statisticsDetailContext = () => new URLSearchParams(location.search);
 
+function recognitionRateSummary(data){
+  if(!data.recognition_rates)return '';
+  return `<section class="panel monthly-recognition-rates"><h2>${esc(data.month)} 当月被认可率</h2>
+    <p class="field-hint">已确认认可次数 ÷ 参与人数。人数排除停用账号、LOA 和 STA，四组按月份汇总。</p>
+    <div class="monthly-recognition-rate-groups">${data.recognition_rates.map(row=>`<article>
+      <h3>${esc(row.name)}</h3><strong class="monthly-recognition-rate-value">${row.rate===null?'—':fmt(row.rate)+'%'}</strong>
+      <dl><div><dt>认可次数</dt><dd>${esc(row.recognition_count)} 次</dd></div><div><dt>参与人数</dt><dd>${esc(row.employee_count)} 人</dd></div></dl>
+    </article>`).join('')}</div></section>`;
+}
+
 function managementRecognitionCounts(data){
   const issuers=data.issuer_counts;
   if(!issuers)return '';
   const venues=issuers.venue_columns||[];
   const rows=issuers.rows.map(row=>`<tr><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.role_name)}</td><td>${row.count}</td>${venues.map(column=>`<td>${row.venue_counts[column.key]||0}</td>`).join('')}<td>+${fmt(row.score)}</td></tr>`).join('');
-  return `<section class="panel"><h2>管理层认可次数</h2><p class="field-hint">按 GSM、TA GSM、AM、OM 签卡人汇总已确认认可。按签卡人所属圈筛选，无所属圈的 AM/OM 按接收人所属圈筛选；使用管理层被认可人群和签卡人搜索条件。</p><div class="table-wrap"><table data-management-recognitions><thead><tr><th>签卡人</th><th>角色</th><th>认可次数（总数）</th>${venues.map(column=>`<th>${esc(column.name)}</th>`).join('')}<th>累计加分</th></tr></thead><tbody>${rows||`<tr><td colspan="${venues.length+4}" class="empty">当前范围暂无管理层认可记录</td></tr>`}</tbody></table></div></section>`;
+  return `<section class="panel"><h2>管理层认可次数</h2><p class="field-hint">按 GSM、TA GSM、AM、OM 签卡人汇总已确认认可。按签卡人所属圈筛选，无所属圈的 AM/OM 按接收人所属圈筛选；使用管理层被认可人群和签卡人搜索条件。</p><div class="table-wrap mobile-frozen-table" role="region" aria-label="管理层认可次数汇总表格" tabindex="0"><table data-management-recognitions><thead><tr><th>签卡人</th><th>角色</th><th>认可次数（总数）</th>${venues.map(column=>`<th>${esc(column.name)}</th>`).join('')}<th>累计加分</th></tr></thead><tbody>${rows||`<tr><td colspan="${venues.length+4}" class="empty">当前范围暂无管理层认可记录</td></tr>`}</tbody></table></div></section>`;
 }
 
 function statisticsHierarchyRows(rows,emptyMessage='当前条件下暂无数据'){
   if(!rows.length)return `<tr><td colspan="6" class="empty">${esc(emptyMessage)}</td></tr>`;
-  const scoreButton=(row,kind,value,scoreClass='')=>`<button type="button" class="statistics-score-link ${scoreClass}" data-stats-detail="${kind}" data-employee-ids="${esc((row.employee_ids||[row.employee_id]).join(','))}" data-employee-name="${esc(row.name||row.employee_name)}" data-score="${esc(value)}" aria-expanded="false">${esc(value)}</button>`;
+  const scoreButton=(row,kind,value,scoreClass='')=>row.employee_ids?.length===0?esc(value):
+    `<button type="button" class="statistics-score-link ${scoreClass}" data-stats-detail="${kind}" data-employee-ids="${esc((row.employee_ids||[row.employee_id]).join(','))}" data-employee-name="${esc(row.name||row.employee_name)}" data-score="${esc(value)}" aria-expanded="false">${esc(value)}</button>`;
   return rows.map(row=>{
     if(row.node_type!=='employee'){
       const meta=row.node_type==='attraction'?'景点圈':row.node_type==='gsm'?(row.role_name||'GSM'):row.node_type==='gsm_team'?`共同承接 · ${row.supervisor_count||0}个主管 · CM ${row.cm_count||0}人 · TR ${row.tr_count||0}人（共${row.member_count||0}人）`:`${row.role_name||'主管'} · ${row.member_count||0}人`;
-      const scores=row.node_type==='supervisor'?`<td>${scoreButton(row,'recognitions','+'+fmt(row.recognition_score),'score-positive')}</td><td>${scoreButton(row,'deductions',fmtDeduction(row.deduction_score),'score-negative')}</td><td>${scoreButton(row,'attendance',fmt(row.attendance_score))}</td><td>${scoreButton(row,'all',fmt(row.total_score),'member-total-link')}</td><td><strong>${fmt(row.average_score)}</strong><small class="average-calculation">${fmt(row.total_score)} ÷ ${row.member_count||0}人</small></td>`:'<td></td><td></td><td></td><td></td><td></td>';
+      const average=row.member_count?`<strong>${fmt(row.average_score)}</strong><small class="average-calculation">${fmt(row.total_score)} ÷ ${row.member_count}人</small>`:'<small class="average-calculation">暂无计分人员</small>';
+      const scores=row.node_type==='supervisor'?`<td>${scoreButton(row,'recognitions','+'+fmt(row.recognition_score),'score-positive')}</td><td>${scoreButton(row,'deductions',fmtDeduction(row.deduction_score),'score-negative')}</td><td>${scoreButton(row,'attendance',fmt(row.attendance_score))}</td><td>${scoreButton(row,'all',fmt(row.total_score),'member-total-link')}</td><td>${average}</td>`:'<td></td><td></td><td></td><td></td><td></td>';
       const expanded=row.node_type!=='supervisor';
       return `<tr class="statistics-org-row ${row.node_type==='supervisor'?'statistics-score-row statistics-supervisor-row':''}" data-stats-node="${esc(row.node_id)}" data-stats-parent="${esc(row.parent_id)}" data-level="${row.level}"><th><button type="button" class="statistics-tree-toggle" data-stats-toggle="${esc(row.node_id)}" aria-expanded="${expanded}"><span class="statistics-tree-arrow">${expanded?'⌄':'›'}</span><strong>${esc(row.name)}</strong><small>${esc(meta)}</small></button></th>${scores}</tr>`;
     }
-    return `<tr class="statistics-score-row statistics-employee-row" data-stats-node="${esc(row.node_id)}" data-stats-parent="${esc(row.parent_id)}" data-level="3"><th><strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)} · ${esc(row.role_name||row.role_code)}</small>${actingNoteMarkup(row)}</th><td>${scoreButton(row,'recognitions','+'+fmt(row.recognition_score),'score-positive')}</td><td>${scoreButton(row,'deductions',fmtDeduction(row.deduction_score),'score-negative')}</td><td>${scoreButton(row,'attendance',fmt(row.attendance_score))}</td><td>${scoreButton(row,'all',fmt(row.total_score),'member-total-link')}</td><td></td></tr>`;
+    const archived=row.archive_disabled_on;
+    return `<tr class="statistics-score-row statistics-employee-row${archived?' statistics-archived-row':''}" data-stats-node="${esc(row.node_id)}" data-stats-parent="${esc(row.parent_id)}" data-level="3"><th><strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)} · ${esc(row.role_name||row.role_code)}</small>${archived?`<small>${esc(archived)} 停用 · 停用后已删除，不计分</small>`:''}${actingNoteMarkup(row)}</th><td>${scoreButton(row,'recognitions','+'+fmt(row.recognition_score),'score-positive')}</td><td>${scoreButton(row,'deductions',fmtDeduction(row.deduction_score),'score-negative')}</td><td>${scoreButton(row,'attendance',fmt(row.attendance_score))}</td><td>${scoreButton(row,'all',fmt(row.total_score),'member-total-link')}</td><td></td></tr>`;
   }).join('');
 }
 
@@ -107,6 +120,55 @@ function openStatisticsDetail(context,list){
   showStatisticsTab('statisticsDetail');
 }
 
+function bindArchivedScoreActions(body,records,month,isCurrent,reload){
+  if(!has('ARCHIVED_SCORE_CORRECT'))return;
+  const names={recognition:'更正认可分值',deduction:'查看原处分并更正',quarterly:'更正季度名单',attendance:'核对月度缺勤',manual:'作废本条缺勤'};
+  records.forEach((row,index)=>{
+    let kind=row.record_type;
+    if(kind==='recognition'&&row.source==='quarterly_efficiency')kind='quarterly';
+    if(kind==='sick_leave')kind=row.import_source==='manual'?'manual':'attendance';
+    if(!names[kind]||!row.included)return;
+    const button=document.createElement('button');
+    button.type='button';button.className='secondary';button.textContent=names[kind];
+    body.children[index].append(button);
+    button.onclick=async()=>{
+      const assertCurrent=()=>{if(!isCurrent()||!has('ARCHIVED_SCORE_CORRECT'))throw new Error('请重新打开原记录');};
+      try{
+        assertCurrent();
+        if(kind==='deduction'){
+          state.declarationRecordFocus={id:row.record_id,month};gotoTab('declarationStatistics');return;
+        }
+        if(kind==='attendance'){state.absenceCorrectionMonth=month;gotoTab('sickLeaveImport');return;}
+        if(kind==='quarterly'){
+          state.quarterlyCorrection={quarter:row.content.match(/^\d{4}-Q[1-4]/)?.[0],entry:row.content.split(' · ')[1]==='主管名单'?'supervisor':'frontline'};
+          gotoTab('quarterlyEfficiency');return;
+        }
+        const identity=`${esc(row.employee_name)} · ${esc(row.title)} #${row.record_id} · ${esc(month)}`;
+        const reasonField='<label>更正原因<textarea name="reason" maxlength="500" required></textarea></label>';
+        let url,plan;
+        if(kind==='recognition'){
+          url='/api/archived-scores/recognitions/'+row.record_id;
+          const ok=await formModal(names[kind],identity,`<label>登记分值<input name="score" type="number" min="${row.poc_period_type?1:0}" ${row.poc_period_type?'max="5" step="1"':'step="0.01"'} value="${esc(row.registered_score)}" required></label>`,'预览更正',{lockWhileSubmitting:true,onSubmit:async form=>{
+            assertCurrent();
+            if(!form.elements.score.reportValidity())throw new Error('请核对分值');
+            plan=await api(url+'?score='+encodeURIComponent(form.elements.score.value));
+          }});
+          if(!ok||!isCurrent())return;
+        }
+        const impact=plan?`<p>登记分 ${fmt(plan.old_score)} → ${fmt(plan.new_score)}，当月计分 ${fmt(plan.old_credit)} → ${fmt(plan.new_credit)}。活动积点变动 0。</p>`:'<p>作废后，系统会按当月其余有效缺勤重新计算全勤分。</p>';
+        const saved=await formModal(names[kind],identity,impact+reasonField,'确认更正',{lockWhileSubmitting:true,onSubmit:async form=>{
+          assertCurrent();
+          const reason=form.elements.reason.value.trim();
+          if(!reason)throw new Error('请填写更正原因');
+          if(plan)await api(url,json('POST',{score:plan.new_score,confirmation:plan.confirmation,reason}));
+          else await api('/api/sick-leaves/'+row.record_id+'/void',json('POST',{reason}));
+        }});
+        if(saved&&isCurrent()){toast('更正已记录');await reload();}
+      }catch(error){if(isCurrent())toast(error.message,true);}
+    };
+  });
+}
+
 function renderStatisticsDetail(){
   bindStatisticsHistory();
   statisticsDetailLocation=location.href;
@@ -137,6 +199,7 @@ function renderStatisticsDetail(){
       const employeeLabel=rows.length===1?`${rows[0].employee_name} · ${rows[0].employee_no}`:`${rows.length}名员工`;
       heading.textContent=`${employeeLabel} · ${title}`;
       body.innerHTML=records.map(memberRecordCard).join('')||'<div class="empty">当前月份暂无有效记录</div>';
+      bindArchivedScoreActions(body,records,month,()=>request.isCurrent(),load);
       bindFilePreviews(body);
     }catch(error){
       if(!request.isCurrent()||error?.name==='AbortError')return;
@@ -168,6 +231,7 @@ function bindStatisticsHierarchy(data,form,appliedFilters,restoredBranches){
   });
   app.querySelectorAll('[data-stats-detail]').forEach(button=>button.onclick=()=>{
     const context={month:data.month,employeeIds:(button.dataset.employeeIds||'').split(',').filter(Boolean),kind:button.dataset.statsDetail,returnFilters:data.filters||{}};
+    const table=button.closest('.statistics-hierarchy-scroll');
     const list={
       filters:appliedFilters,
       formFilters:Object.fromEntries(new FormData(form)),
@@ -176,7 +240,8 @@ function bindStatisticsHierarchy(data,form,appliedFilters,restoredBranches){
       kind:context.kind,
       scrollX:window.scrollX,scrollY:window.scrollY,
       shellScroll:app.closest('.app-shell')?.scrollTop,
-      tableScroll:button.closest('.table-wrap')?.scrollLeft,
+      tableScroll:table?.scrollLeft,
+      tableScrollTop:table?.scrollTop,
     };
     openStatisticsDetail(context,list);
   });
@@ -213,12 +278,16 @@ async function renderStatistics(){
   const preferenceKey=`recognition-v2:statistics-filters:${state.me.employee_no}`,queryButton=form.querySelector('button[type="submit"],button:not([type])'),resultsHost=document.getElementById('statsResults');
   try{applyStatisticsFilters(form,JSON.parse(localStorage.getItem(preferenceKey)||'{}'));}catch(_error){}
   if(listRestore?.filters)applyStatisticsFilters(form,listRestore.filters);
+  if(state.me.admin_circles){
+    form.elements.attraction_id.querySelector('option[value=""]')?.remove();
+    if(!form.elements.attraction_id.value)form.elements.attraction_id.selectedIndex=0;
+  }
   let loadSequence=0,disposeTrend=null,trendMode='total';
   const clearTrend=()=>{disposeTrend?.();disposeTrend=null;};
   registerPageCleanup(clearTrend);
   const saveFilters=()=>{try{localStorage.setItem(preferenceKey,JSON.stringify({month:form.elements.month.value,attraction_id:form.elements.attraction_id.value,title:form.elements.title.value,keyword:form.elements.keyword.value,issuer_population:form.elements.issuer_population?.value,issuer_keyword:form.elements.issuer_keyword?.value}))}catch(_error){}};
   const emptyMessage=formData=>{const values=Object.fromEntries(formData);if(String(values.keyword||'').trim())return '没有匹配当前姓名或员工号的参与计分人员';if(values.attraction_id)return '该景点圈本月没有参与计分人员';if(values.title)return `本月没有符合 ${values.title} 条件的参与计分人员`;return '本月尚无业务数据或参与计分人员'};
-  const load=async()=>{if(!request.isCurrent())return;clearTrend();const requestId=++loadSequence,formData=[...new FormData(form)],qs=new URLSearchParams(formData.filter(([,v])=>v)),originalText=queryButton.textContent;saveFilters();queryButton.disabled=true;queryButton.textContent='查询中…';resultsHost.innerHTML='<section class="panel"><div class="empty">正在加载统计数据…</div></section>';try{const d=await api('/api/statistics?'+qs);if(requestId!==loadSequence||!request.isCurrent())return;const selectedTitle=d.title||'',averageLabel=selectedTitle?`${selectedTitle}小组平均分`:'CM/TR小组平均分',attractionSelect=form.elements.attraction_id,attractionLabel=attractionSelect.selectedOptions[0]?.textContent||'全部',updatedLabel=d.data_updated_at||'暂无业务更新',organizationBasis=d.organization_basis||'当前组织归属';resultsHost.innerHTML=`<section class="panel"><h2>员工综合分</h2><p class="statistics-scope">统计范围：${esc(d.month)} · ${esc(attractionLabel)} · ${esc(selectedTitle==='SUPERVISOR'?'主管':(selectedTitle||'CM/TR全部'))}；数据更新至 ${esc(updatedLabel)}；组织口径：${esc(organizationBasis)}；平均分按筛选后小组综合分 ÷ 筛选后人数计算。</p><div class="table-wrap"><table class="statistics-hierarchy-table"><thead><tr><th>组织 / 员工</th><th>加分</th><th>扣分</th><th>全勤分</th><th>小组综合分</th><th>${esc(averageLabel)}</th></tr></thead><tbody>${statisticsHierarchyRows(d.hierarchy,emptyMessage(formData))}</tbody></table></div></section>${managementRecognitionCounts(d)}<div id="statisticsDetail"></div>`;bindStatisticsHierarchy(d,form,Object.fromEntries(formData),requestId===1?listRestore?.collapsed:undefined)}catch(error){if(requestId===loadSequence&&request.isCurrent())resultsHost.innerHTML=`<section class="panel"><div class="error">${esc(error.message)}</div></section>`}finally{if(requestId===loadSequence&&request.isCurrent()){queryButton.disabled=false;queryButton.textContent=originalText}}};
+  const load=async()=>{if(!request.isCurrent())return;clearTrend();const requestId=++loadSequence,formData=[...new FormData(form)],qs=new URLSearchParams(formData.filter(([,v])=>v)),originalText=queryButton.textContent;saveFilters();queryButton.disabled=true;queryButton.textContent='查询中…';resultsHost.innerHTML='<section class="panel"><div class="empty">正在加载统计数据…</div></section>';try{const d=await api('/api/statistics?'+qs);if(requestId!==loadSequence||!request.isCurrent())return;const selectedTitle=d.title||'',averageLabel=selectedTitle?`${selectedTitle}小组平均分`:'CM/TR小组平均分',attractionSelect=form.elements.attraction_id,attractionLabel=attractionSelect.selectedOptions[0]?.textContent||'全部',updatedLabel=d.data_updated_at||'暂无业务更新',organizationBasis=d.organization_basis||'当前组织归属';resultsHost.innerHTML=`${recognitionRateSummary(d)}<section class="panel"><h2>员工综合分</h2><p class="statistics-scope">统计范围：${esc(d.month)} · ${esc(attractionLabel)} · ${esc(selectedTitle==='SUPERVISOR'?'主管':(selectedTitle||'CM/TR全部'))}；数据更新至 ${esc(updatedLabel)}；组织口径：${esc(organizationBasis)}；平均分按小组综合分 ÷ 筛选后参与计分人数计算。</p><div class="table-wrap statistics-hierarchy-scroll" role="region" aria-label="员工综合分表格" tabindex="0"><table class="statistics-hierarchy-table"><thead><tr><th>组织 / 员工</th><th>加分</th><th>扣分</th><th>全勤分</th><th>小组综合分</th><th>${esc(averageLabel)}</th></tr></thead><tbody>${statisticsHierarchyRows(d.hierarchy,emptyMessage(formData))}</tbody></table></div></section>${managementRecognitionCounts(d)}<div id="statisticsDetail"></div>`;bindStatisticsHierarchy(d,form,Object.fromEntries(formData),requestId===1?listRestore?.collapsed:undefined)}catch(error){if(requestId===loadSequence&&request.isCurrent())resultsHost.innerHTML=`<section class="panel"><div class="error">${esc(error.message)}</div></section>`}finally{if(requestId===loadSequence&&request.isCurrent()){queryButton.disabled=false;queryButton.textContent=originalText}}};
   const loadRecentExports=async()=>{if(!canExport)return;const host=document.getElementById('recentExports');if(!request.isCurrent())return;try{const data=await api('/api/statistics/my-exports');if(!request.isCurrent())return;host.innerHTML=data.items.length?`<details class="recent-export-history"><summary><strong>本人最近景点数据导出</strong><span>${data.items.length} 条记录</span></summary><div class="table-wrap"><table class="recent-export-table"><thead><tr><th>导出时间</th><th>月份</th><th>景点圈</th><th>Title</th><th>员工搜索</th><th>员工数</th></tr></thead><tbody>${data.items.map(row=>`<tr><td data-label="导出时间">${esc(row.exported_at)}</td><td data-label="月份">${esc(row.month)}</td><td data-label="景点圈">${esc(row.attraction_name)}</td><td data-label="Title">${esc(row.title)}</td><td data-label="员工搜索">${esc(row.keyword||'无')}</td><td data-label="员工数">${row.employee_count}</td></tr>`).join('')}</tbody></table></div></details>`:'<span class="field-hint">当前账号暂无景点数据导出记录</span>'}catch(error){if(!request.isCurrent()||error?.name==='AbortError')return;host.innerHTML=`<span class="field-hint">最近导出记录暂时无法加载：${esc(error.message)}</span>`}};
   const spanLabel=app.querySelector('.trend-span'),spanSelect=document.getElementById('trendSpan'),viewButtons=[...app.querySelectorAll('[data-stats-view]')];let statsView='month';
   const drawTrend=data=>{
@@ -271,7 +340,8 @@ async function renderStatistics(){
           ${issuerScope}
           <dl class="statistics-export-counts">
             <div><dt>预计参与计分</dt><dd>${esc(preview.employee_count)} 人</dd></div>
-            <div><dt>整月 LOA</dt><dd>${esc(preview.loa_count)} 人</dd></div>
+            <div><dt>整月 LOA / STA</dt><dd>${esc(preview.loa_count)} 人</dd></div>
+            ${preview.archive_count?`<div><dt>停用后已删除（不计分）</dt><dd>${esc(preview.archive_count)} 人</dd></div>`:''}
           </dl>
           ${sheetsNote}
         `,'导出 Excel');
@@ -293,8 +363,9 @@ async function renderStatistics(){
     if(listRestore.formFilters)applyStatisticsFilters(form,listRestore.formFilters);
     const row=[...resultsHost.querySelectorAll('[data-stats-node]')].find(node=>node.dataset.statsNode===listRestore.node);
     const button=row?.querySelector('[data-stats-detail="'+CSS.escape(listRestore.kind||'')+'"]');
-    const table=button?.closest('.table-wrap');
+    const table=resultsHost.querySelector('.statistics-hierarchy-scroll');
     if(table&&listRestore.tableScroll!==undefined)table.scrollLeft=listRestore.tableScroll;
+    if(table&&listRestore.tableScrollTop!==undefined)table.scrollTop=listRestore.tableScrollTop;
     button?.focus({preventScroll:true});
     const shell=app.closest('.app-shell');
     if(shell&&listRestore.shellScroll!==undefined)shell.scrollTop=listRestore.shellScroll;

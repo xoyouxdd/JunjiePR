@@ -82,7 +82,7 @@ def test_loa_any_touched_month_is_excluded_and_target_search_is_global() -> None
         marked = next(row for row in client.get("/api/employee-targets", params={"usage": "loa", "keyword": "测试CM乙"}).json()["items"] if row["id"] == second["id"])
         assert marked["loa_active"] is True
         assert marked["loa_starts_on"] == "2099-10-05"
-        completed = client.post("/api/loa-periods", json={"employee_id": second["id"], "starts_on": "2099-10-05", "ends_on": "2099-10-20"})
+        completed = client.post(f'/api/loa-periods/{entered.json()["record"]["id"]}/end', json={"ends_on": "2099-10-20"})
         assert completed.status_code == 200, completed.text
         assert completed.json()["completed"] is True
         scheduled = next(row for row in client.get("/api/employee-targets", params={"usage": "loa", "keyword": "测试CM乙"}).json()["items"] if row["id"] == second["id"])

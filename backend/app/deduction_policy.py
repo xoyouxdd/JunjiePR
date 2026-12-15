@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from app.date_utils import add_calendar_months, parse_iso_date, subtract_calendar_months
-from app.role_constants import GSM_CODES
+from app.role_constants import GSM_CODES, LEADER_CODES
 from app.services.identity import role_at
 from app.v2_auth import V2User, load_user_identity
 from app.v2_models import DeductionLevel, DeductionRecord, DeductionType, Employee, UserAccount
 from fastapi import HTTPException
-from sqlalchemy import or_
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 
@@ -91,6 +91,21 @@ def upgrade_type_codes(code: str) -> frozenset[str]:
     return next((group for group in ATTENDANCE_UPGRADE_GROUPS if code in group), frozenset({code}))
 
 
+def lead_statement_filter():
+    """Only ordinary statements can be read as identified disciplinary records by LEAD."""
+    return and_(
+        DeductionRecord.deduction_level_id.in_(select(DeductionLevel.id).where(DeductionLevel.code == "STATEMENT")),
+        or_(DeductionRecord.upgrade_role.is_(None), DeductionRecord.upgrade_role != "result"),
+    )
+
+
+def require_lead_statement(db, user, row):
+    if user.role.code in LEADER_CODES and not db.query(DeductionRecord.id).filter(
+        DeductionRecord.id == row.id, lead_statement_filter()
+    ).first():
+        raise HTTPException(403, "无权查看该记录")
+
+
 def deduction_counts_for_score(row: DeductionRecord) -> bool:
     """The second statement is evidence for an upgrade, not another deduction."""
     return row.status == "active" and row.upgrade_role != "source_second"
@@ -139,10 +154,10 @@ def statement_upgrade_candidate(db: Session, employee_id: int, deduction_type_id
             DeductionRecord.employee_id == employee_id,
             DeductionType.code.in_(repeat_codes(db, deduction_type, occurred_on)),
             *unused_statement_upgrade_filters(statement.id),
-            DeductionRecord.occurred_on >= window_start,
-            DeductionRecord.occurred_on <= window_end,
+            DeductionRecord.incident_date >= window_start,
+            DeductionRecord.incident_date <= window_end,
         )
-        .order_by(DeductionRecord.occurred_on.asc(), DeductionRecord.id.asc())
+        .order_by(DeductionRecord.incident_date.asc(), DeductionRecord.id.asc())
         .first()
     )
 

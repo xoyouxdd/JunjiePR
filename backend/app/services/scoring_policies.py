@@ -74,6 +74,18 @@ def stored_deduction_points(db, row, level):
                             row.occurred_on, json.loads(row.scoring_policy_json))
 
 
+def apply_corrected_deduction_type(db, row, target):
+    policy = deduction_snapshot(db, target, row.occurred_on)
+    if not policy['active']:
+        raise HTTPException(400, '该处分类型在扣分生效日尚未启用')
+    # Preserve the registered level tariffs when switching category or scoring mode.
+    policy['levels'] = (json.loads(row.scoring_policy_json).get('levels') if row.scoring_policy_json else None) or {
+        level.code: str(level.points) for level in db.query(DeductionLevel).all()}
+    row.deduction_type_id, row.deduction_type_name = target.id, target.name
+    row.scoring_policy_json = dump(policy)
+    row.points = stored_deduction_points(db, row, db.get(DeductionLevel, row.deduction_level_id))
+
+
 def validate_statement_upgrade_pair(db, row, first_id=None):
     """Validate a pair of statements; memo/warning history never raises its level.
 
@@ -89,13 +101,13 @@ def validate_statement_upgrade_pair(db, row, first_id=None):
     policy = json.loads(row.scoring_policy_json) if row.scoring_policy_json else None
     code = db.get(DeductionType, row.deduction_type_id).code
     group = policy['group'] if policy else sorted(upgrade_type_codes(code))
-    day = date.fromisoformat(row.occurred_on)
+    day = date.fromisoformat(row.incident_date)
     if (not first or first.id == row.id or first.employee_id != row.employee_id
             or first.status != 'active' or first.legacy_upgrade_excluded
             or not first_level or first_level.code != 'STATEMENT'
             or (own_level and own_level.code != 'STATEMENT')
             or db.get(DeductionType, first.deduction_type_id).code not in group
-            or not subtract_calendar_months(day,3).isoformat() <= first.occurred_on <= add_calendar_months(day,3).isoformat()):
+            or not subtract_calendar_months(day,3).isoformat() <= first.incident_date <= add_calendar_months(day,3).isoformat()):
         raise HTTPException(409, '关联声明条件已变化，请刷新后核对两张原声明')
     if first.upgrade_request_id:
         work = db.get(DeductionUpgradeRequest, first.upgrade_request_id)
@@ -129,7 +141,7 @@ def validate_material_repeat(db, row, *, allow_statement_upgrade=False):
         policy = dict(repeat='upgrade' if code in REPEAT_CONTROLLED_DEDUCTION_CODES else 'sum', group=sorted(upgrade_type_codes(code)))
     if policy['repeat'] != 'upgrade':
         return False
-    day = date.fromisoformat(row.occurred_on)
+    day = date.fromisoformat(row.incident_date)
     first = db.query(DeductionRecord).join(DeductionType).filter(
         DeductionRecord.employee_id == row.employee_id, DeductionRecord.id != row.id,
         DeductionType.code.in_(policy['group']), DeductionRecord.status == 'active',
@@ -137,9 +149,9 @@ def validate_material_repeat(db, row, *, allow_statement_upgrade=False):
         DeductionRecord.upgrade_request_id.is_(None),
         DeductionRecord.upgrade_state.in_(['eligible']) | DeductionRecord.upgrade_state.is_(None),
         DeductionRecord.legacy_upgrade_excluded.is_(False),
-        DeductionRecord.occurred_on >= subtract_calendar_months(day,3).isoformat(),
-        DeductionRecord.occurred_on <= add_calendar_months(day,3).isoformat(),
-    ).order_by(DeductionRecord.occurred_on, DeductionRecord.id).first()
+        DeductionRecord.incident_date >= subtract_calendar_months(day,3).isoformat(),
+        DeductionRecord.incident_date <= add_calendar_months(day,3).isoformat(),
+    ).order_by(DeductionRecord.incident_date, DeductionRecord.id).first()
     if not first:
         return False
     if allow_statement_upgrade:
@@ -191,7 +203,7 @@ def reserve_count(db, row, policy):
         raise HTTPException(409, f"本类别每名员工每月最多计分{policy['count']}次，已达到限制")
 
 
-def apply_credit(db, row):
+def apply_credit(db, row, *, already_counted=False):
     policy = json.loads(row.scoring_policy_json) if row.scoring_policy_json else None
     if not policy or not policy.get('configured'):
         return False
@@ -202,7 +214,7 @@ def apply_credit(db, row):
     count = len(rows)
     raw = Decimal(row.fraction or 0)
     credit = raw
-    if policy['count'] is not None and count >= policy['count']:
+    if not already_counted and policy['count'] is not None and count >= policy['count']:
         credit = Decimal(0)
     if policy['cap'] is not None:
         credit = min(credit, max(Decimal(0), Decimal(str(policy['cap'])) - prior))

@@ -55,6 +55,95 @@ def person(r, pid='5'):
     return next(p for p in board(r)['persons'] if p['pid'] == pid)
 
 
+@pytest.mark.parametrize('hour,minute,second,confirm', [
+    (8, 18, 50, False), (8, 22, 4, True), (15, 59, 59, False),
+    (16, 58, 23, True), (17, 0, 55, False),
+    (8, 22, 10, False), (17, 0, 5, True),  # saved readyAt just above the clock
+])
+def test_rest_boundary_preserves_full_confirmation_window(current, hour, minute, second, confirm):
+    from app.rotation.models import RotationNotice
+
+    aid = current.attraction_id
+    # A saved break and the wall clock can differ by one floating-point step.
+    start = hour * 60 + minute + second / 60
+    ready = start + 15
+    target = hour * 60 + minute + 15 + second / 60
+    with current.factory() as db, S.transaction(db):
+        row = S.day_row(db, aid, DAY)
+        state = S.day_state(row)
+        state['lastTick'] = target - 2 / 60
+        p = state['persons']['5']
+        p.update(breakStart=start, readyAt=ready, assign=None)
+        F.save_boarding_deadline(p, ready + 1)
+        S.save_day(db, row, state)
+
+    def advance(seconds):
+        at = target + seconds / 60
+        with current.factory() as db, S.transaction(db):
+            cfg = S.load_config(db, aid)
+            S.set_sim_clock(cfg, DAY, at, paused=True)
+            row = S.day_row(db, aid, DAY)
+            state = S.day_state(row)
+            changed = S.advance(db, cfg, row, state, at)
+            assert state['lastTick'] == at
+            return changed
+
+    advance(-1)
+    assert not person(current)['canDepart']
+    for seconds, notify in ((0, True), (0, False), (1, False), (59, False)):
+        assert advance(seconds) == notify
+        with current.factory() as db:
+            screen = next(p for p in S.screen_payload(db, aid)['day']['persons'] if p['pid'] == '5')
+            member = S.member_payload(db, aid, '5')['person']
+            notice = db.query(RotationNotice).filter_by(employee_no='5', slot='step', status='open').one()
+            assert notice.kind == 'depart'
+        for view in (screen, member, person(current)):
+            assert view['canDepart'] and view['task']['deadlineAt'] == ready + 1
+
+    if confirm:
+        assert act(current, depart_body(current, '5'))['executed']
+    advance(60)
+    advance(60)
+    assert person(current)['state'] == ('onpost' if confirm else 'exception')
+    with current.factory() as db:
+        events = db.query(RotationEvent).filter_by(employee_no='5', event_type='forecast_timeout').all()
+        assert len(events) == (0 if confirm else 1)
+        if not confirm:
+            assert abs(events[0].minute - (ready + 1)) <= F.EPS
+
+
+def test_rest_queue_updates_on_both_displays_when_readiness_changes(current):
+    for pid, remaining in [('1', 30), ('3', 15)]:
+        act(current, {'action': 'pool', 'pid': pid, 'pool': 'rest'})
+        act(current, {'action': 'break_time', 'pid': pid, 'remaining': remaining})
+
+    def queue(day):
+        resting = [p for p in day['persons'] if p['pid'] in {'1', '3', '5'}]
+        return [p['pid'] for p in sorted(resting, key=lambda p: p['boardingOrder'])]
+
+    assert queue(board(current)) == ['5', '3', '1']
+    act(current, {'action': 'break_time', 'pid': '1', 'remaining': 5})
+    assert queue(board(current)) == ['5', '1', '3']
+    with current.factory() as db:
+        assert queue(S.screen_payload(db, current.attraction_id)['day']) == ['5', '1', '3']
+
+
+def test_rest_queue_displays_planned_opening_time_when_rest_ends_earlier(current):
+    with current.factory() as db, S.transaction(db):
+        row = S.day_row(db, current.attraction_id, DAY)
+        state = S.day_state(row)
+        state['persons']['5']['assign'].update(allowedAt=608, departAt=608, notBefore=608)
+        S.save_day(db, row, state)
+
+    member = person(current)
+    assert member['readyAt'] == 600
+    assert member['boardingAt'] == member['task']['allowedAt'] == 608
+    assert not member['canDepart']
+    with current.factory() as db:
+        colleague = next(p for p in S.screen_payload(db, current.attraction_id)['day']['persons'] if p['pid'] == '5')
+    assert (colleague['boardingAt'], colleague['boardingOrder']) == (member['boardingAt'], member['boardingOrder'])
+
+
 def test_early_0715_staff_waiting_for_rest_is_done_thirty_minutes_before_end(current):
     aid = current.attraction_id
     early = 426 + 17/60
@@ -65,7 +154,7 @@ def test_early_0715_staff_waiting_for_rest_is_done_thirty_minutes_before_end(cur
         S.set_sim_clock(cfg, DAY, early, paused=True)
         state['lastTick'] = early
         state['persons']['5'].update(state='notyet', start=435, end=960, readyAt=None, assign=None)
-        add_later_shifts(state['persons'], (945, 975))
+        add_later_shifts(state['persons'], (945, 975, 990))
         S.save_day(db, row, state)
 
     act(current, {'action': 'place', 'pid': '5', 'line': 'A', 'i': 0, 'place_mode': 'swap',
@@ -111,7 +200,7 @@ def test_confirmed_break_still_gets_a_task_and_returns_preparing_to_leave(curren
         state['lastTick'] = break_start
         state['persons']['5'].update(state='pending' if break_start < cutoff else 'done',
                                      start=435, end=shift_end, readyAt=None, assign=None)
-        add_later_shifts(state['persons'], (945, 975))
+        add_later_shifts(state['persons'], (945, 975, 990))
         S.set_sim_clock(cfg, DAY, break_start, paused=True)
         S.save_day(db, row, state)
 
@@ -220,7 +309,7 @@ def test_1126_uses_four_early_posts_and_legacy_names_still_work(rotation):
     aid = rotation.attraction_id
     people = {str(i): {'name': f'员工{i}'} for i in range(1, 7)}
     roster = {'people': people, 'days': {DAY: dict.fromkeys(people, '07:00-16:00')}, 'hours': {}}
-    state = S.E.build_draft(DAY, roster, {'lines': S.E.DEFAULT_LINES}, S.E.DEFAULT_SETTINGS, {}, {}, push7_history={})
+    state = S.E.build_draft(DAY, roster, {'lines': S.E.DEFAULT_LINES}, S.E.DEFAULT_SETTINGS, {}, push7_history={})
     assert list(state['plan']['seven']) == ['B2#1', 'C2#0', 'A2#1', 'D1#3']
     assert not any(alert.startswith(S.E.SEVEN_CONFIGURATION_ALERT) for alert in state['draftAlerts'])
 
@@ -981,6 +1070,104 @@ def test_immediate_opening_reactivates_line_and_preserves_its_other_scheduled_ad
     assert after['posts'][1]['open'] and not after['posts'][1]['openExpired'] and after['sortAt'] == 518
 
 
+@pytest.mark.parametrize('stopped', [False, True])
+def test_cancel_pending_opening_keeps_post_and_prevents_it_from_opening(current, stopped):
+    r = current
+    target = {'action': 'post', 'line': 'A', 'i': 1}
+    act(r, {**target, 'open': False})
+    act(r, {**target, 'open': True, 'openAt': '10:30:00'})
+    act(r, {**target, 'open': False, 'closeAt': '10:45:00'})
+    if stopped:
+        act(r, {'action': 'line', 'line': 'A', 'active': False})
+    day = board(r)
+    before = day['lines'][0]
+    assert before['posts'][1]['scheduledOpening']
+    key = before['posts'][1]['key']
+    cancel = {**target, 'post_key': key, 'open': False, 'cancel_opening': True}
+    with pytest.raises(S.ConfirmationConflict):
+        act(r, cancel)
+    act(r, {**cancel, 'expected_snapshot': day['forecastSnapshot']})
+    after = board(r)['lines'][0]
+    post = after['posts'][1]
+    assert post['key'] == key and not post['open'] and not post['scheduledOpening']
+    assert post['openAt'] is None and post['closeAt'] is None
+    assert after['sortAt'] == before['sortAt'] and after['previousSortAt'] == before['previousSortAt']
+    assert after['posts'][0] == before['posts'][0]
+    with pytest.raises(S.ConfirmationConflict, match='待加岗安排已变化'):
+        act(r, {**cancel, 'expected_snapshot': board(r)['forecastSnapshot']})
+    if stopped:
+        act(r, {'action': 'line', 'line': 'A', 'active': True})
+    with r.factory() as db, S.transaction(db):
+        S.set_sim_clock(S.load_config(db, r.attraction_id), DAY, 630, paused=True)
+        events = db.query(RotationEvent).filter_by(attraction_id=r.attraction_id, event_type='post_schedule').all()
+        assert [json.loads(event.detail_json)['cancelled_open_at'] for event in events
+                if 'cancelled_open_at' in json.loads(event.detail_json)] == [630]
+    S.tick_attraction(r.attraction_id)
+    assert not board(r)['lines'][0]['posts'][1]['open']
+    act(r, {**target, 'open': True})
+    assert board(r)['lines'][0]['posts'][1]['open']
+
+
+def test_cancel_pending_opening_rejects_request_after_opening_time(current):
+    r = current
+    target = {'action': 'post', 'line': 'A', 'i': 1}
+    act(r, {**target, 'open': False})
+    act(r, {**target, 'open': True, 'openAt': '10:30:00'})
+    day = board(r)
+    cancel = {**target, 'open': False, 'cancel_opening': True,
+              'post_key': day['lines'][0]['posts'][1]['key']}
+    with r.factory() as db, S.transaction(db):
+        S.set_sim_clock(S.load_config(db, r.attraction_id), DAY, 630, paused=True)
+    with pytest.raises(S.ConfirmationConflict):
+        act(r, {**cancel, 'expected_snapshot': day['forecastSnapshot']})
+    S.tick_attraction(r.attraction_id)
+    updated = board(r)
+    with pytest.raises(S.ConfirmationConflict, match='待加岗安排已变化'):
+        act(r, {**cancel, 'expected_snapshot': updated['forecastSnapshot']})
+    assert board(r)['lines'][0]['posts'][1]['open']
+
+
+@pytest.mark.parametrize('cold_cache', [False, True])
+def test_personal_versions_only_change_for_affected_people(current, cold_cache):
+    r = current
+    if cold_cache:
+        S.RUNTIME.personal_views.pop((r.attraction_id, DAY), None)
+        S.RUNTIME.personal_versions.clear()
+    before = dict(S.RUNTIME.personal_versions)
+    act(r, {'action': 'rename_post', 'post_key': board(r)['lines'][0]['posts'][0]['key'],
+            'name': '入口已更新'})
+    assert S.RUNTIME.personal_versions['1'] > before.get('1', 0)
+    assert S.RUNTIME.personal_versions.get('3', 0) == before.get('3', 0)
+
+
+def test_route_preview_does_not_publish_an_unchanged_roster(current):
+    r = current
+    S.tick_attraction(r.attraction_id)
+    p = person(r)
+    version = S.RUNTIME.version
+    result = act(r, {'action': 'depart', 'pid': p['pid'], 'expected_line': p['task']['line'],
+                     'expected_route': 'outdated', 'confirmation_token': p['confirmationTokens']['depart']})
+    assert result['line_changed'] and not result.get('executed')
+    assert S.RUNTIME.version == version
+
+
+def test_cancel_pending_opening_releases_a_prestart_reservation(prestart_rotation):
+    r = prestart_rotation
+    day = board(r)
+    pid = day['lines'][0]['posts'][0]['occ']
+    act(r, {'action': 'post_create', 'line': 'A', 'i': 2, 'name': '预排备用岗',
+            'openAt': '07:14', 'expected_snapshot': day['forecastSnapshot']})
+    act(r, {'action': 'plan_place', 'pid': pid, 'line': 'A', 'i': 2})
+    day = board(r)
+    post = day['lines'][0]['posts'][2]
+    assert post['occ'] == pid and post['scheduledOpening']
+    act(r, {'action': 'post', 'line': 'A', 'i': 2, 'post_key': post['key'], 'open': False,
+            'cancel_opening': True, 'expected_snapshot': day['forecastSnapshot']})
+    updated = board(r)['lines'][0]['posts'][2]
+    assert updated['occ'] is None and not updated['open'] and not updated['scheduledOpening']
+    assert person(r, pid)['state'] == 'notyet'
+
+
 def test_daily_prestart_enable_expires_a_missed_addition_without_waiting_for_the_ticker(rotation):
     from app.rotation import daily as D
     r = rotation
@@ -1135,16 +1322,21 @@ def test_personal_meal_choice_and_rest_conversion_require_reserve(current):
     assert person(current)['state'] == 'meal' and person(current)['ate']
 
 
-def test_expired_scheduled_close_after_hold_cancel_uses_new_close_rule(current):
+def test_expired_scheduled_close_after_hold_cancel_preserves_non_tail_clock(current):
     act(current, {'action': 'post_hold', 'pid': '1', 'line': 'A', 'i': 0, 'on': True, 'reason': '现场'})
     with current.factory() as db, S.transaction(db):
         row = S.day_row(db, current.attraction_id, DAY)
         state = S.day_state(row)
         state['lines'][0]['posts'][0]['closeAt'] = '09:59'
         S.save_day(db, row, state)
+    before = board(current)['lines'][0]
     act(current, {'action': 'post_hold', 'pid': '1', 'line': 'A', 'i': 0, 'on': False})
     data = board(current)
-    assert not data['lines'][0]['posts'][0]['open'] and data['lines'][0]['sortAt'] == 600
+    line = data['lines'][0]
+    assert not line['posts'][0]['open']
+    assert (line['sortAt'], line.get('previousSortAt')) == (before['sortAt'], before.get('previousSortAt'))
+    assert line['posts'][-1]['occ'] == before['posts'][-1]['occ']
+    assert person(current, line['posts'][-1]['occ'])['state'] == 'onpost'
     assert person(current, '1')['state'] == 'pending'
 
 
@@ -1257,8 +1449,8 @@ def test_stale_pool_drag_cannot_pull_someone_back_out_after_they_board(current):
     assert person(current)['state'] == 'onpost'
 
 
-@pytest.mark.parametrize('offset', [0, 4 + 59/60, 5])
-def test_personal_exception_recovery_requires_reason_and_preserves_report(current, offset):
+@pytest.mark.parametrize(('offset','role'), [(0,'member'), (4 + 59/60,'member'), (12,'member'), (12,'supervisor'), (12,'screen')])
+def test_personal_exception_recovery_requires_reason_and_preserves_report(current, offset, role):
     r = current
     with r.factory() as db, S.transaction(db):
         cfg = S.load_config(db, r.attraction_id)
@@ -1269,23 +1461,404 @@ def test_personal_exception_recovery_requires_reason_and_preserves_report(curren
     p = person(r)
     assert p['state'] == 'exception'
     member = SimpleNamespace(kind='member', member_employee_no='5', name='本人', actor_id=None)
-    assert p['canResolveException'] is (offset < 5)
+    assert p['canResolveException']
     token = p['confirmationTokens']['resolve_exception']
     payload = {'action':'resolve_exception','pid':'5','confirmation_token':token,'reason':'个人原因耽误'}
     with pytest.raises(S.ActionError, match='原因'):
         act(r, {**payload, 'reason': ' '}, member)
-    with pytest.raises(S.ActionError, match='本人'):
-        act(r, payload, SimpleNamespace(kind='screen'))
-    result = act(r, payload, member)
+    resolver = SimpleNamespace(kind=role, member_employee_no='5' if role=='member' else '900', name='处理人', actor_id=None)
+    result = act(r, payload, resolver)
     assert result['executed']
-    assert act(r, payload, member)['duplicate']
-    if offset < 5:
-        assert person(r)['state'] in ('rest', 'ready') and not person(r).get('exception')
-    else:
-        assert person(r)['state'] == 'exception'
+    assert act(r, payload, resolver)['duplicate']
+    restored = person(r)
+    assert restored['state'] in ('rest','ready') and not restored.get('exception')
+    assert restored['canDepart'] and restored['assign']
+    assert act(r, {'action':'depart','pid':'5','expected_line':restored['assign']['line'],
+                   'confirmation_token':restored['confirmationTokens']['depart']},resolver)['executed']
     reports = board(r)['exceptionReports']
     assert len(reports) == 1 and reports[0]['reason'] == '个人原因耽误'
-    assert reports[0]['status'] == ('self_resolved' if offset < 5 else 'reported')
+    assert reports[0]['status'] == ('self_resolved' if role=='member' else 'manager_resolved')
     with r.factory() as db:
         assert db.query(RotationEvent).filter_by(employee_no='5', event_type='forecast_timeout').count() == 1
         assert db.query(RotationEvent).filter_by(employee_no='5', event_type='exception_report').count() == 1
+
+
+def test_shift_edit_rotates_confirmation_but_keeps_the_same_exception_editor(current):
+    r = current
+    with r.factory() as db, S.transaction(db):
+        cfg = S.load_config(db, r.attraction_id)
+        row = S.day_row(db, r.attraction_id, DAY)
+        S.advance(db, cfg, row, S.day_state(row), 602)
+        S.set_sim_clock(cfg, DAY, 602, paused=True)
+    with r.factory() as db:
+        before = S.member_payload(db, r.attraction_id, '5')['person']
+    act(r, {'action': 'shift', 'pid': '5', 'start': '07:15', 'end': '17:01'})
+    with r.factory() as db:
+        after = S.committed_member_payload(db, r.attraction_id, '5')['person']
+    assert before['exceptionId'] == after['exceptionId']
+    assert before['confirmationTokens']['resolve_exception'] != after['confirmationTokens']['resolve_exception']
+
+
+def test_reject_late_prestart_placement_and_keep_snapshot(prestart_rotation):
+    r = prestart_rotation
+    day = board(r)
+    pid = day['lines'][0]['posts'][0]['occ']
+    act(r, {'action': 'post_create', 'line': 'A', 'i': 2, 'name': '晚开备用',
+            'openAt': '09:30', 'expected_snapshot': day['forecastSnapshot']})
+    before = board(r)
+    with pytest.raises(S.ActionError, match='加岗时间不能晚于'):
+        act(r, {'action': 'plan_place', 'pid': pid, 'line': 'A', 'i': 2})
+    assert board(r)['forecastSnapshot'] == before['forecastSnapshot']
+
+
+@pytest.mark.parametrize('operation', ['sick', 'leave', 'away', 'other', 'pending', 'rest', 'meal', 'withdraw'])
+def test_prestart_operations_keep_other_lines_editable(prestart_rotation, operation):
+    r = prestart_rotation
+    day = board(r)
+    pid = day['lines'][0]['posts'][0]['occ']
+    if operation == 'withdraw':
+        body = dict(action='post', line='A', i=0, open=False, close_mode='rest')
+    elif operation in ('away', 'sick', 'leave'):
+        body = dict(action=operation, pid=pid)
+    else:
+        body = dict(action='pool', pid=pid, pool=operation)
+    act(r, dict(body, expected_snapshot=day['forecastSnapshot']))
+    day = board(r)
+    assert day['prestartPlanRevision']
+    assert day['lines'][0]['posts'][0]['occ'] is None
+    assert person(r, pid)['state'] == 'notyet'
+    with r.factory() as db:
+        saved = S.day_state(S.day_row(db, r.attraction_id, DAY), use_cache=False)
+    assert 'A#0' not in saved['plan']['crew']
+    if operation not in ('other', 'withdraw'):
+        assert saved['persons'][pid]['initialPool'] == ('sick' if operation == 'leave' else operation)
+    worker = day['lines'][1]['posts'][0]['occ']
+    act(r, dict(action='move', pid=worker, line='B', i=1, expected_snapshot=day['forecastSnapshot']))
+    assert board(r)['lines'][1]['posts'][1]['occ'] == worker
+
+
+def test_reschedule_keeps_withdrawal_and_explicit_cancel(prestart_rotation):
+    r = prestart_rotation
+    def send(**kw):
+        act(r, dict(kw, expected_snapshot=board(r)['forecastSnapshot']))
+    send(action='post_create', line='A', i=2, name='临时岗', openAt='07:10')
+    post = dict(action='post', line='A', i=2, post_key=board(r)['lines'][0]['posts'][2]['key'])
+    send(**post, open=False, closeAt='10:00')
+    with pytest.raises(S.ActionError, match='早于撤岗'):
+        send(**post, open=True, openAt='10:01')
+    send(**post, open=True, openAt='07:12:30')
+    assert board(r)['lines'][0]['posts'][2]['closeAt'] == '10:00'
+    send(**post, open=False, cancel_close=True)
+    result = board(r)['lines'][0]['posts'][2]
+    assert result['openAt'] == '07:12:30' and result['closeAt'] is None
+
+
+def test_prestart_timed_withdrawal_releases_reservation(prestart_rotation):
+    r = prestart_rotation
+    # Older plans may contain a withdrawal scheduled before this employee starts.
+    with r.factory() as db, S.transaction(db):
+        row = S.day_row(db, r.attraction_id, DAY)
+        state = S.day_state(row)
+        state['lines'][0]['posts'][0].update(closeAt='07:05', closedAuto=False)
+        S.save_day(db, row, state)
+    with r.factory() as db, S.transaction(db):
+        cfg = S.load_config(db, r.attraction_id)
+        S.set_sim_clock(cfg, DAY, 425, paused=True)
+        row = S.day_row(db, r.attraction_id, DAY)
+        S.advance(db, cfg, row, S.day_state(row), 425)
+    day = board(r)
+    assert not day['lines'][0]['posts'][0]['open']
+    assert day['lines'][0]['posts'][0]['occ'] is None
+    act(r, dict(action='move', pid=day['lines'][1]['posts'][0]['occ'], line='B', i=1,
+                expected_snapshot=day['forecastSnapshot']))
+
+
+def test_prestart_swap_does_not_move_intervening_hold(prestart_rotation):
+    from app.rotation import daily
+    r = prestart_rotation
+    act(r, dict(action='post_create', line='A', i=2, name='新增岗', expected_snapshot=board(r)['forecastSnapshot']))
+    revision = board(r)['prestartPlanRevision']
+    with r.factory() as db:
+        daily.edit(db, r.attraction_id, 'test', DAY, dict(action='draft_post', post='A#1',
+                   change='hold', plan_revision=revision))
+    before = board(r)
+    posts = before['lines'][0]['posts']
+    act(r, dict(action='post_order', line='A', i=0, target_line='A', target_i=2, swapMode='with_people',
+                source_post_key=posts[0]['key'], target_post_key=posts[2]['key'], expected_snapshot=before['forecastSnapshot']))
+    after = board(r)['lines'][0]['posts']
+    assert after[1]['plannedHold'] and after[1]['occ'] == posts[1]['occ']
+    assert after[2]['key'] == posts[0]['key']
+    with pytest.raises(S.ActionError, match='定岗'):
+        act(r, dict(action='post_order', line='A', i=1, target_i=2, swapMode='with_people',
+                    expected_snapshot=board(r)['forecastSnapshot']))
+
+
+def test_prestart_shift_reclassifies_and_rejects_stale_update(rotation):
+    from app.rotation import daily
+    r = rotation
+    with r.factory() as db:
+        S.do_draft_action(db, r.attraction_id, 'test', dict(action='draft_generate', date=DAY))
+        with S.transaction(db):
+            row = S.day_row(db, r.attraction_id, DAY)
+            state = S.day_state(row)
+            pid = state['plan']['crew'].pop('A#0')
+            state['persons'][pid]['start'] = 420
+            state['lines'][0]['posts'][0]['seven'] = 1
+            state['plan']['seven']['A#0'] = pid
+            S.save_day(db, row, state)
+        S.do_draft_action(db, r.attraction_id, 'test', dict(action='publish', date=DAY))
+    update = dict(action='shift', pid=pid, start='07:15', end='16:15')
+    with pytest.raises(S.ConfirmationConflict):
+        act(r, update)
+    update['expected_snapshot'] = board(r)['forecastSnapshot']
+    act(r, update)
+    with pytest.raises(S.ConfirmationConflict):
+        act(r, dict(update, start='08:30'))
+    with r.factory() as db:
+        state = S.day_state(S.day_row(db, r.attraction_id, DAY), use_cache=False)
+    daily.validate_plan(state)
+    assert state['persons'][pid]['start'] == 435
+    assert state['plan']['crew']['A#0'] == pid and 'A#0' not in state['plan']['seven']
+    act(r, dict(update, start='07:00', expected_snapshot=board(r)['forecastSnapshot']))
+    with r.factory() as db:
+        state = S.day_state(S.day_row(db, r.attraction_id, DAY), use_cache=False)
+    daily.validate_plan(state)
+    assert state['plan']['seven']['A#0'] == pid and 'A#0' not in state['plan']['crew']
+
+
+@pytest.mark.parametrize('at', ['07:05', '07:15:00'])
+def test_prestart_withdrawal_conflict_is_atomic(prestart_rotation, at):
+    r = prestart_rotation
+    before = board(r)
+    with pytest.raises(S.ActionError, match='撤岗时间须晚于预排'):
+        act(r, dict(action='post', line='A', i=0, open=False, closeAt=at, expected_snapshot=before['forecastSnapshot']))
+    assert board(r)['forecastSnapshot'] == before['forecastSnapshot']
+    act(r, dict(action='post', line='A', i=0, open=False, closeAt='07:15:01', expected_snapshot=before['forecastSnapshot']))
+    before = board(r)
+    with pytest.raises(S.ActionError, match='撤岗时间须晚于预排'):
+        act(r, dict(action='shift', pid=before['lines'][0]['posts'][0]['occ'], start='08:00', end='16:15',
+                    expected_snapshot=before['forecastSnapshot']))
+    assert board(r)['forecastSnapshot'] == before['forecastSnapshot']
+
+
+def test_prestart_post_swap_scheduled_reservation(prestart_rotation):
+    r = prestart_rotation
+    act(r, dict(action='post_create', line='A', i=2, name='稍后加岗', openAt='07:14',
+                expected_snapshot=board(r)['forecastSnapshot']))
+    day = board(r)
+    first, _, last = day['lines'][0]['posts']
+    act(r, dict(action='post_order', line='A', i=0, target_line='A', target_i=2, swapMode='posts',
+                source_post_key=first['key'], target_post_key=last['key'], expected_snapshot=day['forecastSnapshot']))
+    day = board(r)
+    post = day['lines'][0]['posts'][0]
+    assert post['key'] == last['key'] and post['occ'] == first['occ'] and not post['open']
+    assert day['lines'][0]['posts'][2]['occ'] is None
+    with r.factory() as db:
+        state = S.day_state(S.day_row(db, r.attraction_id, DAY))
+    assert state['lines'][0]['posts'][0]['occ'] is None
+    assert state['plan']['crew']['A#0'] == first['occ']
+
+
+def parity_edit(r, via_daily, live, draft):
+    day = board(r)
+    if via_daily:
+        with r.factory() as db:
+            D.edit(db, r.attraction_id, 'test', DAY, dict(draft, plan_revision=day['prestartPlanRevision']))
+    else:
+        act(r, dict(live, expected_snapshot=day['forecastSnapshot']))
+
+
+def parity_advance(r, minute):
+    with r.factory() as db, S.transaction(db):
+        cfg = S.load_config(db, r.attraction_id)
+        S.set_sim_clock(cfg, DAY, minute, paused=True)
+        row = S.day_row(db, r.attraction_id, DAY)
+        S.advance(db, cfg, row, S.day_state(row), minute)
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+@pytest.mark.parametrize('start', ['07:00', '07:15', '07:30'])
+def test_prestart_shift_parity(prestart_rotation, via_daily, start):
+    r = prestart_rotation
+    post = board(r)['lines'][0]['posts'][0]
+    pid = post['occ']
+    assert post['planKind'] in ('seven', 'crew')
+    token = person(r, pid)['confirmationTokens']['batch_check_in']
+    act(r, dict(action='batch_check_in', pid=pid, confirmation_token=token))
+    fields = dict(pid=pid, start=start, end='17:00')
+    parity_edit(r, via_daily, dict(action='shift', **fields),
+                dict(action='draft_person', operation='shift', **fields))
+    for minute in (420, 421, 435):
+        if minute > 420:
+            parity_advance(r, minute)
+        with r.factory() as db:
+            state = S.day_state(S.day_row(db, r.attraction_id, DAY))
+        p = state['persons'][pid]
+        assert p['end'] == 1020
+        if start == '07:00':
+            assert (p['state'], p['line'], p['lineStart']) == ('onpost', 'A', 420)
+            assert state['dailyOpening']['minute'] == 420
+            assert state['lines'][0]['posts'][0]['occ'] == pid
+        elif minute < 435:
+            assert person(r, pid)['batchCheckedIn'] == (start == '07:15')
+            assert p['state'] == 'notyet'
+        if start != '07:15':
+            assert not p.get('batchCheckedInFor')
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+def test_post_close_parity(prestart_rotation, via_daily):
+    r = prestart_rotation
+    act(r, dict(action='post_create', line='A', i=2, name='新增', expected_snapshot=board(r)['forecastSnapshot']))
+    def schedule(time):
+        parity_edit(r, via_daily, dict(action='post', line='A', i=2, open=False, closeAt=time),
+                    dict(action='draft_post', post='A#2', change='close', time=time))
+    with pytest.raises(S.ActionError):
+        schedule('07:00')
+    schedule('07:05')
+    assert board(r)['lines'][0]['posts'][2]['closeAt'] == '07:05'
+    parity_advance(r, 426)
+    post = board(r)['lines'][0]['posts'][2]
+    assert not post['open'] and not post['closeAt']
+    with pytest.raises(S.ConfirmationConflict):
+        parity_edit(r, via_daily, dict(action='post', line='A', i=2, open=False, cancel_close=True),
+                    dict(action='draft_post', post='A#2', change='cancel_close'))
+    parity_edit(r, via_daily, dict(action='post', line='A', i=2, open=True),
+                dict(action='draft_post', post='A#2', change='open'))
+    reopened = board(r)['lines'][0]['posts'][2]
+    assert reopened['open'] and not reopened['closeAt']
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+def test_prestart_post_reservation_mirror(prestart_rotation, via_daily):
+    r = prestart_rotation
+    post = board(r)['lines'][0]['posts'][0]
+    pid = post['occ']
+    def change(time):
+        parity_edit(r, via_daily, dict(action='post', line='A', i=0, open=True, openAt=time),
+                    dict(action='draft_post', post='A#0', change='open', time=time))
+        with r.factory() as db:
+            raw = S.day_state(S.day_row(db, r.attraction_id, DAY))
+        assert raw['lines'][0]['posts'][0]['occ'] == (None if time else pid)
+        assert board(r)['lines'][0]['posts'][0]['occ'] == pid
+    change('07:10')
+    change('')
+    change('07:12')
+    act(r, dict(action='post', line='A', i=0, open=False, post_key=post['key'],
+                cancel_opening=True, expected_snapshot=board(r)['forecastSnapshot']))
+    assert not board(r)['lines'][0]['posts'][0]['occ']
+
+
+def test_prestart_pool_checks_original_seat_with_new_snapshot(prestart_rotation):
+    r = prestart_rotation
+    post = board(r)['lines'][0]['posts'][0]
+    pid = post['occ']
+    p = person(r, pid)
+    context = dict(state='notyet', readyAt=p.get('readyAt'), line=None, postIndex=None,
+                   sequence=p.get('confirmationSequence', 0), plannedSeat=['A#0', post['key']])
+    parity_edit(r, True, {}, dict(action='draft_swap_people', source='A#0', target='B#0'))
+    with pytest.raises(S.ConfirmationConflict):
+        act(r, dict(action='pool', pid=pid, pool='rest', person_context=context,
+                    expected_snapshot=board(r)['forecastSnapshot']))
+    assert board(r)['lines'][1]['posts'][0]['occ'] == pid
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+def test_prestart_op_cannot_move_pool(prestart_rotation, via_daily):
+    r = prestart_rotation
+    pid = board(r)['lines'][0]['posts'][0]['occ']
+    parity_edit(r, True, {}, dict(action='draft_role', pid=pid, role='op'))
+    with pytest.raises(S.ActionError, match='只能移动轮岗人员'):
+        parity_edit(r, via_daily, dict(action='pool', pid=pid, pool='meal'),
+                    dict(action='draft_person', operation='pool', pid=pid, pool='meal'))
+    assert not person(r, pid).get('initialPool')
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+@pytest.mark.parametrize('at', ['07:00', '07:10'])
+def test_scheduled_opening_materializes_prestart_occupant(prestart_rotation, via_daily, at):
+    r = prestart_rotation
+    pid = board(r)['lines'][0]['posts'][0]['occ']
+    parity_edit(r, via_daily, dict(action='post', line='A', i=0, open=True, openAt=at),
+                dict(action='draft_post', post='A#0', change='open', time=at))
+    if at == '07:10':
+        parity_advance(r, 430)
+    with r.factory() as db:
+        state = S.day_state(S.day_row(db, r.attraction_id, DAY))
+    post = state['lines'][0]['posts'][0]
+    assert post['open'] and post['occ'] == pid and post['since'] is None
+    assert state['persons'][pid]['state'] == 'notyet'
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+def test_standby_line_accepts_prestart_close_without_enabling(prestart_rotation, via_daily):
+    r = prestart_rotation
+    parity_edit(r, True, {}, dict(action='draft_line', line='B', active=False))
+    parity_edit(r, via_daily, dict(action='post', line='B', i=0, open=False, closeAt='10:30'),
+                dict(action='draft_post', post='B#0', change='close', time='10:30'))
+    line = board(r)['lines'][1]
+    assert not line['active'] and line['posts'][0]['closeAt'] == '10:30'
+    parity_edit(r, True, {}, dict(action='draft_line', line='B', active=True))
+    post = board(r)['lines'][1]['posts'][0]
+    assert post['open'] and post['closeAt'] == '10:30'
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+def test_immediate_prestart_reopen_does_not_request_push(prestart_rotation, via_daily):
+    r = prestart_rotation
+    for opened in (False, True):
+        parity_edit(r, via_daily, dict(action='post', line='A', i=0, open=opened),
+                    dict(action='draft_post', post='A#0', change='open' if opened else 'close'))
+    post = board(r)['lines'][0]['posts'][0]
+    assert post['open'] and not post.get('openRequest')
+    parity_advance(r, 435)
+    assert board(r)['lines'][0]['posts'][0]['open']
+
+
+@pytest.mark.parametrize('standby', [True, False])
+def test_reserved_transfer_followed_by_removal(prestart_rotation, standby):
+    r = prestart_rotation
+
+    def send(**body):
+        parity_edit(r, False, body, {})
+
+    if standby:
+        send(action='line', line='B', active=False)
+    post = board(r)['lines'][0]['posts'][0]
+    send(action='rename_post', post_key=post['key'], expected_name=post['name'], name='单独岗')
+    send(action='post_transfer', line='A', post_key=post['key'], target_line='B', target_i=0)
+    if standby:
+        send(action='post', line='B', i=0, open=False)
+        send(action='line', line='B', active=True)
+        assert not board(r)['lines'][1]['posts'][0]['open']
+    else:
+        parity_edit(r, True, {}, dict(action='draft_set', kind='crew', key='B#0', pid=''))
+        parity_advance(r, 435)
+        worker = person(r, post['occ'])
+        assert worker['state'] == 'rest'
+        assert not any(worker.get(k) for k in ('line', 'lastLine', 'visited'))
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+def test_other_pool_expires_at_start(prestart_rotation, via_daily):
+    r = prestart_rotation
+    pid = board(r)['lines'][0]['posts'][0]['occ']
+    parity_edit(r, via_daily, dict(action='pool', pid=pid, pool='other'),
+                dict(action='draft_person', operation='pool', pid=pid, pool='other'))
+    assert person(r, pid)['plannedOther']
+    parity_advance(r, 435)
+    worker = person(r, pid)
+    assert worker['state'] == 'rest' and not worker.get('plannedOther')
+
+
+@pytest.mark.parametrize('via_daily', [True, False])
+def test_excluded_cannot_keep_or_add_start_pool(prestart_rotation, via_daily):
+    r = prestart_rotation
+    pid = board(r)['lines'][0]['posts'][0]['occ']
+    parity_edit(r, True, {}, dict(action='draft_person', operation='sick', pid=pid))
+    parity_edit(r, True, {}, dict(action='draft_role', pid=pid, role='excluded'))
+    assert not person(r, pid).get('initialPool')
+    for operation in ('sick', 'away'):
+        with pytest.raises(S.ActionError, match='不轮岗'):
+            parity_edit(r, via_daily, dict(action=operation, pid=pid),
+                        dict(action='draft_person', operation=operation, pid=pid))

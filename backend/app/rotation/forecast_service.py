@@ -80,14 +80,14 @@ def advance(db, cfg, row, state, target):
             D.capture_snapshot(db, row.attraction_id, state, S.settings_of(cfg), t)
         if state['status'] == 'ended' or t >= target:
             break
-        boundaries = [target, rotation_end(state)]
+        boundaries = [rotation_end(state)]
         for p in eng.P.values():
             boundaries.extend([p['start'], p['end'] - 30, p['end'] - 25, p['end']])
             if F.attendance_candidate(p):
                 boundaries.extend([p['start'] - F.BATCH_CHECK_IN_MINUTES,
-                                   p['start'] - F.BATCH_LEAD_MINUTES])
+                                   F.batch_check_in_deadline(p['start'])])
             if F.morning_rest(p) and F.checked_in(p):
-                boundaries.append(F.MORNING_REST_END - F.BATCH_LEAD_MINUTES)
+                boundaries.append(F.batch_dispatch_at(F.MORNING_REST_END))
             assignment = p.get('assign')
             if assignment and eng.d.get('forecastPausedAt') is None:
                 boundaries.append(F.deadline(eng, p, t, assignment.get('notBefore', 0)))
@@ -97,17 +97,24 @@ def advance(db, cfg, row, state, target):
                     boundaries.append(p['readyAt'] - F.MEAL_TO_REST_MINUTES)
             for a in p.get('absences', []):
                 boundaries.extend([a['start'] - eng.S['offLead'], a['start'], a['end']])
+                if p['state'] == 'exception' and not a.get('done'):
+                    boundaries.extend(start for start, _ in F.kapa_periods(a))
         boundaries.append(_m(eng.S['opReleaseAt']))
         for line in state['lines']:
             for post in line['posts']:
                 boundaries.extend(_m(post[k]) for k in ('openAt', 'closeAt') if post.get(k))
-        t = min(value for value in boundaries if value > t + F.EPS)
+        # A computed readyAt can be just below the wall clock by less than EPS.
+        # Only filter intermediate boundaries; never skip past the requested time.
+        t = min((value for value in boundaries if t + F.EPS < value < target), default=target)
     state['lastTick'] = t
     if not changed and state['status'] == 'live':
         # Both preparation windows can open without changing a person's state.
         changed = any((eng.preparing_shift_end(p, t) and not eng.preparing_shift_end(p, previous))
                       or (F.can_check_in(eng, p, t) != F.can_check_in(eng, p, previous))
                       or (F.preparing_shift_start(p, t) and not F.preparing_shift_start(p, previous))
+                      or (F.can_reenter(p, t) != F.can_reenter(p, previous))
+                      or (p.get('assign') and not F.boarding_time_reached(p, p['assign'], previous)
+                          and F.boarding_time_reached(p, p['assign'], t))
                       or (batch_presentation(eng, p, t)['notice'] != batch_presentation(eng, p, previous)['notice'])
                       for p in eng.P.values())
     if not changed and state['status'] == 'live' and any(p.get('batchResult') for p in eng.P.values()):
@@ -169,6 +176,26 @@ def batch_result_view(result):
             'shiftEndPosts': shift_end_posts, 'specialTasks': special_tasks}
 
 
+def personal_batch_result_view(eng, result):
+    view = batch_result_view(deepcopy(result))
+    start = result.get('start')
+    if not result.get('line') or start is None or 'linePushes' in result:
+        return view
+    # Older records have per-person handoffs. Read only matching receipts
+    # from the original batch snapshot, even after the live lineup changes.
+    before = result.get('beforePosts')
+    after = result.get('afterPosts')
+    pushes = F.batch_handoff_pushes(result)
+    for post in after or ():
+        peer = eng.P.get(post.get('occ'), {}).get('batchResult') or {}
+        if (peer.get('start') == start and peer.get('line') == result['line']
+                and peer.get('beforePosts') == before and peer.get('afterPosts') == after):
+            line_pushes = peer.get('linePushes')
+            pushes = max(pushes, F.batch_handoff_pushes(peer) if line_pushes is None else line_pushes)
+    view['linePushes'] = pushes
+    return view
+
+
 def batch_presentation(eng, p, now):
     """Keep historical snapshots; only the unchanged current placement is actionable UI."""
     result = p.get('batchResult') or {}
@@ -188,34 +215,75 @@ def batch_presentation(eng, p, now):
     return {'current': bool(current), 'notice': bool(current and now < until), 'at': at, 'expiresAt': until}
 
 
-def notices(eng, now):
+def away_notice(p):
+    manual = (p.get('away') or {}).get('manual')
+    if p['state'] != 'away' or not manual:
+        return None
+    message = f"{manual['actorName']}将你推出圈"
+    return f"{message}：{manual['reason']}" if manual['reason'] else message
+
+
+def manual_away(body, actor):
+    reason = body.get('reason')
+    if reason is None:
+        reason = ''
+    if not isinstance(reason, str) or len(reason) > 500:
+        raise ActionError('出圈原因须为500字以内的文字')
+    return {'reason': '出圈', 'until': None,
+            'manual': {'actorName': getattr(actor, 'name', None) or str(actor), 'reason': reason.strip()}}
+
+
+def pending_away_request(p):
+    if p['state'] != 'onpost' or p.get('requestedExit') != 'out' or p.get('weeklyExitRequested'):
+        return None
+    manual = (p.get('requestedAway') or {}).get('manual') or {}
+    return manual.get('requestId') or 'legacy'
+
+
+def pending_sick_request(p):
+    if p['state'] == 'onpost' and p.get('requestedExit') == 'sick':
+        return p.get('requestedSickId') or 'legacy'
+    return None
+
+
+def notices(eng, now, *, person=None):
+    from app.rotation.service import display_time
+
     if eng.d.get('status') != 'live':
         return {}
     out = {}
-    for p in eng.P.values():
+    for p in (person,) if person is not None else eng.P.values():
         state = p['state']
         a = p.get('assign')
         if F.can_check_in(eng, p, now) and not F.attendance_recorded(p):
-            out[(p['pid'], 'step')] = ('batch_check_in', '请确认已到', '请在班前三分钟截止前签到。')
+            cutoff = display_time(F.batch_check_in_deadline(p['start']))
+            out[(p['pid'], 'step')] = ('batch_check_in', '请确认已到', f'请在 {cutoff} 前签到。')
         if batch_presentation(eng, p, now)['notice']:
             result = batch_result_view(p['batchResult'])
             text = '。'.join(filter(None, (result['heading'], result['instruction']))) if result.get('line') else '本批岗位已排满，自动休息15分钟。'
             title = '07:30 上岗安排' if result.get('reportAt') else '批量上岗结果'
             out[(p['pid'], 'batch')] = ('batch_result', title, text)
-        if state in F.WAITING_TO_REST:
+        exit_notice = away_notice(p)
+        if F.can_reenter(p, now):
+            out[(p['pid'], 'step')] = ('reenter', '圈外 · 可手动进圈',
+                                      exit_notice or (p.get('away') or {}).get('reason') or '出圈')
+        elif exit_notice:
+            out[(p['pid'], 'step')] = ('away', '已出圈', exit_notice)
+        elif state in F.WAITING_TO_REST:
             out[(p['pid'], 'step')] = ('arrive', '请选择休息或吃饭', '确认后开始餐休并显示预计线路。')
         elif F.morning_rest(p) and now < F.MORNING_REST_END:
-            text = '系统将在 07:27 安排岗位。' if F.checked_in(p) else '休息至 07:30 后请本人确认上岗。'
+            batch_at = display_time(F.batch_dispatch_at(F.MORNING_REST_END))
+            text = f'系统将在 {batch_at} 安排岗位。' if F.checked_in(p) else '休息至 07:30 后请本人确认上岗。'
             out[(p['pid'], 'step')] = ('rest', '07:30 上岗', text)
         elif state in {'rest', 'meal', 'ready'} and a:
-            ready = now >= max(F.readiness(p), a.get('notBefore', 0))
+            ready = F.boarding_time_reached(p, a, now)
             out[(p['pid'], 'step')] = ('depart' if ready else 'rest',
                                       ('可上岗 · ' if ready else '预计去 ') + a['line'],
-                                      '确认时按最新站位重新计算，线路改变需再次确认。')
+                                      '确认上岗时按最新站位安排，请按回执路线接替。')
         elif state == 'exception':
             can_resolve = F.can_resolve_exception(eng, p, now)
             out[(p['pid'], 'step')] = ('resolve_exception' if can_resolve else 'rest', '上岗超时 · 请提交异常原因',
-                '进入异常池五分钟内可填写个人原因，提交后重新排岗。异常汇报保留给主管、经理。' if can_resolve
+                '填写原因结束异常后，查看新的接岗任务并确认上岗。' if can_resolve
                 else '请联系现场负责人处理，异常记录继续保留。')
     return out
 
@@ -252,14 +320,14 @@ def scheduled_value(body, key):
     return at, text
 
 
-def person_view(eng, p, now):
+def person_view(eng, p, now, *, include_meal_options=True, personal=False):
     from app.rotation import service as S
     L, i = eng.find_post(p['pid']) if p['state'] == 'onpost' else (None, None)
     task = F.task_view(eng, p, now) if eng.d['status'] == 'live' else None
-    can = bool(task and F.eligible(eng, p, now) and now + F.EPS >= F.readiness(p)
-               and now + F.EPS >= (p.get('assign') or {}).get('notBefore', 0)
-               and now < F.deadline(eng, p, now, (p.get('assign') or {}).get('notBefore', 0)))
+    can = F.can_depart(eng, p, now, has_task=bool(task))
     actions = ['arrive'] if p['state'] in F.WAITING_TO_REST else ['depart'] if task else []
+    if eng.d['status'] == 'live' and F.can_reenter(p, now):
+        actions.append('reenter')
     check_in = F.can_check_in(eng, p, now) and not F.attendance_recorded(p)
     if check_in:
         actions.append('batch_check_in')
@@ -279,14 +347,30 @@ def person_view(eng, p, now):
     if eng.d['status'] == 'live' and L and eng.preparing_shift_end(p, now) and p.get('requestedExit') != 'sick':
         preparing = '推下班'
     upcoming = eng.d['status'] == 'live' and F.preparing_shift_start(p, now)
+    morning_rest = F.morning_rest(p) and now < F.MORNING_REST_END
     preview = None
     if upcoming:
         projection = getattr(eng, '_read_projection', {})
         if 'shift_previews' not in projection:
             projection['shift_previews'] = F.shift_previews(eng, now)
         preview = projection['shift_previews'].get(p['pid'])
-    return {**deepcopy(p), 'flags': flags, 'task': task, 'taskTimeout': None, 'timeoutCase': None, 'timeoutPending': None,
-            'batchResult': batch_result_view(deepcopy(p['batchResult'])) if p.get('batchResult') else None,
+    person = deepcopy(p)
+    person.pop('requestedAway', None)
+    person.pop('requestedSickId', None)
+    if not personal and eng.d['status'] == 'live' and (request := pending_away_request(p)):
+        person['pendingAwayRequest'] = request
+    if not personal and eng.d['status'] == 'live' and (request := pending_sick_request(p)):
+        person['pendingSickRequest'] = request
+    if person.get('away'):
+        person['away'].pop('manual', None)
+    if personal and (exit_notice := away_notice(p)):
+        person['awayNotice'] = exit_notice
+    batch = p.get('batchResult')
+    batch_view = None
+    if batch:
+        batch_view = personal_batch_result_view(eng, batch) if personal else batch_result_view(deepcopy(batch))
+    return {**person, 'flags': flags, 'task': task, 'taskTimeout': None, 'timeoutCase': None, 'timeoutPending': None,
+            'batchResult': batch_view,
             'batchPresentation': batch_presentation(eng, p, now),
             'entryHold': None, 'entryGroup': None, 'assignmentLocked': False,
             'post': L['posts'][i]['name'] if L else None, 'postIndex': i,
@@ -299,15 +383,31 @@ def person_view(eng, p, now):
             'canCorrectCheckIn': correct_check_in,
             'canResolveException': resolve_exception,
             'canReportException': eng.d.get('status') == 'live' and p.get('state') == 'exception',
-            'batchCheckInDeadline': p['start'] - F.BATCH_LEAD_MINUTES if check_in else None,
+            'batchCheckInDeadline': F.batch_check_in_deadline(p['start']) if check_in else None,
             'batchCheckedIn': F.checked_in(p), 'arrivalOutcome': None,
             'missedCheckIn': eng.d['status'] == 'live' and F.missed_check_in(p, now),
-            'morningRest': F.morning_rest(p) and now < F.MORNING_REST_END,
+            'morningRest': morning_rest,
+            'morningRestBatchAt': F.batch_dispatch_at(F.MORNING_REST_END) if morning_rest and F.checked_in(p) else None,
             'preparing': preparing,
             'continuousMinutes': max(0, now - p['continuousStart']) if p.get('continuousStart') is not None and L else 0,
-            'mealEligible': eng.meal_eligible(p), 'mealOptions': eng.meal_options(p, now),
+            'mealEligible': eng.meal_eligible(p), 'canMarkUnclaimedMeal': eng.can_mark_unclaimed_meal(p),
+            'mealOptions': eng.meal_options(p, now) if include_meal_options else None,
             'confirmationTokens': {a: F.token(eng, p, a) for a in actions},
-            'assign': S.assignment_view(eng, p) if p.get('assign') else None}
+            'assign': S.assignment_view(eng, p, task) if p.get('assign') else None}
+
+
+def rank_boarding_queue(people):
+    def order(person):
+        planned_at = person['boardingAt']
+        available_at = F.readiness(person) if planned_at is None else planned_at
+        return (not person['canDepart'], planned_at is None, round(available_at * 60, 6), F.candidate_order(person))
+
+    for person in people:
+        planned = person['task'] or person['previewAssign']
+        allowed_at = planned.get('allowedAt', person['start']) if planned else None
+        person['boardingAt'] = max(F.readiness(person), allowed_at) if allowed_at is not None else None
+    for index, person in enumerate(sorted(people, key=order)):
+        person['boardingOrder'] = index
 
 
 def add_person(db, eng, body, now, actor, identity=None):
@@ -326,6 +426,9 @@ def add_person(db, eng, body, now, actor, identity=None):
         pid = 'temporary:' + uuid4().hex
     else:
         employee = db.query(Employee).filter(Employee.employee_no == body.get('pid'), Employee.is_active.is_(True)).first()
+        from app.v2_models import AdminGrant
+        if employee and db.get(AdminGrant, employee.id):
+            raise ActionError('ADMIN 不参与轮岗')
         if not employee:
             raise ActionError('未找到有效员工')
         pid, name = employee.employee_no, employee.name
@@ -362,19 +465,59 @@ def restore_roster_sick(db, eng, pid, correction, now, actor):
     eng.P[pid]['note'] = ''
 
 
+def require_person_context(eng, pid, expected, *, retry='重新选择'):
+    from app.rotation.service import ConfirmationConflict
+
+    if not isinstance(expected, dict):
+        raise ActionError('人员状态信息无效，请重新选择')
+    p = eng.person(pid)
+    line, index = eng.find_post(pid) if p['state'] == 'onpost' else (None, None)
+    context = {'state': p['state'], 'readyAt': p.get('readyAt'),
+               'sequence': p.get('confirmationSequence', 0), 'line': line['id'] if line else None,
+               'postIndex': index}
+    if 'date' in expected:
+        context['date'] = eng.d['date']
+    if 'plannedSeat' in expected:
+        from app.rotation import daily
+        context['plannedSeat'] = None
+        if not daily.prestart(eng.d, eng.h.now):
+            raise ConfirmationConflict('预排已结束，请刷新看板')
+        for line in eng.d['lines']:
+            for i, post in enumerate(line['posts']):
+                key = f"{line['id']}#{i}"
+                if any(eng.d['plan'][kind].get(key) == pid for kind in ('seven', 'crew')):
+                    context['plannedSeat'] = [key, post['key']]
+    for key in ('requestedExit', 'role', 'start', 'end', 'initialPool', 'plannedOther', 'manualPaused'):
+        if key in expected:
+            context[key] = bool(p.get(key)) if key == 'manualPaused' else p.get(key)
+    if context != expected:
+        raise ConfirmationConflict(f'人员状态或岗位已变化，请{retry}')
+
+
 def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     from app.rotation import service as S, mode101
+    from app.rotation import daily
     act = body['action']
     pid = body.get('pid')
-    if act == 'resolve_exception' and getattr(actor, 'kind', None) != 'member':
-        raise ActionError('异常原因须由本人提交')
+    if act == 'resolve_exception' and getattr(actor, 'kind', None) not in ('member', 'supervisor', 'screen'):
+        raise ActionError('异常原因须由本人、现场负责人或休息室大屏提交')
     if getattr(actor, 'kind', None) == 'screen' and act not in S.SCREEN_ACTIONS:
         raise ActionError('休息室大屏只可确认去休息或去轮岗')
     if getattr(actor, 'kind', None) == 'member':
-        if act not in S.SCREEN_ACTIONS or actor.member_employee_no != pid:
+        if act not in S.PERSONAL_ACTIONS or actor.member_employee_no != pid:
             raise ActionError('只能确认本人轮岗')
+    planning = daily.prestart(eng.d, now)
+    check_plan = act in ('post', 'post_order', 'post_transfer', 'shift', 'line')
+    conflicts = daily.opening_conflicts(eng.d) if check_plan else None
+    if act in ('sick', 'leave', 'away', 'back', 'pool', 'shift', 'move', 'plan_place', 'place') and pid and any(
+            (post.get('draftHold') or {}).get('pid') == pid for line in eng.d['lines'] for post in line['posts']):
+        raise ActionError('请先取消预予定岗')
     token = body.get('confirmation_token')
-    if act in S.SCREEN_ACTIONS:
+    if act == 'reenter' and getattr(actor, 'kind', None) != 'member':
+        raise ActionError('请在本人待办确认进圈')
+    if act in {'away', 'back', 'sick', 'post_hold'} and body.get('person_context') is not None:
+        require_person_context(eng, pid, body['person_context'])
+    if act in S.CONFIRMATION_ACTIONS:
         p = eng.person(pid)
         if not isinstance(token, str) or token != F.token(eng, p, act):
             raise S.ConfirmationConflict('人员状态已变化，请刷新后重新确认')
@@ -393,10 +536,25 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         S.save_day(db, row, eng.d)
         return {'ok': True, 'executed': True, 'result': receipt}
     result = {'ok': True, 'executed': True}
-    if act == 'resolve_exception':
+    if planning and act in ('pool', 'sick', 'leave', 'away', 'back') and not (act == 'pool' and 'roster_sick' in body):
+        operation = 'sick' if act == 'leave' else act
+        if act == 'pool' and body.get('person_context') is not None:
+            require_person_context(eng, pid, body['person_context'], retry='重新拖拽')
+        previous = daily.seven_relief_slots(eng.d)
+        daily.plan_pool(eng, pid, operation, body, actor)
+        daily.normalize_seven_assignments(eng.d, previous)
+        daily.validate_plan(eng.d)
+        daily.sync_prestart(eng.d)
+        detail = {'operation': operation, 'pool': body.get('pool') if act == 'pool' else eng.person(pid).get('initialPool')}
+        if eng.person(pid).get('initialAway'):
+            detail['reason'] = eng.person(pid)['initialAway']['manual']['reason']
+        eng.h.log('draft_person', actor, pid, None, None, detail)
+    elif act == 'resolve_exception':
         if p.get('state') != 'exception' or not p.get('exception'):
             raise S.ConfirmationConflict('当前没有待提交的异常，请刷新')
         recover = F.can_resolve_exception(eng, p, now)
+        if 'expected_recovery' in body and body['expected_recovery'] is not recover:
+            raise S.ConfirmationConflict('上岗条件已变化，请重新打开当前异常')
         result['recovered'] = recover
         reason = body.get('reason')
         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
@@ -408,7 +566,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             report = {'pid': pid, 'name': p['name'], 'at': evidence['at'],
                       'line': evidence.get('assignment', {}).get('line')}
             reports.append(report)
-        report.update(reason=reason.strip(), status='self_resolved' if recover else 'reported', reportedAt=now)
+        report.update(reason=reason.strip(), status=('self_resolved' if actor.kind == 'member' else 'manager_resolved') if recover else 'reported', reportedAt=now)
         if recover:
             report['resolvedAt'] = now
         eng.h.log('exception_report', actor, pid, report.get('line'), None, deepcopy(report))
@@ -422,37 +580,45 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act == 'depart':
         if body.get('group_confirm'):
             raise ActionError('多人预排必须逐人确认上岗')
+        # Cached one-click clients automatically resubmit a changed route. Require a fresh page.
+        if body.get('use_current_route') is True:
+            raise S.ConfirmationConflict('上岗确认流程已更新，请刷新页面后重新确认')
         result = F.execute(eng, pid, now, actor, body.get('expected_line'),
                            body.get('expected_push7', F.UNSPECIFIED_ROUTE), expected_kind=body.get('expected_kind'),
                            expected_opening=body.get('expected_opening', F.UNSPECIFIED_ROUTE),
-                           expected_route=body.get('expected_route', F.UNSPECIFIED_ROUTE))
+                           expected_route=body.get('expected_route', F.UNSPECIFIED_ROUTE),
+                           accept_latest_route=body.get('accept_latest_route') is True)
         if result.get('line_changed'):
-            S.save_day(db, row, eng.d)
             return result
-    elif act == 'arrive':
+    elif act in ('arrive', 'reenter'):
         choice = body.get('meal_choice') or 'rest'
         if choice not in {'rest', 'meal'}:
             raise ActionError('请选择休息或吃饭')
-        if eng.person(pid)['state'] not in F.WAITING_TO_REST:
+        if act == 'reenter' and not F.can_reenter(p, now):
+            raise S.ConfirmationConflict('当前无法进圈，请刷新待办')
+        if act == 'arrive' and p['state'] not in F.WAITING_TO_REST:
             raise ActionError('此人不在待确定休息')
         options = eng.meal_options(eng.person(pid), now)
         if options['forced']:
+            if act == 'reenter' and choice != 'meal':
+                raise S.ConfirmationConflict('用餐条件已更新，请重新选择')
             choice = 'meal'
         elif choice == 'meal' and not options['canChoose']:
             raise ActionError('当前不满足吃饭条件或轮岗储备不足；人工安排请拖入吃饭区')
-        F.pool(eng, pid, choice, now, actor, repeat_meal=body.get('repeat_meal') is True, confirmed=True)
+        F.pool(eng, pid, choice, now, actor,
+               repeat_meal=act == 'arrive' and body.get('repeat_meal') is True, confirmed=True)
+    elif act == 'rest_to_meal':
+        if not F.rest_to_meal_source(p, now):
+            raise S.ConfirmationConflict('此人当前不在可转入吃饭区的休息状态，请刷新后重试')
+        F.pool(eng, pid, 'meal', now, actor)
     elif act == 'pool':
         if 'roster_sick' in body:
             restore_roster_sick(db, eng, pid, body['roster_sick'], now, actor)
         elif body.get('person_context') is not None:
-            p = eng.person(pid)
-            L, i = eng.find_post(pid) if p['state'] == 'onpost' else (None, None)
-            context = {'state': p['state'], 'readyAt': p.get('readyAt'),
-                       'sequence': p.get('confirmationSequence', 0), 'line': L['id'] if L else None,
-                       'postIndex': i}
-            if context != body['person_context']:
-                raise S.ConfirmationConflict('人员状态或岗位已变化，请重新拖拽')
-        F.pool(eng, pid, body.get('pool'), now, actor, repeat_meal=body.get('repeat_meal') is True)
+            require_person_context(eng, pid, body['person_context'], retry='重新拖拽')
+        destination = body.get('pool')
+        F.pool(eng, pid, destination, now, actor, repeat_meal=body.get('repeat_meal') is True,
+               manual_away=manual_away(body, actor) if destination == 'away' else None)
     elif act == 'break_time':
         p = eng.person(pid)
         if p['state'] not in {'rest', 'meal', 'ready'}:
@@ -472,38 +638,82 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act in {'sick', 'leave', 'away'}:
         p = eng.person(pid)
         purpose = 'out' if act == 'away' else 'sick'
+        detail = {}
         if eng.held(pid):
             raise ActionError('请先解除定岗')
+        away = manual_away(body, actor) if purpose == 'out' else None
+        if away and away['manual']['reason']:
+            detail['reason'] = away['manual']['reason']
         if p['state'] == 'onpost':
             p['requestedExit'] = purpose
+            if purpose == 'sick':
+                p['requestedSickId'] = uuid4().hex
+            else:
+                p.pop('requestedSickId', None)
+            if away:
+                away['manual']['requestId'] = uuid4().hex
+                p['requestedAway'] = away
+            else:
+                p.pop('requestedAway', None)
         elif purpose == 'out':
-            F.pool(eng, pid, 'away', now, actor)
+            F.pool(eng, pid, 'away', now, actor, manual_away=away)
         else:
             F.remove(eng, p, now)
             p.update(state='sick', manualPaused=True, away=None, readyAt=None,
                      breakStart=None, breakKind=None, timeoutAt=None)
-            p.pop('exception', None)
+            ended_exception = p.pop('exception', None)
+            F.resolve_exception_report(eng, p, ended_exception, now)
             p.pop('requestedExit', None)
-        eng.h.log('request_' + purpose, actor, pid, p.get('line'), None, {})
+            if ended_exception:
+                detail['endedException'] = ended_exception
+        eng.h.log('request_' + purpose, actor, pid, p.get('line'), None, detail)
+    elif act in {'cancel_pending_away', 'cancel_pending_sick'}:
+        sick = act == 'cancel_pending_sick'
+        label = '病假' if sick else '出圈'
+        expected = body.get('person_context')
+        if not isinstance(expected, dict) or expected.get('date') != eng.d['date']:
+            raise S.ConfirmationConflict(f'请刷新看板后取消{label}安排')
+        require_person_context(eng, pid, expected)
+        p = eng.person(pid)
+        request = pending_sick_request(p) if sick else pending_away_request(p)
+        if not request or body.get('expected_request') != request:
+            raise S.ConfirmationConflict(f'{label}安排已变化，请刷新看板')
+        p.pop('requestedExit', None)
+        p.pop('requestedAway', None)
+        p.pop('requestedSickId', None)
+        eng.h.log(act, actor, pid, p.get('line'), None, {})
     elif act == 'back':
         if eng.person(pid)['state'] != 'away':
             raise ActionError('此人不在圈外')
         F.pool(eng, pid, 'rest', now, actor, remaining=15)
     elif act == 'shift':
+        if planning and not body.get('expected_snapshot'):
+            raise S.ConfirmationConflict('请刷新看板后重新修改预排班次')
+        if body.get('person_context') is not None:
+            require_person_context(eng, pid, body['person_context'])
         p = eng.person(pid)
         start, end = shift_values(body)
         old = [p['start'], p['end']]
-        p.update(start=start, end=end)
+        from app.rotation.opening_op import active_tr, change_shift
+        if planning:
+            daily.change_planned_shift(eng, p, start, end)
+            daily.validate_plan(eng.d, conflicts)
+            daily.sync_prestart(eng.d)
+        elif p['state'] in ('notyet', 'op', 'pending') or active_tr(p):
+            change_shift(p, start, end)
+        else:
+            p.update(start=start, end=end)
+        if not planning:
+            daily.check_planned_meal(eng, p)
         eng.__dict__.pop('_forecast_shift_counts', None)
-        p.pop('batchCheckedInFor', None)
-        p.pop('batchCheckInCorrectionFor', None)
-        p['confirmationSequence'] = p.get('confirmationSequence', 0) + 1
+        if not planning:
+            daily.update_shift_confirmation(p, old[0])
         if p['state'] in {'rest', 'meal', 'ready'} and start > F.readiness(p):
             p['readyAt'] = start
             F.save_boarding_deadline(p, start + F.BOARDING_TIMEOUT_MINUTES)
         if start <= now < end:
             p['manualRestored'] = False
-        if p['state'] in {'notyet', 'other', 'done'} and not p.get('manualPaused'):
+        if not planning and p['state'] in {'notyet', 'other', 'done'} and not p.get('manualPaused'):
             p['state'] = 'notyet' if now < start else 'pending' if now < end else 'done'
         eng.h.log('shift_edit', actor, pid, None, None, {'before': old, 'after': [start, end]})
     elif act == 'sort_time':
@@ -533,11 +743,11 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         eng.act_plan_place(pid, body.get('line'), body.get('i'), now, actor)
     elif act == 'post_transfer':
         from app.rotation.post_transfer import transfer
-        if body.get('expected_preview'):
-            from app.rotation.transfer_preview import digest
-            if body['expected_preview'] != digest(eng, body):
-                raise S.ConfirmationConflict('移岗预览已变化，请重新核对')
-        transfer(eng, body, now, actor)
+        from app.rotation.transfer_preview import digest
+        preview_snapshot = snapshot(eng) if body.get('expected_preview') else None
+        effect = transfer(eng, body, now, actor)
+        if preview_snapshot and body['expected_preview'] != digest(eng, body, preview_snapshot, effect):
+            raise S.ConfirmationConflict('移岗预览已变化，请重新核对')
     elif act == 'post_delete':
         L, i, post = eng.post(body.get('line'), body.get('i'))
         if body.get('post_key') != post.get('key'):
@@ -546,48 +756,94 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         eng.h.log(act, actor, None, L['id'], post['name'], {'position': i + 1})
     elif act in ('post', 'post_create'):
         from app.rotation.engine import rotation_end
+        cancel_opening = S.action_boolean(body, 'cancel_opening') if 'cancel_opening' in body else False
         if act == 'post_create':
+            if cancel_opening:
+                raise ActionError('新建岗位不能取消待加岗')
             L, i = eng.line(body.get('line')), body.get('i')
             post = S.E.add_line_post(eng.d, L, i, body.get('name'))
             opened = True
         else:
             L, i, post = eng.post(body.get('line'), body.get('i'))
-            if body.get('post_key') is not None and body['post_key'] != post.get('key'):
+            if (cancel_opening or body.get('post_key') is not None) and body.get('post_key') != post.get('key'):
                 raise S.ConfirmationConflict('岗位顺序已变化，请重新选择')
             opened = S.action_boolean(body, 'open')
         close_mode = body.get('close_mode')
-        if post.get('hold') or post.get('mode101'):
+        if post.get('hold') or post.get('draftHold') or post.get('mode101'):
             raise ActionError('请先解除定岗')
         if not opened and close_mode is not None:
             if close_mode not in F.WITHDRAWAL_MODES:
                 raise ActionError('请选择顺推或直接去休息区')
             if not post.get('open'):
                 raise S.ConfirmationConflict('岗位已撤，请刷新看板')
-        if opened:
+        cancelled_at = cancelled_close = None
+        if body.get('cancel_close') is not None and S.action_boolean(body, 'cancel_close'):
+            if opened or cancel_opening or close_mode or body.get('closeAt') or not post.get('closeAt') or post.get('closedAuto'):
+                raise S.ConfirmationConflict('待撤岗安排已变化，请刷新看板')
+            if not body.get('expected_snapshot') or post.get('closeAfterRelief'):
+                raise S.ConfirmationConflict('请刷新看板后核对撤岗状态')
+            cancelled_close = S.E._m(post['closeAt'])
+            post.update(closeAt=None, closedAuto=False)
+            post.pop('closeMode', None)
+        elif cancel_opening:
+            if opened or body.get('closeAt') or close_mode is not None:
+                raise ActionError('取消待加岗不能同时安排开撤岗时间或顺推')
+            if post.get('open') or post.get('openExpired') or not F.scheduled_opening(post):
+                raise S.ConfirmationConflict('待加岗安排已变化，请刷新看板')
+            # Old prestart records may still mirror a reservation on an unopened seat.
+            if planning and post.get('occ') and post.get('occ') == S.E.reserved_post_pid(eng.d, L['id'], i):
+                daily.sync_prestart(eng.d)
+            if post.get('draftHold') or post.get('occ'):
+                raise S.ConfirmationConflict('岗位已有人员或定岗安排，请刷新看板')
+            cancelled_at = S.E._m(post['openAt'])
+            if S.E.reserved_post_pid(eng.d, L['id'], i):
+                slot = f"{L['id']}#{i}"
+                for kind in ('crew', 'seven'):
+                    eng.d['plan'][kind].pop(slot, None)
+            F.close_post(eng, L, i, now, actor, update_sort=False)
+            post.update(openAt=None, opened=True, closeAt=None)
+            for key in ('closeMode', 'resumeOpen', 'resumeScheduled'):
+                post.pop(key, None)
+        elif opened:
             at, time_text = scheduled_value(body, 'openAt') if body.get('openAt') else (now, None)
             if at < now - F.EPS or at >= rotation_end(eng.d):
                 raise ActionError('加岗时间须在当前时间至轮岗结束之前')
+            if post.get('closeAt') and not post.get('closedAuto') and at >= S.E._m(post['closeAt']):
+                raise ActionError('加岗时间须早于撤岗时间')
             immediate = time_text is None
-            post.update(openAt=time_text, opened=immediate, manual=False, open=immediate, openRequest=True)
-            post.pop('draftClosed', None)
-            post.pop('openExpired', None)
-            post.pop('resumeOpen', None)
-            post.pop('resumeScheduled', None)
-            post.update(closeAt=None, closedAuto=False)
+            if planning:
+                daily.set_planned_opening(post, L, time_text)
+            else:
+                post.update(openAt=time_text, opened=immediate, manual=False, open=immediate, openRequest=True)
+                for flag in ('draftClosed', 'openExpired', 'resumeOpen', 'resumeScheduled'):
+                    post.pop(flag, None)
+            if post.get('closedAuto') or not post.get('closeAt'):
+                post.update(closeAt=None, closedAuto=False)
+                post.pop('closeMode', None)
             post.pop('closeAfterRelief', None)
-            post.pop('closeMode', None)
             if immediate:
-                L['active'] = True
+                if planning and L.get('standby'):
+                    daily.set_prestart_line(eng.d, L['id'], True, settings=eng.S, now=now,
+                                            read_history=lambda: S.completed_push7(db, row.attraction_id, row.work_date))
+                else:
+                    L['active'] = True
         elif body.get('closeAt'):
             at, time_text = scheduled_value(body, 'closeAt')
             if at <= now or at >= rotation_end(eng.d):
                 raise ActionError('计划撤岗时间须晚于当前时间且早于轮岗结束')
+            if F.scheduled_opening(post) and at <= S.E._m(post['openAt']):
+                raise ActionError('撤岗时间须晚于加岗时间')
             post.update(closeAt=time_text, closedAuto=False)
             post.pop('closeAfterRelief', None)
             if close_mode is None:
                 post.pop('closeMode', None)
             else:
                 post['closeMode'] = close_mode
+        elif planning:
+            previous = daily.seven_relief_slots(eng.d)
+            daily.configure_post(eng.d, {'post': f"{L['id']}#{i}", 'change': 'close'}, now, actor)
+            daily.normalize_seven_assignments(eng.d, previous)
+            daily.sync_prestart(eng.d)
         else:
             post.pop('resumeOpen', None)
             post.pop('resumeScheduled', None)
@@ -600,8 +856,14 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
                     if body.get('expected_closure') != plan['signature']:
                         raise S.ConfirmationConflict('撤岗顺推路线已变化，请刷新看板后重新确认')
                 F.withdraw_post(eng, L, i, now, actor, close_mode, plan)
+        detail = {'open': opened, 'position': i + 1,
+                  'effective_at': at if opened or body.get('closeAt') else now}
+        if cancelled_close is not None:
+            detail['cancelled_close_at'] = cancelled_close
+        if cancelled_at is not None:
+            detail['cancelled_open_at'] = cancelled_at
         eng.h.log('post_create' if act == 'post_create' else 'post_schedule',
-                   actor, None, L['id'], post['name'], {'open': opened, 'position': i + 1})
+                   actor, None, L['id'], post['name'], detail)
     elif act == 'line':
         L = eng.line(body.get('line'))
         from app.rotation import daily as D
@@ -610,22 +872,12 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         if body.get('line_context') is not None and body['line_context'] != context:
             raise S.ConfirmationConflict('日期或线路安排已变化，请重新确认开停线')
         active = S.action_boolean(body, 'active')
-        if active:
-            for post in L['posts']:
-                reopen = post.pop('resumeOpen', False)
-                scheduled = post.pop('resumeScheduled', False)
-                if reopen or scheduled:
-                    post.update(draftClosed=False, manual=False, closedAuto=False,
-                                closeAt=None, open=bool(reopen))
-                    if scheduled:
-                        post['openRequest'] = True
         if D.prestart(eng.d, now):
             eng.act_line(L['id'], active, now, actor)
         elif active:
-            L['active'] = True
             for post in L['posts']:
-                if not post.get('draftClosed') and not post.get('openAt'):
-                    post.update(open=True, manual=False, opened=True)
+                F.resume_line_post(post)
+            L['active'] = True
         else:
             if any(post.get('hold') or post.get('mode101') for post in L['posts']):
                 raise ActionError('请先解除本线路的定岗')
@@ -639,6 +891,10 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act == 'add_person':
         add_person(db, eng, body, now, actor, add_identity)
     elif act == 'post_hold':
+        if 'expected_hold' in body:
+            _, _, post = eng.post(body['line'], body['i'])
+            if post.get('hold') != body['expected_hold']:
+                raise S.ConfirmationConflict('持续定岗已变化，请刷新看板')
         eng.act_post_hold(body['line'], body['i'], pid, S.action_boolean(body, 'on'), str(body.get('reason') or ''), now, actor)
     elif act == 'rename_post':
         L, _, post = F.locate_post(eng, body.get('post_key'))
@@ -669,15 +925,20 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act == 'mode101':
         mode101.toggle(eng, S.action_boolean(body, 'on'), now, actor)
     elif act in {'mode101_target', 'mode101_swap'}:
-        mode101.configure(eng, body, now, actor)
+        from app.rotation.commands import configure_mode101
+        configure_mode101(eng, body, now, actor)
     elif act == 'set_close':
         clock_value(body.get('close'))
         eng.act_set_close(body['close'], now, actor)
     else:
         raise ActionError('新预排流程不支持此旧任务操作')
+    if check_plan:
+        daily.check_openings(eng.d, conflicts)
+    if planning and act in ('post', 'post_create'):
+        daily.sync_prestart(eng.d)
     F.tick(eng, now)
-    if act in {'arrive', 'depart', 'batch_check_in', 'resolve_exception'}:
-        if act != 'depart':
+    if act in S.CONFIRMATION_ACTIONS:
+        if act not in {'depart', 'rest_to_meal'}:
             eng.P[pid]['confirmationSequence'] = eng.P[pid].get('confirmationSequence', 0) + 1
         p = eng.P[pid]
         L, i = eng.find_post(pid)
@@ -687,11 +948,16 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
                    'sequence': p.get('confirmationSequence', 0),
                    'line': L['id'] if L else None, 'post': L['posts'][i]['name'] if L else None}
         task = result.pop('task', None)
+        route_adjustment = result.pop('route_adjustment', None)
+        if route_adjustment is not None:
+            receipt['route_adjustment'] = route_adjustment
         if task:
             receipt['task'] = {key: task[key] for key in (
-                'status', 'line', 'entryPost', 'kind', 'reason', 'pushes', 'instruction', 'instructionParts',
+                'status', 'line', 'entryPost', 'kind', 'reason', 'sortAt', 'participatingPosts',
+                'pushes', 'instruction', 'instructionParts',
                 'opening', 'shiftEndPosts', 'beforePosts', 'afterPosts',
-                'routes', 'departures', 'handoffChain', 'openingPosts') if key in task}
+                'routes', 'departures', 'handoffChain', 'openingPosts', 'routeChange',
+                'routeSignature', 'openingRoute', 'push7Route') if key in task}
         eng.d.setdefault('confirmations', {})[token] = receipt
         result['result'] = receipt
     eng.d['lastTick'] = now
@@ -713,7 +979,9 @@ def search_people(db, query):
     if not query:
         return []
     escaped = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    from app.v2_models import AdminGrant
     rows = (db.query(Employee.employee_no, Employee.name, Attraction.name.label('attraction'))
+            .filter(~Employee.id.in_(db.query(AdminGrant.employee_id)))
             .outerjoin(Attraction, Employee.attraction_id == Attraction.id)
             .filter(Employee.is_active.is_(True), or_(Employee.employee_no.like('%' + escaped + '%', escape='\\'),
                                                        Employee.name.like('%' + escaped + '%', escape='\\')))

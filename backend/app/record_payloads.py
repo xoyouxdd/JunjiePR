@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import json
 
 from app.deduction_policy import deduction_counts_for_score
 from app.file_types import is_previewable_image, preview_kind
 from app.recognition_policy import effective_recognition_credit
+from app.quarterly_efficiency_models import EFFICIENCY_SOURCE
 from app.services.audit import historical_material_uploaders
 from app.v2_models import DeductionFollowUp, DeductionRecord, Employee, RecognitionRecord, SickLeaveRecord, StoredFile
 from sqlalchemy.orm import Session
@@ -24,6 +26,7 @@ def recognition_payload(row: RecognitionRecord) -> dict:
     status_names = {"pending": "待复核", "confirmed": "已确认", "rejected": "不通过", "void": "已撤回"}
     attachment = row.attachments[0] if row.attachments else None
     attachment_file = attachment.file if attachment else None
+    efficiency = json.loads(row.scoring_policy_json or "{}") if row.source == EFFICIENCY_SOURCE else None
     return {
         "record_type": "recognition",
         "id": row.id,
@@ -66,7 +69,8 @@ def recognition_payload(row: RecognitionRecord) -> dict:
         "image_url": f"/api/files/{attachment.file_id}" if attachment else "",
         "image_is_previewable": is_previewable_image(attachment_file),
         "image_preview_kind": preview_kind(attachment_file),
-        "available_actions": ["withdraw"] if row.status != "void" else [],
+        "available_actions": ["withdraw"] if row.status != "void" and efficiency is None else [],
+        **({"efficiency_activity_points": efficiency} if efficiency is not None else {}),
     }
 
 
@@ -85,6 +89,7 @@ def deduction_payload(row: DeductionRecord, *, historical_uploader: str = "") ->
         "actual_points": float(row.points) if deduction_counts_for_score(row) else 0.0,
         "occurred_on": row.occurred_on,
         "incident_on": row.incident_on,
+        "deduction_month": row.deduction_month,
         "description": row.description,
         "submitter_id": row.submitter_id,
         "submitter_name": row.submitter_name,
@@ -118,6 +123,18 @@ def deduction_payload(row: DeductionRecord, *, historical_uploader: str = "") ->
     }
 
 
+def lead_statement_payload(payload):
+    state = payload.get("upgrade_state")
+    if state in {"pending", "awaiting_reviewer", "source_first", "source_second", "rejected"} or payload.get("upgrade_request_id"):
+        pending = state in {"pending", "awaiting_reviewer"} or payload["status"] in {"pending_upgrade", "awaiting_material"}
+        payload.update(upgrade_request_id=0, upgrade_role="", upgrade_state="",
+                       upgrade_state_name="已提交经理处理" if pending else "已处理", void_reason="")
+        payload["status_name"] = payload["upgrade_state_name"]
+        if not pending:
+            payload["available_actions"] = []
+    return payload
+
+
 def deduction_payloads(db: Session, rows: Sequence[DeductionRecord]) -> list[dict]:
     names = historical_material_uploaders(
         db, (row.id for row in rows if not (row.material_uploaded_by_name or "").strip())
@@ -129,6 +146,7 @@ def deduction_follow_up_payload(row: DeductionFollowUp) -> dict:
     status_names = {"pending": "待经理跟进", "issued": "已开具"}
     return {
         "record_type": "follow_up",
+        "supervisor_name": row.supervisor_name,
         "id": row.id,
         "employee_id": row.employee_id,
         "employee_no": row.employee_no,

@@ -309,6 +309,56 @@ async function main() {
       await page.waitForTimeout(650);
       assert.deepEqual(await page.evaluate(() => [window.fixtureTimerFired, window.fixtureCleanupFired]), [false, true]);
       assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/warehouse.js')));
+      assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/quarterly-efficiency.js')));
+      const months = new Map();
+      const defaultMonth = quarter => quarter.slice(0, 4) + '-' + String(Number(quarter.at(-1)) * 3).padStart(2, '0');
+      const efficiencyFile = {token:'synthetic', name:'已核对名单.xlsx', count:114, issues:[], uploader:'测试主管',
+        uploaded_at:'2026-12-02T10:46:00', reviewer:'测试主管', reviewed_at:'2026-12-02T10:46:00', posted:false};
+      await page.route('**/api/quarterly-efficiency/status?*', route => {
+        const quarter = new URL(route.request().url()).searchParams.get('quarter');
+        return route.fulfill({json:{month:months.get(quarter)??defaultMonth(quarter), batch:null,
+          files:{heat:efficiencyFile}, file_limit_mb:30}});
+      });
+      await page.route('**/api/quarterly-efficiency/month', route => {
+        assert.equal(route.request().method(), 'PUT');
+        const body = route.request().postDataJSON();
+        assert.equal(body.entry, 'frontline');
+        assert.equal(body.previous_month, defaultMonth(body.quarter));
+        assert.equal(body.month, '2026-11');
+        months.set(body.quarter, body.month);
+        return route.fulfill({json:{month:body.month}});
+      });
+      await page.evaluate(async () => {
+        const imports = JSON.parse(document.querySelector('script[type="importmap"]').textContent).imports;
+        const {state} = await import(imports['./static/js/app/state.js']);
+        const {render} = await import(imports['./static/js/app/context.js']);
+        const previousRole = state.me.role_code;
+        try {
+          state.me.role_code = 'GSM';
+          state.tab = 'quarterlyEfficiency';
+          await render();
+        } finally {
+          state.me.role_code = previousRole;
+        }
+      });
+      await page.getByRole('link', {name: '下载导入模板'}).waitFor();
+      const period = page.locator('[data-quarter]'), creditMonth = page.locator('[data-month]');
+      const savedQuarter = await period.inputValue(), savedYear = await page.locator('[data-year]').inputValue();
+      assert.equal(await creditMonth.inputValue(), defaultMonth(savedYear + '-Q' + savedQuarter));
+      await creditMonth.fill('2026-11');
+      await page.getByRole('button', {name:'保存月份'}).click();
+      await page.waitForFunction(() => document.querySelector('[data-month]')?.value === '2026-11' &&
+        document.querySelector('[data-slot="heat"]')?.textContent.includes('114 行 · 已核对'));
+      assert.equal(await period.inputValue(), savedQuarter);
+      await period.selectOption(savedQuarter === '1' ? '4' : '1');
+      await creditMonth.waitFor();
+      assert.notEqual(await creditMonth.inputValue(), '2026-11');
+      await period.selectOption(savedQuarter);
+      await creditMonth.waitFor();
+      assert.equal(await creditMonth.inputValue(), '2026-11');
+      await page.setViewportSize({width:390,height:844});
+      assert.equal(await page.locator('.quarterly-efficiency-period').evaluate(node => node.scrollWidth > node.clientWidth), false);
+      await page.setViewportSize({width:1280,height:900});
       await page.evaluate(async () => {
         const imports = JSON.parse(document.querySelector('script[type="importmap"]').textContent).imports;
         const {state} = await import(imports['./static/js/app/state.js']);
@@ -736,36 +786,128 @@ async function main() {
     await workPage.locator('[data-modal-input]').waitFor();
     await workPage.locator('[data-modal-cancel]').click();
     checks.push('month-close filter invalidates old actions, delayed reads and outdated confirmation');
-    await workPage.route('**/api/hr-monthly-reports/options',route=>route.fulfill({json:{attractions:[],templates:[{id:'formal',name:'正式',description:'合成模板'}],sections:[{id:'photos',name:'活动照片'}]}}));
-    await workPage.route('**/api/hr-monthly-reports/preview?*',route=>route.fulfill({json:{digest:'synthetic',report:{month:new URL(route.request().url()).searchParams.get('month'),attraction_id:null,scope_name:'合成范围',draft:true,organization_basis:'合成口径',summary:{employee_count:0,recognition_count:0,deduction_count:0,recognition_rate:null,recognition_score:0,deduction_score:0},warnings:[],circles:[],candidates:[],deductions:[],recognitions:[],issuers:[],groups:[],rankings:[]}}}));
+    await workPage.route('**/api/hr-monthly-reports/options',route=>route.fulfill({json:{default_mode:'brief',archives_supported:true,attractions:[{id:7,name:'合成景点圈'}],templates:[{id:'formal',name:'正式',description:'合成模板'}],sections:[{id:'photos',name:'活动照片'}]}}));
+    let redundantPreviews=0, latestArchive=1;
+    const reportPlans=[];
+    await workPage.route('**/api/hr-monthly-reports/preview?*',route=>{redundantPreviews++;return route.fulfill({status:500});});
+    await workPage.route('**/api/hr-monthly-reports/plan',route=>{
+      const config=route.request().postDataJSON();
+      reportPlans.push(config);
+      const isBrief=config.mode==='brief';
+      const archives=config.attraction_id===7 ? Array.from({length:latestArchive},(_,index)=>latestArchive-index) : [];
+      const archive_version=config.archive_version ?? archives[0] ?? null;
+      const report=isBrief?undefined:{month:config.month,attraction_id:config.attraction_id,scope_name:'合成范围',draft:!archive_version,archive_version,summary:{employee_count:23,recognition_count:0,deduction_count:0,recognition_score:0,deduction_score:0},warnings:[],circles:[],candidates:[],deductions:[],recognitions:[],issuers:[],groups:[],rankings:[]};
+      const pages=isBrief?Array.from({length:6},(_,i)=>({title:`合成简报 ${i+1}`,layout:'brief-cover'})):[{title:`合成封面 · ${report.summary.employee_count} 人`,text:{},photos:(config.photo_hashes||[]).map((_,index)=>index)}];
+      return route.fulfill({json:{digest:'synthetic-plan',skipped:[],pages,report,archive_version,archives,data_cutoff:`${config.month}-30`}});
+    });
     await workPage.evaluate(async()=>{const {state}=await import('./static/js/app/state.js');state.me.permissions.push('HR_MONTHLY_REPORT');const {renderTabs,gotoTab}=await import('./static/js/app/navigation.js');renderTabs();gotoTab('hrMonthlyReport');});
     await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.equal(await workPage.locator('#hrReportFilter [name=mode]').inputValue(),'brief');
+    assert.equal(await workPage.locator('#hrReportSlide option').count(),6);
+    assert.equal(await workPage.locator('.hr-report-sections').isVisible(),false);
+    await workPage.locator('#hrReportFilter [name=mode]').selectOption('detail');
+    await workPage.locator('#hrReportFilter [name=attraction_id]').selectOption('7');
+    await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.match(await workPage.locator('#hrReportPreview .hr-report-summary').textContent(),/计分人数23/);
+    assert.match(await workPage.locator('#hrReportPlan').textContent(),/合成封面 · 23 人/);
+    assert.equal(redundantPreviews,0,'Source detail must be returned with the slide plan');
+    const originalReportMonth=await workPage.locator('#hrReportFilter [name="month"]').inputValue();
+    await workPage.locator('#hrReportData > summary').click();
+    const sourceSection=workPage.locator('#hrReportPreview details').first();
+    await sourceSection.locator('summary').click();
     await workPage.locator('.report-materials > summary').click();
     await workPage.locator('#hrReportNotes').fill('合成月报说明保留验证');
-    await workPage.locator('#hrReportPhotos').setInputFiles({name:'synthetic.jpg',mimeType:'image/jpeg',buffer:Buffer.from('synthetic-photo')});
+    const photoBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGP8//8/AwwwwVl4OQCWbgMF7ZjH1AAAAABJRU5ErkJggg==','base64');
+    const photoHash=createHash('sha256').update(photoBytes).digest('hex');
+    await workPage.locator('#hrReportPhotos').setInputFiles({name:'synthetic.png',mimeType:'image/png',buffer:photoBytes});
+    await workPage.locator('#hrReportPhotoList li').waitFor();
+    await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.notEqual(await sourceSection.getAttribute('open'),null,'Refreshing the plan must preserve the open source section');
     await workPage.locator('.tabs-desktop [data-tab="actionCenter"]').click();
     await workPage.locator('[data-modal-cancel]').click();
     // Dismissal resolves before the CSS exit animation removes the layer.
     // Wait for that lifecycle to finish before testing another leave dialog.
     await workPage.locator('.modal-overlay').waitFor({state:'detached'});
     assert.equal(await workPage.locator('#hrReportNotes').inputValue(),'合成月报说明保留验证');
-    assert.equal(await workPage.locator('#hrReportPhotos').evaluate(input=>input.files.length),1);
-    let releaseExport;const exportGate=new Promise(resolve=>releaseExport=resolve);let exportRequests=0;
-    await workPage.route('**/api/export-tasks?target=**',async route=>{exportRequests++;await exportGate;await route.fulfill({status:500,json:{detail:'合成导出失败'}});});
+    assert.equal(await workPage.locator('#hrReportPhotoList li').count(),1);
+    let releaseExport;const exportGate=new Promise(resolve=>releaseExport=resolve);
+    let exportRequests=0, failedReport, retriedReport;
+    await workPage.route('**/api/export-tasks',route=>route.fulfill({json:{items:[retriedReport,failedReport].filter(Boolean)}}));
+    await workPage.route('**/api/export-tasks?target=**',async route=>{
+      exportRequests++;
+      const reportRecoveryId=new URL(route.request().url()).searchParams.get('report_recovery_id');
+      assert.match(reportRecoveryId,/^[a-f0-9]{32}$/);
+      assert(route.request().postData().includes(photoHash));
+      assert(route.request().postDataBuffer().includes(photoBytes));
+      await exportGate;
+      if(exportRequests===1)return route.fulfill({status:500,json:{detail:'合成任务提交失败'}});
+      if(exportRequests===2){
+        failedReport={id:'failed-hr-fixture',label:'HR月报',status:'failed',error:'合成照片指纹变化',report_recovery_id:reportRecoveryId};
+        return route.fulfill({status:202,json:failedReport});
+      }
+      retriedReport={id:'retried-hr-fixture',label:'HR月报',status:'queued',report_recovery_id:reportRecoveryId};
+      return route.fulfill({status:202,json:retriedReport});
+    });
     await workPage.locator('#hrReportExport').click();
     await workPage.locator('#hrReportFilter [name="month"]').fill('2026-04');
     await workPage.locator('#hrReportFilter [type="submit"]').click();
-    await workPage.locator('#hrReportPreview h3').filter({hasText:'2026-04'}).waitFor();
+    await workPage.locator('#hrReportPreview h3').filter({hasText:'2026-04'}).waitFor({state:'attached'});
     assert(await workPage.locator('#hrReportExport').isDisabled(),'A new preview must not unlock an active export');
     await workPage.evaluate(()=>document.getElementById('hrReportExport').onclick());
     assert.equal(exportRequests,1);
     releaseExport();await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.equal(await workPage.locator('#hrReportNotes').inputValue(),'','Switching months must not carry the old report notes');
+    assert.equal(await workPage.locator('#hrReportPhotoList li').count(),0,'Switching months must not carry the old report photos');
+    await workPage.locator('#hrReportRestoreExport').click();
+    await workPage.locator('[data-modal-confirm]').click();
+    await workPage.locator('.modal-overlay').waitFor({state:'detached'});
+    await workPage.locator('#hrReportPhotoList li').waitFor();
     assert.equal(await workPage.locator('#hrReportNotes').inputValue(),'合成月报说明保留验证');
-    assert.equal(await workPage.locator('#hrReportPhotos').evaluate(input=>input.files.length),1);
+    assert.equal(await workPage.locator('#hrReportFilter [name="month"]').inputValue(),originalReportMonth);
+    await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.equal(await workPage.locator('#hrReportFilter [name="archive_version"]').inputValue(),'1');
+    assert.deepEqual(reportPlans.at(-1).photo_hashes,[photoHash]);
+    await workPage.locator('#hrReportExport').click();
+    await workPage.locator('[data-export-recover="failed-hr-fixture"]').waitFor();
     await workPage.locator('.tabs-desktop [data-tab="actionCenter"]').click();
     await workPage.locator('[data-modal-confirm]').click();
     await workPage.locator('#hrReportFilter').waitFor({state:'detached'});
-    checks.push('monthly report draft leave protection, failure retains text/files, preview cannot unlock active export');
+    await workPage.locator('.modal-overlay').waitFor({state:'detached'});
+    await workPage.route('**/api/me',route=>route.fulfill({json:{...user,permissions:['HR_MONTHLY_REPORT']}}));
+    await workPage.reload();
+    await workPage.locator('.export-task-toggle').click();
+    await workPage.locator('[data-export-recover="failed-hr-fixture"]').click();
+    await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.equal(await workPage.locator('#hrReportNotes').inputValue(),'合成月报说明保留验证');
+    assert.equal(await workPage.locator('#hrReportFilter [name="attraction_id"]').inputValue(),'7');
+    assert.equal(await workPage.locator('#hrReportFilter [name="archive_version"]').inputValue(),'1');
+    assert.deepEqual(reportPlans.at(-1).photo_hashes,[photoHash]);
+    assert.equal(exportRequests,2,'Restoring a failed task must not submit another export');
+    await workPage.locator('#hrReportExport').click();
+    await workPage.getByText('月报已加入导出任务，可继续其他工作',{exact:true}).waitFor();
+    await workPage.locator('#hrReportRestoreExport').waitFor();
+    retriedReport={...retriedReport,status:'completed',download_url:'/api/export-tasks/retried-hr-fixture/file'};
+    await workPage.locator('[data-export-download="retried-hr-fixture"]').waitFor();
+    await workPage.locator('#hrReportRestoreExport').waitFor({state:'hidden'});
+    assert(await workPage.locator('[data-export-recover="failed-hr-fixture"]').isVisible(),'A different failed task must remain recoverable');
+    await workPage.locator('[data-export-close]').click();
+    const versionSelect=workPage.locator('#hrReportFilter [name="archive_version"]');
+    await versionSelect.selectOption('');
+    await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.equal(reportPlans.at(-1).archive_version,null);
+    await workPage.locator('#hrReportSaveDraft').click();
+    await workPage.getByText('已保存到本机 · 当前月份与景点圈',{exact:true}).waitFor();
+    latestArchive=2;
+    await workPage.goto(origin+'/?view=hrMonthlyReport');
+    await workPage.locator('#hrReportFilter [name="attraction_id"]').selectOption('7');
+    await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.equal(await versionSelect.inputValue(),'1');
+    assert.equal(reportPlans.at(-1).archive_version,1);
+    assert.equal(await workPage.locator('#hrReportNotes').inputValue(),'合成月报说明保留验证');
+    await versionSelect.selectOption('2');
+    await workPage.locator('#hrReportExport:not([disabled])').waitFor();
+    assert.equal(reportPlans.at(-1).archive_version,2);
+    checks.push('monthly report matches source and preview, recovers failed export and hides recovery on successful retry, and pins saved drafts');
     await workPage.close();
     checks.push('mobile scoped follow-up and HR month blockers show owner, history, pagination and no delegated handling');
 
@@ -893,7 +1035,7 @@ async function main() {
             announcementProgress({...base,receipt:{status:'suspended'}}),
           ];
         });
-        assert.deepEqual(progress,['待阅读','待培训','待签字','待确认','已完成','已撤下','历史版本','暂缓']);
+        assert.deepEqual(progress,['待阅读','待培训','待签字','待确认','已完成','已撤回','历史版本','暂缓']);
       }
       assert.deepEqual(errors,[]);if(mode!=='publisher')assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
       checks.push(`announcement training ${mode}: real module DOM flow`);await page.close();

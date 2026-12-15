@@ -35,6 +35,7 @@ function passwordResetScopeHint(){
   const role=state.me.role_code;
   if(role==='GSM')return '当前权限：可重置本人管理景点圈内的常规账号（CM、TR、TA主管、主管、TA GSM、GSM、AM、OM）；不能重置任何 HR 或系统管理员账号。';
   if(role==='HR_CIRCLE')return '当前权限：仅可重置所属景点圈内的 CM、TR、TA主管、主管账号；不能重置 GSM、TA GSM、AM、OM、HR 或系统管理员账号。';
+  if(role==='ADMIN')return '仅可重置管理范围内的普通员工密码。';
   if(role==='SYSTEM_ADMIN')return '当前权限：可重置所有常规账号（CM、TR、TA主管、主管、TA GSM、GSM、AM、OM）；景点圈 HR 请在“景点圈HR账号”中单独重置；不能在此处重置系统管理员账号。';
   if(['AM','OM'].includes(role))return '当前权限：可重置所有常规账号（CM、TR、TA主管、主管、TA GSM、GSM、AM、OM）；不能重置任何 HR 或系统管理员账号。';
   return '当前权限：可重置权限范围内的常规员工账号；HR 和系统管理员账号不在此入口处理。';
@@ -57,11 +58,13 @@ async function renderAccountReset(){
   form.onsubmit=async event=>{event.preventDefault();if(!target.value||newName.disabled)return;const name=newName.value.trim();if(!name){toast('请输入正确的中文姓名',true);newName.focus();return;}if(!await confirmModal('确认修改账号姓名',`<p>确认将所选账号的中文姓名修改为“${esc(name)}”吗？</p><p>员工号、登录账号和历史记录不会改变。</p>`,'确认修改'))return;try{const out=await api('/api/accounts/update-name',json('POST',{employee_id:Number(target.value),name}));toast(out.unchanged?'姓名未变化':'账号中文姓名已修改');keyword.value='';clearSelected();}catch(error){toast(error.message,true)}};
 }
 
+import {bindAdminAccounts} from './admin-accounts.js';
 async function renderCircleHrAccounts(resetResult=null){
   const request=beginViewRequest();
   const data=await api('/api/admin/circle-hr-accounts');
   if(!request.isCurrent())return;
   app.innerHTML=`<div class="section-gap"><section class="panel"><h2>景点圈HR账号</h2><p>最高管理员可查看账号状态并重置密码。系统不会显示已设置的原密码；重置后密码为登录账号后四位，首次登录必须修改。</p><div id="circleHrResetResult">${resetResult?`<div class="notice"><strong>${esc(resetResult.employee_name)}</strong> 重置密码：<code>${esc(resetResult.temporary_password)}</code><br>${esc(resetResult.message)}</div>`:''}</div><div class="table-wrap sticky-col"><table><thead><tr><th>账号</th><th>景点圈</th><th>账号状态</th><th>密码状态</th><th>最近登录</th><th>操作</th></tr></thead><tbody>${data.items.map(row=>`<tr><td>${esc(row.login_account)}<small>${esc(row.name)}</small></td><td>${esc(row.attraction_name)}</td><td>${row.account_enabled?'启用':'停用'}</td><td>${esc(row.password_status)}</td><td>${esc(row.last_login_at||'暂无')}</td><td>${row.employee_id?`<button type="button" class="warn" data-circle-hr-reset="${row.employee_id}" data-circle-hr-name="${esc(row.name)}">重置密码</button>`:'账号未生成'}</td></tr>`).join('')}</tbody></table></div></section></div>`;
+  bindAdminAccounts(request);
   app.querySelectorAll('[data-circle-hr-reset]').forEach(button=>button.onclick=async()=>{const confirmed=await confirmModal('重置景点圈HR密码',`<p>确认重置 ${esc(button.dataset.circleHrName)} 的密码吗？</p><p>原登录会话将立即失效，密码将重置为登录账号后四位。</p>`,'确认重置');if(!confirmed)return;try{const result=await api('/api/admin/circle-hr-accounts/'+button.dataset.circleHrReset+'/reset-password',{method:'POST'});toast('景点圈HR密码已重置');await request.refresh(renderCircleHrAccounts,result)}catch(error){toast(error.message,true)}});
 }
 

@@ -76,8 +76,8 @@ export async function renderWarehouse(root, context = {}) {
   const active = () => isCurrent() && shell.isConnected;
   const manager = () => Boolean(state?.permissions?.manage_warehouse);
   const hr = () => Boolean(state?.permissions?.manage_assignments);
-  const dispatch = () => Boolean(state?.permissions?.dispatch || manager());
-  const canRead = () => Boolean(dispatch() || hr());
+  const dispatch = () => Boolean(state?.permissions?.dispatch ?? manager());
+  const canRead = () => Boolean(dispatch() || hr() || state?.permissions?.read_inventory);
   const operator = () => state?.operator ?? {};
   const catalog = () => state?.items ?? state?.catalog ?? [];
   const locations = () => state?.positions ?? [];
@@ -167,7 +167,7 @@ export async function renderWarehouse(root, context = {}) {
     const outOfStock = items.filter(item => item.stock_level === 'empty');
     const layout = ['左侧','中间','右侧'].map(zone => `<div class="wh-rack-zone"><span>${zone}</span><ul class="wh-rack-list" aria-label="${zone}货架">${racks.filter(rack => rack.zone === zone).map(rack => rack.markup).join('')}</ul></div>`).join('');
     body.innerHTML = `<section class="wh-overview">
-      <div class="wh-overview-main"><h2>物资管理</h2>
+      <div class="wh-overview-main"><h2>物资管理</h2>${state.permissions?.export_inventory&&!manager()?`<a class="wh-button wh-export" href="${esc(portalPath('/api/warehouse/inventory/export.xlsx'))}" download>导出库存 Excel</a>`:''}
         <dl class="wh-overview-stats"><div><dt>物资种类</dt><dd>${fmt(items.length)}</dd></div>
           <div><dt>在用层位</dt><dd>${fmt(locationsInUse)} <span>/ ${fmt(locations().length)}</span></dd></div></dl>
       </div>
@@ -687,7 +687,7 @@ export async function renderWarehouse(root, context = {}) {
     const items = activeItems();
     const archived = catalog().filter(item => item.active === false);
     heading('物资档案与库存',`${fmt(items.length)} 种物资`,`<div class="wh-catalog-primary">
-      <a class="wh-button wh-export" href="${esc(portalPath('/api/warehouse/inventory/export.xlsx'))}" download><span aria-hidden="true">↓</span> 导出库存 Excel</a>
+      <a class="wh-button wh-export" ${state.permissions?.export_inventory===false?'hidden':''} href="${esc(portalPath('/api/warehouse/inventory/export.xlsx'))}" download><span aria-hidden="true">↓</span> 导出库存 Excel</a>
       ${button('盘点与校准','calibrate','','primary')}
     </div><div class="wh-catalog-utilities">${button('查收发记录','history')}${button('添加物资','new-item')}</div>`);
     const card = item => {

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.access_policy import scoped_hr_attraction_ids
 from app.date_utils import parse_score_month
 from app.month_rank_policy import monthly_ranks_enabled
-from app.role_constants import SCORED_BASE_CODES
+from app.role_constants import SCORED_BASE_CODES, LEADER_CODES
 from app.data_cache import PR_RANKING_CACHE_SECONDS, STATISTICS_CACHE_SECONDS, _pr_ranking_cache_lock, _pr_ranking_response_cache, _statistics_cache_lock, _statistics_response_cache
 from app.excel_export import append_supervisor_score_sheets, build_pr_rankings_workbook, build_statistics_workbook
 from app.excel_export_utils import STATISTICS_WORKBOOK_INTERRUPTED, content_disposition
@@ -291,7 +291,7 @@ def member_records(
     user: V2User = Depends(require_permissions("MEMBER_RECORDS")),
 ):
     member_ids = direct_member_ids(db, user.id, include_overseen=True)
-    return member_records_payload(db, member_ids, month, keyword, status, record_type)
+    return member_records_payload(db, member_ids, month, keyword, status, record_type, recognition_only=user.role.code in LEADER_CODES)
 
 
 @router.get("/member-score-summary")
@@ -306,8 +306,9 @@ def member_score_summary(
     member_ids = direct_member_ids(db, user.id, include_overseen=True, include_archived=month < current_month)
     # The identity badge counts current direct members, independent of the search and selected month.
     member_count = len(direct_member_ids(db, user.id, include_archived=False))
-    summary = member_score_summary_payload(db, month, member_ids, keyword, score_loader=employee_month_scores)
-    return {**summary, "member_count": member_count}
+    recognition_only = user.role.code in LEADER_CODES
+    summary = member_score_summary_payload(db, month, member_ids, keyword, score_loader=employee_month_scores, recognition_only=recognition_only)
+    return {**summary, "member_count": member_count, **({"recognition_only": True} if recognition_only else {})}
 
 
 @router.get("/pr-rankings")
@@ -322,13 +323,18 @@ def pr_rankings(
     page: int = 1,
     page_size: int = 20,
     population: str = "frontline",
+    supervisor_details_for: Annotated[int | None, Query(gt=0)] = None,
     db: Session = Depends(get_db),
     user: V2User = Depends(current_user),
 ):
     attraction_id = pr_ranking_scope(db, user, attraction_id, population, category)
     page = max(1, page)
     page_size = min(max(10, page_size), 100)
-    cache_key = (user.id, tuple(sorted(user.role_codes)), start_date, end_date, category, subtype_id, sort_by, keyword.strip(), page, page_size, attraction_id, population)
+    if supervisor_details_for is not None:
+        return pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by, keyword,
+                                  page, page_size, attraction_id, population,
+                                  supervisor_details_for=supervisor_details_for)
+    cache_key = (user.id, tuple(sorted(user.role_codes)), user.admin_revision, start_date, end_date, category, subtype_id, sort_by, keyword.strip(), page, page_size, attraction_id, population)
     with _pr_ranking_cache_lock:
         now = monotonic()
         cached = _pr_ranking_response_cache.get(cache_key)
@@ -353,7 +359,7 @@ def export_pr_rankings_route(
 
 
 def require_rankings_export(user: V2User) -> None:
-    if user.role.code not in {"GSM", "AM", "OM", "HR_CIRCLE"}:
+    if user.role.code not in {"GSM", "AM", "OM", "HR_CIRCLE"} and not user.delegated("rank_export"):
         raise HTTPException(403, "当前角色仅支持查询PR排名，不能导出景点圈数据")
 
 
@@ -393,7 +399,9 @@ def export_pr_rankings(
 
 @router.get("/statistics")
 def statistics(month: str, attraction_id: int | None = None, keyword: str | None = None, title: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("DATA_VIEW", "DATA_EXPORT")), issuer_keyword: str = "", issuer_population: str = "frontline"):
-    cache_key = (user.id, tuple(sorted(user.role_codes)), month, attraction_id, (keyword or "").strip(), (title or "").strip().upper(), issuer_keyword.strip(), issuer_population)
+    from app.services.recognition_rates import RECOGNITION_RATE_VIEW_ROLES, monthly_recognition_rates
+
+    cache_key = (user.id, tuple(sorted(user.role_codes)), user.admin_revision, month, attraction_id, (keyword or "").strip(), (title or "").strip().upper(), issuer_keyword.strip(), issuer_population)
     with _statistics_cache_lock:
         now = monotonic()
         cached = _statistics_response_cache.get(cache_key)
@@ -401,6 +409,8 @@ def statistics(month: str, attraction_id: int | None = None, keyword: str | None
             content = cached[1]
         else:
             payload = statistics_payload(db, month, attraction_id, keyword, title, user, issuer_keyword=issuer_keyword, issuer_population=issuer_population)
+            if user.role.code in RECOGNITION_RATE_VIEW_ROLES:
+                payload["recognition_rates"] = monthly_recognition_rates(db, month)
             content = json.dumps(
                 payload,
                 ensure_ascii=False,
@@ -421,7 +431,7 @@ def statistics_trend_payload(db: Session, end_month: str, months: int, attractio
 
 @router.get("/statistics/trend")
 def statistics_trend(month: str, months: int = TREND_DEFAULT_MONTHS, attraction_id: int | None = None, title: str | None = None, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("DATA_VIEW", "DATA_EXPORT"))):
-    cache_key = ("trend", user.id, tuple(sorted(user.role_codes)), month, months, attraction_id, (title or "").strip().upper())
+    cache_key = ("trend", user.id, tuple(sorted(user.role_codes)), user.admin_revision, month, months, attraction_id, (title or "").strip().upper())
     with _statistics_cache_lock:
         now = monotonic()
         cached = _statistics_response_cache.get(cache_key)
@@ -537,6 +547,7 @@ def statistics_export_preview(
     return {
         "employee_count": data["summary"]["employee_count"],
         "loa_count": len(data["loa_rows"]),
+        "archive_count": data["archive_count"],
         "has_supervisor_sheets": _statistics_export_has_supervisor_sheets(data["title"], keyword),
     }
 

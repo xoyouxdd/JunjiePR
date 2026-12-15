@@ -15,7 +15,19 @@ async function freePort(){const socket=net.createServer();await new Promise(r=>s
  try{
   let ready=false;for(let i=0;i<125;i++){try{const r=await fetch(base+'/health');if(r.ok){ready=true;break;}}catch{}if(service.exitCode!==null)throw Error('Fixture startup failed: '+log);await sleep(200);}assert(ready,'Fixture startup timeout: '+log);
   browser=await chromium.launch({channel:'msedge',headless:true});const errors=[],apiErrors=[];
-  async function login(account){const context=await browser.newContext({viewport:{width:1280,height:1000}});const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('response',r=>{if(r.url().includes('/api/')&&r.status()>=500)apiErrors.push(r.url());});await page.goto(base+'/login');await page.locator('[name=employee_no]').fill(account);await page.locator('[name=password]').fill(password);await page.locator('#loginForm button[type=submit]').click();await page.waitForURL(base+'/');await page.locator('[data-announcement-close]').waitFor();await page.waitForFunction(()=>!document.querySelector('[data-announcement-close]').disabled);await page.locator('[data-announcement-close]').click();return{context,page};}
+  async function login(account){const context=await browser.newContext({viewport:{width:1280,height:1000}});const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('response',r=>{if(r.url().includes('/api/')&&r.status()>=500)apiErrors.push(r.url());});await page.goto(base+'/login');await page.locator('[name=employee_no]').fill(account);await page.locator('[name=password]').fill(password);await page.locator('#loginForm button[type=submit]').click();await page.waitForURL(base+'/');
+    await page.locator('#appearanceBtn[data-avatar-settings]').waitFor();
+    const response=await context.request.get(base+'/api/changelog/announcement');
+    assert(response.ok(),await response.text());
+    const release=await response.json();
+    if(release.release&&!release.read){
+      const button=page.locator('[data-announcement-close]');
+      await button.waitFor();
+      await page.waitForFunction(()=>!document.querySelector('[data-announcement-close]').disabled);
+      await button.click();
+      await button.waitFor({state:'detached'});
+    }
+    return{context,page};}
   async function openHomeAvatar(page){
     const profile=page.locator('.personal-profile-details');
     assert(!await profile.evaluate(el=>el.open));

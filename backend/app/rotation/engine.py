@@ -4,10 +4,13 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
+from random import shuffle
 from uuid import uuid4
 
 from app.rotation.roster import classify, fmt, hm
+from app.rotation.opening_op import STARTS as OP_STARTS
 
 MIN_MEAL_SHIFT_MINUTES = 390
 
@@ -248,25 +251,50 @@ def push7_rank(history, pid):
     return tuple(history.get(pid, (0, '', 0)))
 
 
-def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, push7_history):
-    """根据周班表生成当天初始轮岗草稿。
+def opening_crew_candidate(person, opening):
+    return (person['role'] == 'rotation' and not person.get('initialPool') and not person.get('manualPaused')
+            and opening - 60 < person['start'] <= opening and person['end'] > opening
+            and (not person.get('absences') or not any(a['start'] <= opening < a['end'] for a in person['absences'])))
 
-    duty_counts: {pid: {'push7': n, 'lost': n}} 本周已做次数
-    week_minutes: {pid: {line: minutes}} 本周各线累计
-    push7_history: 使用实际完成记录。
-    """
+
+def crew_rank(person, lid, week_minutes):
+    return (week_minutes.get(person['pid'], {}).get(lid, 0), -(person['end'] - person['start']), person['name'])
+
+
+def seven_crew_candidate(person):
+    return person['start'] == 420 and opening_crew_candidate(person, 420)
+
+
+def roster_people(date, roster, open_at, only=None):
     cells = roster['days'].get(date)
     if cells is None:
         raise ActionError('名单里没有 %s 这一天' % date)
-    S = settings
-    open_at = _m(S['lineOpenAt'])
     persons, off = {}, []
-    for pid, cell in cells.items():
-        info = classify(cell)
+    overrides = roster.get('weekly') or {}
+    selected = cells.items() if only is None else ((pid, cells[pid]) for pid in only if pid in cells)
+    for pid, cell in selected:
+        weekly = overrides.get(pid)
+        info = classify(weekly['shift'] if weekly else cell)
+        mark = weekly['mark'] if weekly else None
+        if mark and 'start' in info:
+            info.update(kind='rotation')
+            if mark == '出圈' and weekly.get('from'):
+                begin = _m(weekly['from'])
+                finish = _m(weekly['until']) if weekly.get('until') else info['end']
+                if finish <= begin:
+                    finish += 1440
+                info['absences'] = [*info.get('absences', []),
+                                    {'start': begin, 'end': finish, 'label': weekly['reason']}]
+            else:
+                info['initialPool'] = 'away'
+        elif mark:
+            info['label'] = weekly.get('reason') or mark
         base = roster['people'].get(pid, {'name': pid, 'type': '', 'mark': ''})
         if info['kind'] == 'off':
             if info.get('label'):
                 entry = {'pid': pid, 'name': base['name'], 'label': info['label']}
+                if mark:
+                    entry.update(weeklyMark=weekly['reason'] or mark, weeklyShift=weekly['shift'])
                 if 'start' in info:
                     entry.update(start=info['start'], end=info['end'])
                 off.append(entry)
@@ -278,6 +306,57 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
             'role': 'rotation' if info['kind'] == 'rotation' else 'excluded',
             'label': info.get('label', ''),
         }
+        p = persons[pid]
+        if mark:
+            p['weeklyMark'] = weekly['reason'] or mark
+            if info.get('initialPool'):
+                p['initialPool'] = 'away'
+        if p['role'] == 'rotation' and not p.get('initialPool') and p['start'] in OP_STARTS:
+            p['role'] = 'op'
+    return persons, off
+
+
+def opening_crew_plan(lines, seven, candidates):
+    """Spread shift lengths across lines, in ascending order within each line."""
+    slots = {}
+    for line in lines:
+        if line['standby']:
+            continue
+        lid = line['id']
+        open_posts = [(i, post) for i, post in enumerate(line['posts'])
+                      if not post.get('openAt') and not post.get('draftClosed') and f'{lid}#{i}' not in seven]
+        for rank, (i, post) in enumerate(open_posts):
+            slots[f'{lid}#{i}'] = (lid, rank, post['name'])
+
+    # Fill each line's upper seats first, including when the opening crew is short.
+    seat_order = list(slots)
+    shuffle(seat_order)
+    seat_order.sort(key=lambda key: slots[key][1])
+    staffed = seat_order[:len(candidates)]
+    counts = Counter(slots[key][0] for key in staffed)
+
+    # Compare positions relative to the staffed size of their line. A shorter line
+    # needs the same spread of shift lengths as a longer one.
+    staffed.sort(key=lambda key: (slots[key][1] + .5) / counts[slots[key][0]])
+    # Seat shorter shifts first when oversubscribed, shuffling people of equal length.
+    people = list(candidates)
+    shuffle(people)
+    people.sort(key=lambda p: p['end'] - p['start'])
+    assigned = {key: person['pid'] for key, person in zip(staffed, people)}
+    crew = {key: assigned[key] for key in slots if key in assigned}
+    missing = [f'{lid} {name}' for key, (lid, _, name) in slots.items() if key not in assigned]
+    return crew, missing
+
+
+def build_draft(date, roster, config, settings, duty_counts, *, push7_history):
+    """根据周班表生成当天初始轮岗草稿。
+
+    duty_counts: {pid: {'push7': n, 'lost': n}} 本周已做次数
+    push7_history: 使用实际完成记录。
+    """
+    S = settings
+    open_at = _m(S['lineOpenAt'])
+    persons, off = roster_people(date, roster, open_at)
     lines = []
     early_priorities = seven_post_priorities(config['lines'])
     for L in config['lines']:
@@ -289,14 +368,11 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
                            **({'draftClosed': True} if x.get('draftClosed') else {}))
                       for x in L['posts']],
         })
-    rot = [p for p in persons.values() if p['role'] == 'rotation']
+    rot = [p for p in persons.values() if p['role'] == 'rotation' and not p.get('initialPool')]
     alerts = []
-    # OP：早于开园岗位 1 小时以上上班的人
-    for p in rot:
-        if p['start'] <= open_at - 60:
-            p['role'] = 'op'
+    # OP staff have already been classified while reading the roster.
     # 07:00 班按岗位优先级和开放情况依次预排。
-    sevens = sorted([p for p in rot if p['role'] == 'rotation' and p['start'] == 420],
+    sevens = sorted([p for p in rot if seven_crew_candidate(p)],
                     key=lambda p: (-(p['end'] - p['start']), p['name']))
     seven_posts = open_seven_slots(lines)
     refresh_seven_configuration_alert(alerts, seven_posts, len(sevens), early_priorities)
@@ -319,28 +395,10 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
     lost = [p['pid'] for p in lates[:S['lostCount']]]
     # 开园岗位：07:15 班次填满 07:15 开放的非 7 点岗位
     seated7 = set(seven.values())
-    crew_pool = [p for p in rot if p['role'] == 'rotation' and open_at - 60 < p['start'] <= open_at
+    crew_pool = [p for p in rot if opening_crew_candidate(p, open_at)
                  and p['pid'] not in push7 and p['pid'] not in seated7
                  and not (early_priorities is SEVEN_1126_PRIORITY and p['start'] == 420)]
-    crew_pool.sort(key=lambda p: (-(p['end'] - p['start']), p['name']))
-    crew = {}
-    slots = [(L['id'], i) for L in lines if not L['standby'] for i, post in enumerate(L['posts'])
-             if not post.get('openAt') and not post.get('draftClosed') and '%s#%d' % (L['id'], i) not in seven]
-    used = set()
-    missing = []
-    for lid, i in slots:
-        best, bscore = None, None
-        for p in crew_pool:
-            if p['pid'] in used:
-                continue
-            sc = week_minutes.get(p['pid'], {}).get(lid, 0)
-            if bscore is None or sc < bscore:
-                best, bscore = p, sc
-        if best is None:
-            missing.append('%s %s' % (lid, lines_post_name(lines, lid, i)))
-            continue
-        used.add(best['pid'])
-        crew['%s#%d' % (lid, i)] = best['pid']
+    crew, missing = opening_crew_plan(lines, seven, crew_pool)
     if missing:
         alerts.append('开园班次人数不足，%d 个开园岗位没有人：%s' % (len(missing), '、'.join(missing)))
     hours = (roster.get('hours') or {}).get(date) or {}
@@ -351,13 +409,6 @@ def build_draft(date, roster, config, settings, duty_counts, week_minutes, *, pu
         'plan': {'seven': seven, 'push7': push7, 'lost': lost, 'crew': crew},
         'draftAlerts': alerts,
     }
-
-
-def lines_post_name(lines, lid, i):
-    for L in lines:
-        if L['id'] == lid:
-            return L['posts'][i]['name']
-    return '?'
 
 
 # ---------------------------------------------------------------- 运行引擎
@@ -477,6 +528,17 @@ class Engine:
             return a['start'], 'out', a
         return p['end'], 'off', None
 
+    def scheduled_exit(self, p, at):
+        """Direct roster activities start on time. Other fixed exits allow relief in advance."""
+        if not p.get('absences') or at >= p['end']:
+            return None
+        absence = self.next_absence(p, at)
+        if absence:
+            lead = 0 if absence.get('direct') else self.S['offLead']
+            if at >= absence['start'] - lead:
+                return absence
+        return None
+
     def can_board(self, p, arrival, now):
         """按下班、出圈限制及已开始的餐休判断能否上岗。"""
         t, kind, _ = self.leave_at(p, now)
@@ -511,15 +573,9 @@ class Engine:
                 x['opened'] = not x.get('openAt')
                 x['manual'] = bool(x.get('draftClosed'))
         for p in self.P.values():
-            p.update(state='notyet', assign=None, visited=[], ate=False, flags=[],
-                     line=None, lineStart=None, continuousStart=None, entrySortAt=None, readyAt=None, breakKind=None, breakStart=None,
-                     walkbackSince=None, arriveAt=None, away=None, after=None, lastLine=None,
-                     push7done=False, departedAt=None, downReason=None, walkBack=None, arriveAnchor=None,
-                     readySince=None)
+            self.initialize_participant(p)
             for a in p.get('absences', []):
                 a.pop('done', None)
-            if p['role'] == 'excluded':
-                p['state'] = 'excluded'
             if p['pid'] in d['plan']['lost']:
                 p['flags'].append('送失物')
         self.h.log('publish', actor, None, None, None, {'plan': d['plan']})
@@ -530,6 +586,13 @@ class Engine:
                     if x['open']:
                         x['occ'] = pid
         self.tick(now)
+
+    @staticmethod
+    def initialize_participant(p):
+        p.update(state='excluded' if p['role']=='excluded' else 'notyet', assign=None, visited=[], ate=False, flags=[],
+                 line=None, lineStart=None, continuousStart=None, entrySortAt=None, readyAt=None, breakKind=None, breakStart=None,
+                 walkbackSince=None, arriveAt=None, away=None, after=None, lastLine=None,
+                 push7done=False, departedAt=None, downReason=None, walkBack=None, arriveAnchor=None, readySince=None)
 
     def tick(self, now):
         from app.rotation.forecast import tick
@@ -680,6 +743,10 @@ class Engine:
     def meal_eligible(self, p):
         return p['end'] - p['start'] > max(MIN_MEAL_SHIFT_MINUTES, self.S['mealThreshold'])
 
+    def can_mark_unclaimed_meal(self, p):
+        return (p['state'] in ('onpost', 'pending', 'op', 'walkback', 'rest', 'ready', 'exception')
+                and not p.get('ate') and self.meal_eligible(p))
+
     def meal_deadline(self, p):
         return p['end']
 
@@ -734,6 +801,7 @@ class Engine:
             raise ActionError('目标线路未启用')
         plan = self.d['plan']
         previous = daily.seven_relief_slots(self.d)
+        conflicts = daily.opening_conflicts(self.d)
         source = next((k for group in ('crew', 'seven') for k, value in plan[group].items() if value == pid), None)
         if source == key:
             return
@@ -746,8 +814,11 @@ class Engine:
         plan[kind][key] = pid
         if target and source:
             plan[source_kind][source] = target
+        daily.restore_planned_person(self.d, pid)
+        if target and source:
+            daily.restore_planned_person(self.d, target)
         daily.normalize_seven_assignments(self.d, previous)
-        daily.validate_plan(self.d)
+        daily.validate_plan(self.d, conflicts)
         assigned = set(plan['crew'].values()) | set(plan['seven'].values())
         plan['push7'] = [value for value in plan['push7'] if value not in assigned]
         for changed in [key] + ([source] if source else []):
@@ -767,7 +838,9 @@ class Engine:
             return
         if swap_mode not in (None,'posts','with_people'):
             raise ActionError('请选择只交换岗位或岗位和人员一起交换')
-        if any(x.get('hold') or x.get('mode101') for x in L['posts'][min(i,target_i):max(i,target_i)+1]):
+        span = L['posts'][min(i,target_i):max(i,target_i)+1]
+        touched = (span[0], span[-1]) if swap_mode else span
+        if any(x.get('hold') or x.get('draftHold') for x in touched) or any(x.get('mode101') for x in span):
             raise ActionError('涉及定岗岗位，请先取消定岗')
         if swap_mode=='posts':
             self._swap_post_configs(L, i, L, target_i, now)
@@ -795,7 +868,7 @@ class Engine:
         R, target_i, right = self.post(target_lid, target_i)
         if mode not in ('posts', 'with_people'):
             raise ActionError('跨线交换请选择只交换岗位或岗位和人员一起交换')
-        if left.get('hold') or right.get('hold') or left.get('mode101') or right.get('mode101'):
+        if any(p.get('hold') or p.get('draftHold') or p.get('mode101') for p in (left, right)):
             raise ActionError('涉及定岗岗位，请先取消定岗')
         for line, index, incoming in ((L, i, right), (R, target_i, left)):
             if any(j != index and x['name'] == incoming['name'] for j, x in enumerate(line['posts'])):
@@ -828,10 +901,11 @@ class Engine:
     def _swap_post_configs(self, left_line, i, right_line, j, now):
         from app.rotation import daily as D
         left, right = left_line['posts'][i], right_line['posts'][j]
-        if left.get('open') != right.get('open') and (left.get('occ') or right.get('occ')):
+        planning = self.d['status'] == 'draft' or D.prestart(self.d, now)
+        if not planning and left.get('open') != right.get('open') and (left.get('occ') or right.get('occ')):
             raise ActionError('有人员时不能只交换开放状态不同的岗位')
         seven_order_changes = (left.get('seven') or 0) != (right.get('seven') or 0)
-        reclassify = seven_order_changes and D.prestart(self.d, now)
+        reclassify = seven_order_changes and planning
         previous_reliefs = D.seven_relief_slots(self.d) if reclassify else None
         plan = self.d['plan']
         if seven_order_changes and not reclassify and 'push7Targets' not in plan:
@@ -854,7 +928,10 @@ class Engine:
             # A relief follows its early worker. A post-only swap does not move that worker.
             plan.setdefault('push7Targets', {})
             D.normalize_seven_assignments(self.d, previous_reliefs)
+        if planning:
             D.validate_plan(self.d)
+            if self.d['status'] == 'live':
+                D.sync_prestart(self.d)
 
     def act_line(self, lid, active, now, actor):
         from app.rotation import daily

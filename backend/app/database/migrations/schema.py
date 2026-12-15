@@ -4,6 +4,25 @@ from __future__ import annotations
 from sqlalchemy import text
 
 
+def ensure_score_exclusion_period_type(db) -> None:
+    columns = {row[1] for row in db.execute(text("PRAGMA table_info(employee_loa_periods)"))}
+    if columns and "period_type" not in columns:
+        db.execute(text("ALTER TABLE employee_loa_periods ADD COLUMN period_type VARCHAR(3) NOT NULL DEFAULT 'LOA'"))
+
+
+def separate_sta_periods(db) -> None:
+    columns = ("id, employee_id, starts_on, ends_on, status, note, created_by, created_by_name, "
+               "created_at, ended_by, ended_by_name, ended_at")
+    db.execute(text(f"INSERT INTO employee_sta_periods ({columns}) "
+                    f"SELECT {columns} FROM employee_loa_periods WHERE period_type = 'STA'"))
+    db.execute(text("""
+        UPDATE audit_logs SET entity_type = 'employee_sta_period'
+        WHERE entity_type = 'employee_loa_period'
+          AND entity_id IN (SELECT CAST(id AS TEXT) FROM employee_loa_periods WHERE period_type = 'STA')
+    """))
+    db.execute(text("DELETE FROM employee_loa_periods WHERE period_type = 'STA'"))
+
+
 def ensure_activity_template_key(db) -> None:
     columns = {row[1] for row in db.execute(text('PRAGMA table_info(activities)'))}
     if columns and 'template_key' not in columns:

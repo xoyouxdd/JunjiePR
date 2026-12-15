@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, date
+from threading import Barrier, Event
 
 os.environ['RECOGNITION_V2_DATA_DIR'] = tempfile.mkdtemp(prefix='fz-video-test-')
 os.environ['RECOGNITION_ENABLE_TEST_ACCOUNTS'] = '1'
@@ -20,6 +22,8 @@ from app.database.connection import SessionLocal
 from app.v2_models import Employee, EmployeeActingDuty, AuditLog, Attraction, UserAccount, AnnouncementGrant
 from app.video_models import LearningVideo, VideoCircle, VideoAudiencePolicy, VideoPlayback, VideoJob, VideoProgress
 from app import video_media as media
+from app.routers import video_learning
+from app.services.video_playback_slots import PlaybackSlots
 from app.video_worker import run_one, cleanup
 
 BASE = '/api/video-learning'
@@ -35,6 +39,11 @@ def login(client, account='SUPTEST01'):
 def client():
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def isolated_playback_slots(monkeypatch):
+    monkeypatch.setattr(video_learning, 'playback_slots', PlaybackSlots())
 
 
 @pytest.fixture(scope='module')
@@ -108,6 +117,125 @@ def test_resumable_chunks_no_loss_and_cancel(client,clip,monkeypatch):
     assert client.get(url).status_code==404
 
 
+def test_video_upload_wait_does_not_block_health_and_missing_part_can_resume(client, clip, monkeypatch):
+    login(client)
+    body = config(client, clip, title='磁盘等待与分片恢复')
+    task = client.post(BASE+'/uploads', json=body).json()
+    url = BASE+'/uploads/'+task['upload_id']
+    writing = Event()
+    write = video_learning.write_upload_chunk
+
+    def signal_write(*args):
+        writing.set()
+        return write(*args)
+
+    monkeypatch.setattr(video_learning, 'write_upload_chunk', signal_write)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with media.UPLOAD_LOCK:
+            upload_request = pool.submit(client.put, url, params={'offset': 0}, content=clip)
+            assert writing.wait(timeout=5)
+            health = pool.submit(client.get, '/health')
+            assert health.result(timeout=5).status_code == 200
+            assert not upload_request.done()
+        assert upload_request.result(timeout=5).json()['offset'] == len(clip)
+    part = media.VIDEO_DIR / 'uploads' / (task['upload_id']+'.part')
+    part.unlink()
+    assert client.post(url+'/finish').status_code == 409
+    assert client.put(url, params={'offset': 0}, content=clip).status_code == 409
+    assert client.post(BASE+'/uploads', json=body).json()['offset'] == 0
+    assert client.put(url, params={'offset': 0}, content=clip).status_code == 200
+    finished = client.post(url+'/finish')
+    assert finished.status_code == 200, finished.text
+    assert client.post(url+'/finish').json() == finished.json()
+    assert not part.exists() and not part.with_suffix('.staged').exists()
+
+
+def test_concurrent_video_preparation_and_first_progress_are_idempotent(client, clip, monkeypatch):
+    video_id = ready(client, clip, '首播队列与进度并发')
+    assert client.post(BASE+f'/videos/{video_id}/cover', json={'second': 1, 'title': '自选封面'}).status_code == 200
+    assert run_one()
+    cover = media.video_dir(video_id) / 'cover.jpg'
+    original_cover = cover.read_bytes()
+    assert client.post(BASE+f'/videos/{video_id}/publish').status_code == 200
+    login(client,'TRTEST01')
+    token = grant(client, video_id)
+    url = BASE+f'/videos/{video_id}'
+    shared_path = media.shared_path
+    monkeypatch.setattr(media, 'shared_path',
+                        lambda video, quality: None if video.id == video_id else shared_path(video, quality))
+
+    def concurrent_requests(request):
+        barrier = Barrier(4)
+
+        def send(_):
+            barrier.wait(timeout=5)
+            return request()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(send, range(4)))
+        assert all(response.status_code == 200 for response in responses), [response.text for response in responses]
+
+    concurrent_requests(lambda: client.post(url+'/playback', params={'token': token}))
+    concurrent_requests(lambda: client.put(url+'/progress', params={'token': token}, json={'position': 1}))
+    with SessionLocal() as db:
+        assert db.query(VideoJob).filter_by(video_id=video_id,kind='shared',status='queued').count() == 1
+        assert db.query(VideoProgress).filter_by(video_id=video_id,position=1).count() == 1
+    assert run_one()
+    assert cover.read_bytes() == original_cover
+    assert client.get(url).json()['cover_second'] == 1
+
+
+def test_playback_slots_apply_across_videos_and_preserve_queue_order(client, clip):
+    first = ready(client, clip, '共用播放名额一')
+    assert client.post(BASE+f'/videos/{first}/publish').status_code == 200
+    second = ready(client, clip, '共用播放名额二')
+    assert client.post(BASE+f'/videos/{second}/publish').status_code == 200
+
+    def params(video_id):
+        return {'token': grant(client, video_id)}
+
+    first_path = BASE+f'/videos/{first}'
+    second_path = BASE+f'/videos/{second}'
+    admitted = [params(first) for _ in range(5)]
+    for ticket in admitted:
+        assert client.post(first_path+'/playback', params=ticket).json()['status'] == 'ready'
+
+    first_waiter, second_waiter = params(second), params(second)
+    assert client.post(second_path+'/playback', params=first_waiter).json()['position'] == 1
+    assert client.post(second_path+'/playback', params=second_waiter).json()['position'] == 2
+    assert client.get(second_path+'/stream', params=second_waiter).status_code == 429
+    assert client.get(second_path+'/authorize', params={**second_waiter,'check_only':True}).json() == {'version': 1}
+    assert client.get(second_path+'/authorize', params=second_waiter).status_code == 429
+    assert client.get(BASE+'/videos').status_code == 200
+
+    with TestClient(app) as other:
+        login(other,'TRTEST01')
+        assert other.delete(first_path+'/playback', params=admitted[0]).status_code == 403
+    assert client.get(second_path+'/playback', params=first_waiter).json()['status'] == 'waiting_for_slot'
+    assert client.delete(first_path+'/playback', params=admitted[0]).status_code == 200
+    assert client.get(first_path+'/playback', params=admitted[0]).json()['status'] == 'cancelled'
+    assert client.get(second_path+'/playback', params=second_waiter).json()['status'] == 'waiting_for_slot'
+    assert client.get(second_path+'/playback', params=first_waiter).json()['status'] == 'ready'
+    assert client.get(second_path+'/stream', params=first_waiter, headers={'Range':'bytes=0-99'}).status_code == 206
+    assert client.delete(second_path+'/playback', params=second_waiter).status_code == 200
+    assert client.get(second_path+'/playback', params=second_waiter).json()['status'] == 'cancelled'
+
+
+def test_playback_slot_timeouts_and_release_are_independent_of_video_grants():
+    now = [0]
+    slots = PlaybackSlots(limit=1,lease_seconds=10,wait_seconds=3,clock=lambda:now[0])
+    assert slots.request('viewer',wait=True) == 0
+    assert slots.request('abandoned',wait=True) == 1
+    now[0] = 4
+    assert slots.request('new',wait=True) == 1
+    now[0] = 11
+    assert slots.request('new',wait=True) == 0
+    slots.release('new',close=False)
+    assert slots.request('new',wait=True) == 0
+    slots.release('new')
+    assert slots.request('new',wait=True) is None
+
+
 def test_real_compression_cover_publish_and_watermarked_range(client,clip):
     video_id=ready(client,clip,'真实压缩水印验收')
     row=client.get(BASE+f'/videos/{video_id}').json()
@@ -170,6 +298,7 @@ def test_version_replacement_preserves_old_history_and_resets_progress(client,cl
     old=ready(client,clip,'旧版示范');client.post(BASE+f'/videos/{old}/publish')
     login(client,'TRTEST01');token=grant(client,old)
     client.put(BASE+f'/videos/{old}/progress',params={'token':token},json={'position':1})
+    assert client.put(BASE+f'/videos/{old}/engagement/saved', json={'active': True}).json()['saved']
     login(client);new=upload(client,clip,title='新版示范',replaces_id=old)
     while run_one(): pass
     assert client.post(BASE+f'/videos/{new}/publish').status_code==200
@@ -177,6 +306,8 @@ def test_version_replacement_preserves_old_history_and_resets_progress(client,cl
     assert client.get(BASE+f'/videos/{old}').status_code==404
     newrow=client.get(BASE+f'/videos/{new}').json()
     assert newrow['version']==2 and newrow['position']==0
+    assert newrow['engagement'] == {'like_count': 0, 'save_count': 0, 'liked': False, 'saved': False}
+    assert client.get(BASE+'/videos', params={'saved': True, 'keyword': '版示范'}).json()['total'] == 0
     with SessionLocal() as db:
         assert db.query(VideoProgress).filter_by(video_id=old).count()==1
         assert db.query(AuditLog).filter_by(entity_type='video_learning',entity_id=str(new),action='发布学习视频').count()==1
@@ -518,6 +649,58 @@ def test_everyone_scopes_cross_circle_cm_and_live_revocation(client, clip):
     finally:viewer.close()
 
 
+def test_video_engagement_counts_saved_list_and_current_audience(client, clip):
+    login(client, 'GSMTEST01')
+    title = '视频点赞与收藏验收'
+    video_id = upload(client, clip, title=title, audience_codes=['all_people'])
+    while run_one():
+        pass
+    url = BASE + f'/videos/{video_id}'
+    assert client.put(url+'/engagement/liked', json={'active': True}).status_code == 404
+    assert client.post(url+'/publish').status_code == 200
+
+    with TestClient(app) as viewer:
+        login(viewer, 'CMTEST01')
+        zero = {'liked': False, 'saved': False, 'like_count': 0, 'save_count': 0}
+        assert viewer.get(url).json()['engagement'] == zero
+        for _ in range(2):
+            response = viewer.put(url+'/engagement/liked', json={'active': True})
+            assert response.status_code == 200, response.text
+            assert response.json() == {**zero, 'liked': True, 'like_count': 1}
+        assert viewer.put(url+'/engagement/saved', json={'active': True}).json() == {
+            'liked': True, 'saved': True, 'like_count': 1, 'save_count': 1,
+        }
+        params = {'saved': True, 'keyword': title}
+        assert client.get(BASE+'/videos', params=params).json()['total'] == 0
+        assert client.get(url).json()['engagement'] == {**zero, 'like_count': 1, 'save_count': 1}
+        assert client.put(url+'/engagement/liked', json={'active': True}).json()['like_count'] == 2
+        assert client.put(url+'/engagement/saved', json={'active': True}).json()['save_count'] == 2
+
+        login(viewer, 'CMTEST01')
+        saved = viewer.get(BASE+'/videos', params=params).json()
+        assert saved['engagement_enabled'] is True
+        assert [row['id'] for row in saved['items']] == [video_id]
+        assert saved['items'][0]['engagement'] == {
+            'liked': True, 'saved': True, 'like_count': 2, 'save_count': 2,
+        }
+        assert viewer.put(url+'/engagement/saved', json={'active': False}).json() == {
+            'liked': True, 'saved': False, 'like_count': 2, 'save_count': 1,
+        }
+        assert viewer.get(BASE+'/videos', params=params).json()['total'] == 0
+        assert viewer.put(url+'/engagement/liked', json={'active': False}).json() == {
+            **zero, 'like_count': 1, 'save_count': 1,
+        }
+        assert viewer.put(url+'/engagement/saved', json={'active': True}).status_code == 200
+        assert client.patch(url+'/audience', json={'audience_codes': ['all_tr'], 'revision': 1}).status_code == 200
+        assert viewer.get(BASE+'/videos', params=params).json()['total'] == 0
+        assert viewer.put(url+'/engagement/liked', json={'active': True}).status_code == 404
+
+    assert client.get(BASE+'/videos', params=params).json()['total'] == 1
+    assert client.post(url+'/withdraw').status_code == 200
+    assert client.get(BASE+'/videos', params=params).json()['total'] == 0
+    assert client.put(url+'/engagement/saved', json={'active': True}).status_code == 404
+
+
 def test_450mb_upload_initialization_is_allowed_not_a_100mb_cap(client,clip):
     # Metadata/reservation only: no claim of a real iPhone picker or 450MB transfer.
     login(client,'GSMTEST01')
@@ -584,10 +767,10 @@ def test_delete_during_legacy_migration_cannot_resurrect(client,clip,monkeypatch
     token=grant(client,id)
     assert client.post(BASE+f'/videos/{id}/playback',params={'token':token}).json()['status']=='queued'
     original=media.process_source
-    def racing(video,stop=None):
+    def racing(video,stop=None,**kwargs):
         assert client.post(BASE+f'/videos/{id}/withdraw').status_code==200
         assert client.delete(BASE+f'/videos/{id}').status_code==200
-        return original(video,stop)
+        return original(video,stop,**kwargs)
     monkeypatch.setattr(media,'process_source',racing)
     assert run_one()
     with SessionLocal() as db:assert db.get(LearningVideo,id).status=='deleted'

@@ -388,6 +388,44 @@ def test_runtime_drift_after_snapshot_aborts_before_swapping_or_pip(live):
     assert actions.events[-2:] == ["start:" + OLD, "watchdog_enable"]
 
 
+def test_candidate_lock_is_retried_before_stop(live, monkeypatch):
+    original = Path.rename
+    actions = OfflineActions(live)
+    attempts = []
+
+    def busy_once(path, target):
+        if path.name == "candidate":
+            assert "stop" not in actions.events
+            attempts.append(path)
+            if len(attempts) == 1:
+                error = PermissionError("busy")
+                error.winerror = 5
+                raise error
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "rename", busy_once)
+    deploy(live, actions)
+    assert len(attempts) == 2
+    assert actions.events.count("stop") == 1
+    assert "start:" + NEW in actions.events
+
+
+def test_candidate_rename_failure_preserves_running_app(live, monkeypatch):
+    original = Path.rename
+    actions = OfflineActions(live)
+
+    def fail_preparation(path, target):
+        if path.name == "candidate":
+            raise PermissionError("candidate blocked")
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_preparation)
+    with pytest.raises(PermissionError, match="candidate blocked"):
+        deploy(live, actions)
+    assert_old_release(live)
+    assert actions.events == ["backup"]
+
+
 def test_second_rename_failure_still_restores_original_app(live, monkeypatch):
     original = Path.rename
 
@@ -463,6 +501,49 @@ def test_lock_rejects_concurrent_transaction_and_releases_after_failure(live):
                 pytest.fail("second transaction acquired the same live-root lock")
     with release.deployment_lock(live):
         pass
+
+
+def test_online_backup_keeps_one_snapshot_during_wal_writes(offline_base, live):
+    source = offline_base / "active.db"
+    destination = offline_base / "snapshot.db"
+    package, digest = build_package(live)
+    verified = release.validate_package(package, COMMIT, digest, live)
+    backup = release._load_backup_writer(verified["content"])
+    remaining_pages = []
+
+    def write_between_batches(status, remaining, total):
+        remaining_pages.append(remaining)
+        if remaining and len(remaining_pages) <= 8:
+            writer.execute("UPDATE state SET value=value+1")
+            writer.commit()
+
+    class ActiveReader(sqlite3.Connection):
+        def backup(self, target, **kwargs):
+            super().backup(target, progress=write_between_batches, **kwargs)
+
+    def open_reader(path):
+        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, factory=ActiveReader)
+
+    backup.__globals__["_open_source"] = open_reader
+    writer = sqlite3.connect(source)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        writer.execute("CREATE TABLE state(value INTEGER)")
+        writer.execute("INSERT INTO state VALUES(0)")
+        writer.execute("CREATE TABLE payload(data BLOB)")
+        writer.execute("INSERT INTO payload VALUES(zeroblob(3145728))")
+        writer.commit()
+        assert backup(source, destination)["quick_check"] == "ok"
+        assert writer.execute("SELECT value FROM state").fetchone()[0] > 0
+    finally:
+        writer.close()
+    assert remaining_pages[-1] == 0
+    assert all(before > after for before, after in zip(remaining_pages, remaining_pages[1:]))
+    snapshot = sqlite3.connect(destination)
+    try:
+        assert snapshot.execute("SELECT value FROM state").fetchone() == (0,)
+    finally:
+        snapshot.close()
 
 
 def test_online_backup_reads_existing_database_using_the_verified_candidate(offline_base, live):

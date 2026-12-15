@@ -12,6 +12,7 @@ from app.v2_crypto import token_hash
 from app.database.connection import get_db
 from app.v2_models import Employee, Role, UserAccount, UserSession
 from app.services.identity import base_role_at, duties_at, role_permissions
+from app.services.organization import gsm_acting_groups
 from app.services.role_lifecycle import process_role_expirations
 
 
@@ -50,6 +51,12 @@ class V2User:
     duty_roles: list[Role] = field(default_factory=list)
     rotation_temporary: bool = False
     rotation_identity_temporary: bool = False
+    admin_features: set[str] = field(default_factory=set)
+    admin_circles: set[int] | None = field(default_factory=set)
+    admin_revision: int = 0
+
+    def delegated(self, *features):
+        return self.base_role.code == "ADMIN" and not self.admin_features.isdisjoint(features)
 
     def __post_init__(self) -> None:
         if self.base_role is None:
@@ -80,6 +87,9 @@ class V2User:
 def load_user_identity(db: Session, employee: Employee, account: UserAccount) -> V2User:
     """Read the effective role and permissions without writing to the session or committing."""
     base_role = base_role_at(db, employee.id)
+    if base_role and base_role.code == "ADMIN":
+        from app.admin_policy import load_grant
+        return load_grant(db, V2User(employee, account, base_role, set()))
     duty_roles = duties_at(db, employee.id)
     role = duty_roles[0] if duty_roles else base_role
     if not role or not base_role:
@@ -87,6 +97,8 @@ def load_user_identity(db: Session, employee: Employee, account: UserAccount) ->
     permissions = set(role_permissions(db, base_role.id))
     for duty in duty_roles:
         permissions |= role_permissions(db, duty.id)
+    if base_role.code == "GSM" and gsm_acting_groups(db, [employee.id]):
+        permissions.update(("REVIEW_DIRECT", "MEMBER_RECORDS"))
     return V2User(employee, account, role, permissions, base_role, duty_roles)
 
 
@@ -96,10 +108,11 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> V2User:
         from app.rotation.temporary import current, COOKIE
         if request.cookies.get(COOKIE): return current(db, request)
         raise HTTPException(401, "请先登录")
-    return session_user(db, raw_token, request.url.path)
+    from app.admin_policy import authorize
+    return authorize(request, session_user(db, raw_token, request.url.path))
 
 
-def session_user(db: Session, raw_token: str, path: str) -> V2User:
+def session_user(db: Session, raw_token: str, path: str, *, maintain: bool = True) -> V2User:
     """Resolve a regular login without depending on a request or ASGI scope."""
     if not raw_token:
         raise HTTPException(401, "请先登录")
@@ -107,7 +120,7 @@ def session_user(db: Session, raw_token: str, path: str) -> V2User:
     if not session or session.expires_at <= datetime.now():
         raise HTTPException(401, "登录已过期，请重新登录")
     account = db.get(UserAccount, session.account_id)
-    if account and account.enabled:
+    if maintain and account and account.enabled:
         from app.services.employee_types import enforce_account_expiry
         if enforce_account_expiry(db, account.employee_id):
             raise HTTPException(401, '实习已到期，账号已停用')
@@ -116,7 +129,8 @@ def session_user(db: Session, raw_token: str, path: str) -> V2User:
     employee = db.get(Employee, account.employee_id)
     if not employee or not employee.is_active:
         raise HTTPException(401, "员工账号已停用")
-    maybe_process_role_expirations(db)
+    if maintain:
+        maybe_process_role_expirations(db)
     user = load_user_identity(db, employee, account)
     if account.must_change_password and path not in {"/api/me", "/api/password", "/api/logout"}:
         raise HTTPException(
@@ -124,9 +138,26 @@ def session_user(db: Session, raw_token: str, path: str) -> V2User:
             detail={"code": "PASSWORD_CHANGE_REQUIRED", "message": "请先修改密码后再使用系统功能"},
         )
     now = datetime.now()
-    if not session.last_seen_at or session.last_seen_at <= now - SESSION_TOUCH_INTERVAL:
+    if maintain and (not session.last_seen_at or session.last_seen_at <= now - SESSION_TOUCH_INTERVAL):
         session.last_seen_at = now
         db.commit()
+    return user
+
+
+def revalidate_user(db: Session, request: Request) -> V2User:
+    """Recheck a regular login inside a write transaction without committing it."""
+    from app.admin_policy import authorize
+    return authorize(request, session_user(db, request.cookies.get("rc_v2_session", ""), request.url.path, maintain=False))
+
+
+def can_correct_archived_scores(user: V2User) -> bool:
+    return ((user.base_role.code == "SYSTEM_ADMIN" or user.delegated("correct")) and "ARCHIVED_SCORE_CORRECT" in user.permissions
+            and not user.rotation_temporary and not user.rotation_identity_temporary)
+
+
+def archived_score_admin(user: V2User = Depends(current_user)) -> V2User:
+    if not can_correct_archived_scores(user):
+        raise HTTPException(403, "仅最高管理员可以更正已入档绩效")
     return user
 
 

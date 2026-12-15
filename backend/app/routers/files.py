@@ -15,16 +15,19 @@ from app.database.connection import FILE_DIR, get_db
 from app.v2_models import AnnouncementAsset, AnnouncementDelivery, AnnouncementMedia, Attraction, DeductionLevel, DeductionRecord, DeductionType, Employee, RecognitionRecord, RecognitionAttachment, RecognitionInboxItem, RecognitionType, Role, SickLeaveRecord, StoredFile
 from app.services.organization import direct_member_ids
 from app.services.audit import write_audit
+from app.services.deduction_dates import selectable_deduction_levels
 from app.v2_watermark import watermark_image, watermark_pdf
 from app.v2_preview_cache import watermarked_preview_cache
-from app.access_policy import CIRCLE_HR_MANAGED_ROLE_CODES, SCOPED_HR_ROLE_CODE, scoped_hr_attraction_ids
+from app.access_policy import CIRCLE_HR_MANAGED_ROLE_CODES, HR_PERFORMANCE_REGISTER, SCOPED_HR_ROLE_CODE, scoped_hr_attraction_ids
 from app.recognition_policy import DEDICATED_RECOGNITION_TYPE_CODES, SPECIAL_RECOGNITION_TYPES
 from app.deduction_policy import (
-    DEDUCTION_TYPE_ORDER,
+    DEDUCTION_TYPE_ORDER, lead_statement_filter,
     DIRECT_HIDDEN_DEDUCTION_CODES,
     REPEAT_CONTROLLED_DEDUCTION_CODES,
     direct_only_deduction_user,
 )
+from app.role_constants import LEADER_CODES
+from app.v2_models import DeductionOriginalUpgrade
 from app.file_types import PREVIEW_IMAGE_EXTENSIONS, PREVIEW_PDF_EXTENSIONS
 
 router = APIRouter()
@@ -32,7 +35,7 @@ router = APIRouter()
 
 def deduction_download_name(record: DeductionRecord, suffix: str) -> str:
     """Use event snapshots without changing the stored material or its original name."""
-    parts = (record.occurred_on, record.employee_name, record.deduction_type_name)
+    parts = (record.incident_date, record.employee_name, record.deduction_type_name)
     safe = [re.sub(r'[<>:"/\\|?*\x00-\x1f]', '-', str(value)).strip(' .') or '未记录' for value in parts]
     return '_'.join(safe) + suffix
 
@@ -49,6 +52,8 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
     deduction_types = [row for row in deduction_types if scoring_config.category(db,'deduction','all',row.code,day)['active'] and
                        (scoring_config.category(db,'deduction','all',row.code,day)['direct'] if direct_only_deduction_user(user) else scoring_config.category(db,'deduction','all',row.code,day)['manager'])]
     role_query = db.query(Role).filter(Role.active.is_(True))
+    if user.base_role.code != "SYSTEM_ADMIN":
+        role_query = role_query.filter(Role.code != "ADMIN")
     if "HR_MANAGE" in user.permissions and "SYSTEM_ADMIN" not in user.permissions:
         role_query = role_query.filter(Role.code.in_(CIRCLE_HR_MANAGED_ROLE_CODES))
     circle_rows = (
@@ -65,11 +70,19 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
     venues_by_name = {row.name: row for row in venue_rows}
     circles = [circles_by_name[name] for name in EMPLOYEE_CIRCLES if name in circles_by_name]
     venues = [venues_by_name[name] for name in RECOGNITION_VENUES if name in venues_by_name]
+    performance_registration = {}
+    if HR_PERFORMANCE_REGISTER in user.permissions:
+        performance_registration["performance_registration"] = {
+            "employee_circles": [{"id": row.id, "name": row.name} for row in circles],
+            "recognition_venues": [{"id": row.id, "name": row.name} for row in venues],
+        }
     allowed_attractions = scoped_hr_attraction_ids(db, user)
     if allowed_attractions is not None:
         circles = [row for row in circles if row.id in allowed_attractions]
         allowed_circle_names = {row.name for row in circles}
         venues = [row for row in venues if LEGACY_CIRCLE_BY_VENUE.get(row.name, row.name) in allowed_circle_names]
+    if user.base_role.code == "ADMIN":
+        performance_registration = {}
     circle_payload = [{"id": row.id, "name": row.name} for row in circles]
     return {
         "roles": [{"id": row.id, "code": row.code, "name": row.name} for row in role_query.order_by(Role.rank).all()],
@@ -77,6 +90,7 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
         "attractions": circle_payload,
         "employee_circles": circle_payload,
         "recognition_venues": [{"id": row.id, "name": row.name} for row in venues],
+        **performance_registration,
         "recognition_types": scoring_config.recognition_types(db, 'supervisor' if user.base_role.code=='SUPERVISOR' else 'frontline', day),
         "deduction_types": [
             {
@@ -89,6 +103,7 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(current_user))
             for row in deduction_types
         ],
         "deduction_levels": [{"id": row.id, "code": row.code, "name": row.name, "points": float(scoring_config.level_score(db,row,day))} for row in db.query(DeductionLevel).filter(DeductionLevel.active.is_(True)).order_by(DeductionLevel.points).all()],
+        "deduction_effective_date_levels": selectable_deduction_levels(db, user),
     }
 
 
@@ -109,7 +124,10 @@ def download_file(file_id: int, preview: bool = False, db: Session = Depends(get
             raise HTTPException(404, "文件不存在")
     authorized = row.uploaded_by == user.id or "SYSTEM_ADMIN" in user.permissions
     authorized = authorized or announcement_authorized
-    if user.role.code == SCOPED_HR_ROLE_CODE:
+    if user.base_role.code == "ADMIN":
+        managed_attractions = (user.admin_circles if user.admin_circles is not None else {
+            i for i, in db.query(Attraction.id)}) if user.delegated("data","export") else set()
+    elif user.role.code == SCOPED_HR_ROLE_CODE:
         managed_attractions = scoped_hr_attraction_ids(db, user) or set()
     else:
         managed_attractions = {
@@ -122,6 +140,8 @@ def download_file(file_id: int, preview: bool = False, db: Session = Depends(get
     recognition_link = recognition_links[0] if recognition_links else None
     for link in recognition_links:
         recognition = db.get(RecognitionRecord, link.recognition_id)
+        if recognition and user.base_role.code == "ADMIN" and user.admin_circles is not None and recognition.home_attraction_id not in user.admin_circles:
+            raise HTTPException(403, "文件不在授权范围")
         if recognition and recognition.status == "void" and db.get(RecognitionInboxItem, recognition.id):
             scoped_archive_admin = (
                 user.id != recognition.employee_id
@@ -139,12 +159,26 @@ def download_file(file_id: int, preview: bool = False, db: Session = Depends(get
             )
         )
     deduction = db.query(DeductionRecord).filter(DeductionRecord.document_file_id == file_id).first()
+    if deduction and user.role.code in LEADER_CODES:
+        # In-place upgrades retain the original statement PDF. Other manager
+        # documents are private even when a LEAD uploaded the file in the past.
+        hidden = db.query(DeductionRecord.id).filter(
+            DeductionRecord.document_file_id == file_id, ~lead_statement_filter(),
+            ~DeductionRecord.id.in_(db.query(DeductionOriginalUpgrade.record_id)),
+        ).first()
+        if hidden:
+            raise HTTPException(403, "无权查看该文件")
     if deduction:
         authorized = authorized or "DECLARATION_STATS_VIEW" in user.permissions or user.id in {deduction.employee_id, deduction.submitter_id} or deduction.employee_id in direct_member_ids(db, user.id, include_overseen=True) or deduction.attraction_id_snapshot in managed_attractions
     sick_leave = db.query(SickLeaveRecord).filter(SickLeaveRecord.proof_file_id == file_id).first()
+    if sick_leave and user.role.code in LEADER_CODES and sick_leave.employee_id != user.id:
+        raise HTTPException(403, "无权查看该文件")
     if sick_leave:
         sick_employee = db.get(Employee, sick_leave.employee_id)
         authorized = authorized or user.id in {sick_leave.employee_id, sick_leave.submitted_by} or sick_leave.employee_id in direct_member_ids(db, user.id, include_overseen=True) or bool((sick_leave.attraction_id_snapshot or (sick_employee.attraction_id if sick_employee else None)) in managed_attractions)
+    if user.base_role.code == "ADMIN" and user.admin_circles is not None:
+        if any(r and r.attraction_id_snapshot not in user.admin_circles for r in (deduction,sick_leave)):
+            raise HTTPException(403, "文件不在授权范围")
     if not authorized:
         raise HTTPException(403, "没有权限查看该文件")
     path = (FILE_DIR / row.storage_key).resolve()

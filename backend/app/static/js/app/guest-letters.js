@@ -1,7 +1,8 @@
 import { api, json } from './api.js';
 import { beginViewRequest } from './context.js';
 import { esc } from './format.js';
-import { gotoTab, menuItems, navIcon, refreshActionBadge } from './navigation.js';
+import { gotoTab, menuItems, mickeyHeadPath, navIcon, refreshActionBadge } from './navigation.js';
+import { backPersonal, personalEntry, pushPersonal, updatePersonal } from './personal-history.js';
 import { app, state } from './state.js';
 import { toast } from './toast.js';
 
@@ -43,6 +44,10 @@ export function guestPager(data, target) {
 }
 
 export function openGuestLetters(page = 'all', returnTab = '') {
+  if(returnTab==='home'){
+    const selected=Number(page)||null;
+    pushPersonal(selected?'guestLetter':'guestList',{pane:selected?'all':page,page:1,selected});
+  }
   nextPage = { page, returnTab };
   gotoTab('guestLetters');
 }
@@ -86,11 +91,11 @@ function rewardCard(reward, code) {
     ${actions ? `<div class="actions">${actions}</div>` : ''}</article>`;
 }
 
-export function mountGuestRewards(host, request, { includeCompleted = false, showEmpty = false } = {}) {
+export function mountGuestRewards(host, request, { includeCompleted = false, showEmpty = false, initialPage = 1, onPage } = {}) {
   if (!host || !state.me.guest_letter_access) return;
   const codes = new Map();
   let sequence = 0;
-  let page = 1;
+  let page = initialPage;
   let items = [];
   let pagination = {};
   const alive = () => request.isCurrent() && host.isConnected;
@@ -124,6 +129,7 @@ export function mountGuestRewards(host, request, { includeCompleted = false, sho
     if (!button || !host.contains(button)) return;
     if (button.dataset.guestRewardPage) {
       page = Number(button.dataset.guestRewardPage);
+      onPage?.(page);
       await load();
       return;
     }
@@ -181,26 +187,90 @@ function renderLetterList(items) {
     ${item.is_read ? '' : '<span class="badge">未读</span>'}${navIcon('chevron')}</button>`).join('');
 }
 
-function renderLetter(item) {
-  return `<section class="guest-stack"><div class="actions"><button type="button" class="secondary" data-guest-letter-back>返回来信列表</button></div>
-    <article class="guest-paper" aria-label="游客来信原文">
-      ${item.teams?.length ? `<p class="guest-paper-meta">致谢团队　${esc(item.teams.join('、'))}</p>` : ''}
-      <h3>${esc(item.title)}</h3><p class="guest-paper-body">${esc(item.body)}</p>
-      <p class="guest-paper-meta">${esc(guestStamp(item.published_at).slice(0, 10))}${item.publisher_name ? `　${esc(item.publisher_name)} 发布` : ''}</p>
-    </article>
+const letterEnvelopeBack = `<div class="guest-fold-envelope guest-fold-envelope-back" aria-hidden="true">
+  <span class="guest-fold-envelope-lining"></span><span class="guest-fold-flap"></span>
+</div>`;
+const letterEnvelopeFront = `<div class="guest-fold-envelope guest-fold-envelope-front" aria-hidden="true">
+  <span class="guest-fold-pocket"></span><span class="guest-fold-flap"></span>
+  <span class="guest-fold-address">致 FZ 团队</span>
+  <span class="guest-fold-stamp"><i></i></span><span class="guest-fold-seal"><i></i></span>
+</div>`;
+
+function renderLetterPaper(item, { opening, playback, staged }) {
+  const body = item.body || '';
+  const paragraphBreak = /\r?\n[\t ]*\r?\n/.exec(body);
+  const firstParagraph = paragraphBreak ? body.slice(0, paragraphBreak.index) : body;
+  const continuation = paragraphBreak ? body.slice(paragraphBreak.index + paragraphBreak[0].length) : '';
+
+  const motionClass = staged ? ' guest-letter-staged' : (opening ? ' guest-letter-opening' : '');
+  return `<article class="guest-paper guest-letter-detail${motionClass}${playback ? ' guest-letter-playback' : ''}" aria-label="游客来信原文">
+    ${opening ? letterEnvelopeBack : ''}
+    <div class="guest-fold-sheet">
+      <div class="guest-fold-face guest-fold-first">
+        ${item.teams?.length ? `<p class="guest-paper-meta">致谢团队　${esc(item.teams.join('、'))}</p>` : ''}
+        <h3 class="guest-fold-title">${esc(item.title)}</h3>
+      </div>
+      <div class="guest-fold-hinge guest-fold-middle">
+        <div class="guest-fold-face guest-fold-message"><p class="guest-paper-body">${esc(firstParagraph)}</p></div>
+        <div class="guest-fold-hinge guest-fold-last">
+          <div class="guest-fold-face guest-fold-signoff">
+            ${continuation ? `<p class="guest-paper-body">${esc(continuation)}</p>` : ''}
+            <p class="guest-paper-meta">${esc(guestStamp(item.published_at).slice(0, 10))}${item.publisher_name ? `　${esc(item.publisher_name)} 发布` : ''}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+    ${opening ? letterEnvelopeFront : ''}
+  </article>`;
+}
+
+function renderLetter(item, { opening = false, playback = false, staged = false, justLiked = false } = {}) {
+  return `<section class="guest-stack"><div class="actions">
+    <button type="button" class="secondary" data-guest-letter-back>返回来信列表</button>
+    <button type="button" class="secondary guest-letter-replay" data-guest-letter-replay>播放开信动画</button>
+  </div>
+    ${renderLetterPaper(item, { opening, playback, staged })}
     <div class="actions" aria-label="来信互动">
-      <button type="button" class="secondary" data-guest-like aria-pressed="${item.liked ? 'true' : 'false'}">${item.liked ? '已点赞' : '点赞'} ${esc(item.like_count || 0)}</button>
+      <button type="button" class="secondary guest-letter-like${justLiked ? ' guest-like-celebrate' : ''}" data-guest-like aria-pressed="${item.liked ? 'true' : 'false'}">
+        <svg class="guest-mickey" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+          <path class="guest-mickey-outline" d="${mickeyHeadPath}"/>
+          <path class="guest-mickey-pencil" d="M12.1 30.3Q17.3 32.8 23.4 30"/>
+          <path class="guest-mickey-spark" d="m16.3 7-1.1-3m5.1 3 1.4-3"/>
+        </svg>
+        <span>${item.liked ? '已点赞' : '点赞'} ${esc(item.like_count || 0)}</span>
+      </button>
       <button type="button" class="secondary" data-guest-save aria-pressed="${item.saved ? 'true' : 'false'}">${item.saved ? '已收藏' : '收藏'}</button>
     </div></section>`;
 }
 
+function scrollLetterIntoView(detail) {
+  const { top, bottom, height } = detail.getBoundingClientRect();
+  if (top >= 0 && bottom <= window.innerHeight) return;
+  detail.scrollIntoView({ block: height < window.innerHeight ? 'center' : 'start', behavior: 'instant' });
+}
+
+function replayLetterOpening(detail) {
+  if (!detail.querySelector('.guest-fold-envelope-back')) {
+    detail.insertAdjacentHTML('afterbegin', letterEnvelopeBack);
+    detail.insertAdjacentHTML('beforeend', letterEnvelopeFront);
+  }
+  scrollLetterIntoView(detail);
+  detail.classList.remove('guest-letter-opening', 'guest-letter-playback', 'guest-letter-staged');
+  // Flush the reset so a second click also starts at the sealed envelope.
+  void detail.offsetWidth;
+  detail.classList.add('guest-letter-opening', 'guest-letter-playback');
+}
+
 export async function renderGuestLetters() {
   const request = beginViewRequest();
-  const launch = nextPage || { page: 'all', returnTab: '' };
+  const saved = personalEntry();
+  const tracked = saved?.screen==='guestList' || saved?.screen==='guestLetter';
+  const launch = nextPage || { page: 'all', returnTab: tracked?'home':'' };
   nextPage = null;
   let pane = ['all', 'saved', 'rewards', 'receipts'].includes(launch.page) ? launch.page : 'all';
   let selected = Number.isSafeInteger(Number(launch.page)) && Number(launch.page) > 0 ? Number(launch.page) : null;
-  let page = 1;
+  let page = tracked ? saved.page : 1;
+  if(tracked){pane=saved.pane;selected=saved.selected;}
   let sequence = 0;
   let activeItem = null;
 
@@ -211,9 +281,16 @@ export async function renderGuestLetters() {
       <button type="button" data-guest-letter-tab="all">全部来信</button><button type="button" data-guest-letter-tab="saved">我的收藏</button>
       <button type="button" data-guest-letter-tab="rewards">我的奖励</button><button type="button" data-guest-letter-tab="receipts" data-guest-receipts>我的领取记录</button>
     </nav><div class="guest-pane" data-guest-letter-content></div></section></div>`)) return;
+  if(state.me.admin_features){
+    app.querySelectorAll('[data-guest-letter-tab="rewards"],[data-guest-letter-tab="receipts"]').forEach(el=>el.remove());
+    if(!['all','saved'].includes(pane))pane='all';
+  }
   const host = app.querySelector('[data-guest-letter-content]');
+  const localTrial = ['local', 'test'].includes(document.body.dataset.runtimeEnvironment);
   const alive = serial => request.isCurrent() && host.isConnected && serial === sequence;
-  app.querySelector('[data-guest-return]')?.addEventListener('click', () => gotoTab(launch.returnTab));
+  app.querySelector('[data-guest-return]')?.addEventListener('click', () => {
+    if(!tracked || !backPersonal('home'))gotoTab(launch.returnTab);
+  });
 
   async function load() {
     const serial = ++sequence;
@@ -228,7 +305,8 @@ export async function renderGuestLetters() {
     }
     try {
       if (pane === 'rewards') {
-        await mountGuestRewards(currentHost, request, { includeCompleted: true, showEmpty: true });
+        await mountGuestRewards(currentHost, request, { includeCompleted: true, showEmpty: true, initialPage:page,
+          onPage:value=>{page=value;updatePersonal('guestList',{page});} });
         return;
       }
       if (pane === 'receipts') {
@@ -241,8 +319,21 @@ export async function renderGuestLetters() {
         const item = await api(path);
         if (!alive(serial)) return;
         activeItem = item;
-        currentHost.innerHTML = renderLetter(item);
-        if (!item.is_read) await api(`${path}/read`, { method: 'POST' });
+        const opening = !item.is_read;
+        // In local trials, opening the unread letter is the playback gesture.
+        const playback = opening && localTrial;
+        const staged = opening && matchMedia('(max-width: 680px)').matches
+          && (playback || !matchMedia('(prefers-reduced-motion: reduce)').matches);
+        currentHost.innerHTML = renderLetter(item, { opening, playback, staged });
+        if (playback) scrollLetterIntoView(currentHost.querySelector('.guest-letter-detail'));
+        if (staged) {
+          const detail = currentHost.querySelector('.guest-letter-detail');
+          // Let the phone paint the closed envelope before starting the animation clock.
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (alive(serial)) detail.classList.replace('guest-letter-staged', 'guest-letter-opening');
+          }));
+        }
+        if (opening) await api(`${path}/read`, { method: 'POST' });
         return;
       }
       const data = await api(`${guestLetterApi}?page=${page}&page_size=20${pane === 'saved' ? '&saved=true' : ''}`);
@@ -255,17 +346,31 @@ export async function renderGuestLetters() {
   }
 
   app.querySelectorAll('[data-guest-letter-tab]').forEach(button => {
-    button.onclick = () => { pane = button.dataset.guestLetterTab; selected = null; page = 1; void load(); };
+    button.onclick = () => {
+      const previous=selected?'guestLetter':'guestList';
+      pane = button.dataset.guestLetterTab; selected = null; page = 1;
+      updatePersonal(previous,{screen:'guestList',pane,selected,page});
+      void load();
+    };
   });
   host.addEventListener('click', async event => {
     const button = event.target.closest('button');
     if (!button || !host.contains(button)) return;
-    if (button.dataset.guestLetterId) {
+    if ('guestLetterReplay' in button.dataset) {
+      const detail = host.querySelector('.guest-letter-detail');
+      if (detail) replayLetterOpening(detail);
+    } else if (button.dataset.guestLetterId) {
       selected = Number(button.dataset.guestLetterId);
+      if(tracked)pushPersonal('guestLetter',{pane,selected,page});
       await load();
     } else if ('guestLetterBack' in button.dataset || 'guestListRetry' in button.dataset || button.dataset.guestListPage) {
-      if ('guestLetterBack' in button.dataset) selected = null;
+      if ('guestLetterBack' in button.dataset) {
+        if(tracked && backPersonal('guestList'))return;
+        selected = null;
+        updatePersonal('guestLetter',{screen:'guestList',pane,page,selected});
+      }
       if (button.dataset.guestListPage) page = Number(button.dataset.guestListPage);
+      if(!selected)updatePersonal('guestList',{page});
       await load();
     } else if (activeItem && ('guestLike' in button.dataset || 'guestSave' in button.dataset)) {
       const flag = 'guestLike' in button.dataset ? 'like' : 'save';
@@ -276,7 +381,7 @@ export async function renderGuestLetters() {
         const result = await api(`${guestLetterApi}/${encodeURIComponent(activeItem.id)}/${flag}`, json('PUT', { active: !(flag === 'like' ? activeItem.liked : activeItem.saved) }));
         if (alive(serial)) {
           activeItem = result;
-          target.innerHTML = renderLetter(result);
+          target.innerHTML = renderLetter(result, { justLiked: flag === 'like' && result.liked });
           target.querySelector(`[data-guest-${flag}]`)?.focus({ preventScroll: true });
         }
       } catch (error) {
