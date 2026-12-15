@@ -86,9 +86,15 @@ async function ok(r){assert(r.ok(),await r.text());return r.json();}
     }
     await review.locator('[name=line]').selectOption('B');
     assert.equal(await review.locator('[data-review-post="A1"]').count(),0);
+    const selectReviewDay=async value=>{
+      const field=review.locator('[data-review-date]');
+      await field.fill(value);
+      // WebKit on Windows commits its text fallback when the field loses focus.
+      await field.blur();
+    };
     const yesterday=new Date(date+'T00:00:00Z');
     yesterday.setUTCDate(yesterday.getUTCDate()-1);
-    await review.locator('[data-review-date]').fill(yesterday.toISOString().slice(0,10));
+    await selectReviewDay(yesterday.toISOString().slice(0,10));
     await review.locator('[name=pinDay]').waitFor({timeout:5000});
     await review.locator('[name=post]').selectOption('A0');
     await review.locator('[name=span]').selectOption('0');
@@ -102,7 +108,7 @@ async function ok(r){assert(r.ok(),await r.text());return r.json();}
     // A complete default operating layout and genuine engine updates in a disposable database.
     yesterday.setUTCDate(yesterday.getUTCDate()-1);
     await page.setViewportSize({width:1440,height:1100});
-    await review.locator('[data-review-date]').fill(yesterday.toISOString().slice(0,10));
+    await selectReviewDay(yesterday.toISOString().slice(0,10));
     await review.locator('[data-review-post="D1-2"]').waitFor({timeout:5000});
     await pin.fill('15:20:00');
     await review.locator('[name=post]').selectOption('D1-2');
@@ -148,7 +154,7 @@ async function ok(r){assert(r.ok(),await r.text());return r.json();}
     await shot('tablet',768);
     await shot('narrow',320);
     assert.equal(await page.locator('#rtTabs').evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
-    await review.locator('[data-review-date]').fill('2001-01-01');
+    await selectReviewDay('2001-01-01');
     await review.getByText(/没有保存运行快照/).waitFor();
     await page.locator('[data-review-view=records]').click();
     await page.locator('#personHistoryQuery').waitFor();

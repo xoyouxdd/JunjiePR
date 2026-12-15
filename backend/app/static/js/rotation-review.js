@@ -307,8 +307,9 @@ const rotationReview = (() => {
   function applyForm(form,change){
     const msg=root().querySelector('[data-review-message]');
     const read=k=>{
-      const v=form.elements[k].valueAsNumber;
-      return Number.isFinite(v)?Math.floor(v/1000)+Number(form.elements[k+'Day']?.value||0)*daySeconds:NaN;
+      const time=form.elements[k].value.match(/^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
+      if(!time)return NaN;
+      return Number(time[1])*3600+Number(time[2])*60+Number(time[3]||0)+Number(form.elements[k+'Day']?.value||0)*daySeconds;
     };
     const span=Number(form.elements.span.value);
     let pin=read('pin'),start=read('start'),end=read('end');

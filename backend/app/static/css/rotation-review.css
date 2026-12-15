@@ -122,6 +122,7 @@
   .rr-lid { font-size:13px; }
   .rr-seat strong { font-size:14px; }
   .rr-filters { gap:8px; }
+  .rr-filters label:has(select[name=post]) { grid-column:1/-1; }
   .rr-filters :is(input,select) { padding-inline:4px; }
   .rr-custom:has(select) { grid-template-columns:1fr; }
   .rr-stamp { gap:4px; }
