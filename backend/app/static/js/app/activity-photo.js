@@ -70,7 +70,20 @@ async function choose(s,file){
     source.width=Math.max(1,Math.round(image.naturalWidth*scale));source.height=Math.max(1,Math.round(image.naturalHeight*scale));
     const ctx=source.getContext('2d');if(!ctx)throw new Error('当前浏览器无法读取照片');
     ctx.drawImage(image,0,0,source.width,source.height);
-    s.source=source;reset(s);setEditing(s,true);preview(s);status(s,'请确认裁剪效果；未确认的照片不会保存。');
+    s.source=source;reset(s);
+    if(s.editor.closest('[data-clearance-editor]')){
+      control(s,'ratio').value='original';
+      s.busy=false;setEditing(s,true);
+      await apply(s);
+      if(!s.disposed){
+        // A large draft may have dozens of different photos. Keep the JPEG only.
+        s.editor.querySelector('[data-photo-edit]').hidden=true;
+        s.source=null;s.confirmed=null;source.width=source.height=1;
+        status(s,'已自动压缩，同款共用此照片。需要更换可直接重拍或选图。');
+      }
+    }else{
+      setEditing(s,true);preview(s);status(s,'请确认裁剪效果；未确认的照片不会保存。');
+    }
   }finally{URL.revokeObjectURL(url);s.busy=false;}
 }
 

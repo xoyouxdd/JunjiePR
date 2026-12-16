@@ -21,7 +21,7 @@ from app.access_policy import scoped_hr_attraction_ids
 from app.date_utils import parse_score_month
 from app.month_rank_policy import monthly_ranks_enabled
 from app.role_constants import SCORED_BASE_CODES, LEADER_CODES
-from app.data_cache import PR_RANKING_CACHE_SECONDS, STATISTICS_CACHE_SECONDS, _pr_ranking_cache_lock, _pr_ranking_response_cache, _statistics_cache_lock, _statistics_response_cache
+from app.data_cache import STATISTICS_CACHE_SECONDS, _statistics_cache_lock, _statistics_response_cache, cached_ranking
 from app.excel_export import append_supervisor_score_sheets, build_pr_rankings_workbook, build_statistics_workbook
 from app.excel_export_utils import STATISTICS_WORKBOOK_INTERRUPTED, content_disposition
 from app.excel_presentation import finalize_statistics_workbook, save_export_workbook
@@ -38,7 +38,7 @@ from app.services.monthly_ranks import member_month_rank
 from app.services.honors import honor_records, self_honors
 from app.services.monthly_statistics import dashboard_payload, statistics_hierarchy, statistics_payload
 from app.services.performance_details import member_records_payload, member_score_detail_payload, member_score_summary_payload, statistics_details_payload
-from app.services.performance_rankings import pr_ranking_payload, pr_ranking_scope, ranking_employees, ranking_group_labels
+from app.services.performance_rankings import pr_ranking_payload, pr_ranking_scope, ranking_employees, ranking_group_labels, ranking_result
 from app.services.statistics_trends import TREND_DEFAULT_MONTHS, TREND_MAX_MONTHS, TREND_SCORE_FIELDS, statistics_trend_payload as _statistics_trend_payload, trend_month_keys
 
 router = APIRouter()
@@ -334,19 +334,19 @@ def pr_rankings(
         return pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by, keyword,
                                   page, page_size, attraction_id, population,
                                   supervisor_details_for=supervisor_details_for)
-    cache_key = (user.id, tuple(sorted(user.role_codes)), user.admin_revision, start_date, end_date, category, subtype_id, sort_by, keyword.strip(), page, page_size, attraction_id, population)
-    with _pr_ranking_cache_lock:
-        now = monotonic()
-        cached = _pr_ranking_response_cache.get(cache_key)
-        if cached and cached[0] > now:
-            content = cached[1]
-        else:
-            payload = pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by, keyword, page, page_size, attraction_id, population)
-            content = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            _pr_ranking_response_cache[cache_key] = (now + PR_RANKING_CACHE_SECONDS, content)
-            if len(_pr_ranking_response_cache) > 256:
-                _pr_ranking_response_cache.clear()
-                _pr_ranking_response_cache[cache_key] = (now + PR_RANKING_CACHE_SECONDS, content)
+    board_key = (user.id, tuple(sorted(user.role_codes)), user.admin_revision, start_date,
+                 end_date, category, subtype_id, sort_by, attraction_id, population)
+    page_key = (board_key, keyword.strip(), page, page_size)
+
+    def build():
+        return pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by,
+                                  "", 1, None, attraction_id, population)
+
+    def render(board):
+        payload = ranking_result(db, board, keyword, page, page_size)
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    content = cached_ranking(board_key, page_key, build, render)
     return Response(content=content, media_type="application/json")
 
 

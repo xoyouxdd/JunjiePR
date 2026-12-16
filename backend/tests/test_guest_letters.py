@@ -280,6 +280,55 @@ def test_publish_pr_draw_dispatch_and_private_history_are_one_workflow(system):
     assert post(second, f"/me/rewards/{second_reward['id']}/draw")["prize_name"] == "主题徽章"
 
 
+def test_waiting_queue_keeps_old_letters_visible_and_rechecks_eligibility(system):
+    from app.guest_letters import service
+    from app.guest_letters.models import GuestLetter, GuestLetterReward
+    from app.v2_models import UserAccount
+
+    clients, users, venue, factory = system
+    grant(clients, users)
+    manager = clients["manager"]
+    first, second = users["first"]["id"], users["second"]["id"]
+    _, old = publish(manager, draft(venue, (first, second), title="等候时间最长"))
+    _, new = publish(manager, draft(venue, (first,), title="另一封"))
+    path = "/admin/letters?waiting_only=true&page_size=1"
+    assert clients["first"].get(PREFIX + path).status_code == 403
+    assert clients["other_gsm"].get(PREFIX + path).status_code == 403
+    with factory() as db:
+        earlier = service.now() - timedelta(days=31)
+        db.query(GuestLetterReward).filter_by(letter_id=old["id"]).update({"created_at": earlier})
+        for i in range(25):
+            db.add(GuestLetter(title=f"已处理{i}", body="不应出现在待补发列表", teams_json="[]",
+                recognition_date=date.today().isoformat(), publisher_employee_id=users["manager"]["id"],
+                publisher_name="测试", published_at=service.now()))
+        db.commit()
+    queue = get(manager, path)
+    assert (queue["total"], queue["waiting_total"], queue["oldest_days"]) == (2, 3, 31)
+    assert queue["items"][0]["id"] == old["id"] and queue["items"][0]["waiting_count"] == 2
+    assert "body" not in queue["items"][0] and queue["stock"]["available_stock"] == 0
+    assert get(manager, path+"&page=2")["items"][0]["id"] == new["id"]
+    assert get(manager, "/admin/letters")["total"] == 27
+    stock(manager, quantity=1)
+    assert get(manager, path)["waiting_total"] == 3 and not tasks(clients["first"])
+    with factory() as db:
+        db.query(UserAccount).filter_by(employee_id=first).update({"enabled":False})
+        db.commit()
+    url = f"/admin/letters/{old['id']}/release"
+    result = post(manager, url)
+    assert (result["released"], result["waiting"], result["ineligible"]) == (1, 1, 1)
+    assert post(manager, url)["released"] == 0
+    assert get(manager, path)["stock"]["available_stock"] == 0
+    with factory() as db:
+        db.query(UserAccount).filter_by(employee_id=first).update({"enabled":True})
+        db.commit()
+    stock(manager, quantity=2)
+    assert post(manager,url)["released"] == 1
+    remaining = get(manager, path+"&page=2")
+    assert remaining["page"] == 1 and remaining["items"][0]["id"] == new["id"]
+    assert post(manager,f"/admin/letters/{new['id']}/release")["released"] == 1
+    assert get(manager,path)["waiting_total"] == 0
+
+
 def test_monthly_pr_and_team_only_publication_are_independent_of_per_letter_prizes(system):
     clients, users, venue, _ = system
     grant(clients, users)

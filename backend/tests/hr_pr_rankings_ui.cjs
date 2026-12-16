@@ -32,6 +32,8 @@ for(const width of [320,390,1280]){
    if(url.pathname==='/api/statistics'){
      const issuer=q.get('issuer_keyword');
      return route.fulfill({json:{month:q.get('month'),title:q.get('title')||'',summary:{employee_count:0},hierarchy:[],filters:{},
+       recognition_rates:[{name:'主管',recognition_count:3,employee_count:2,rate:150},
+         {name:'热力追踪',recognition_count:0,employee_count:0,rate:null}],
        loa_rows:[],issuer_keyword:issuer||'',issuer_counts:{population_name:q.get('issuer_population'),attraction_name:'热力追踪',
          venue_columns:venues,rows:[
            {employee_no:'1234567',employee_name:issuer||'签卡AM',role_name:'AM',count:3,score:2,venue_counts:{'1':1,'2':2}},
@@ -45,6 +47,10 @@ for(const width of [320,390,1280]){
      rows:[row],total:21,pages:2,page:Number(q.get('page')||1),page_size:20,
      attraction_name:circles.find(c=>String(c.id)===q.get('attraction_id'))?.name||'全部景点圈',
      start_date:q.get('start_date'),end_date:q.get('end_date')};
+   if(['absence','overall'].includes(category)){
+     Object.assign(payload,{rank_total:120,partial_month:true,attendance_note:'全勤按整月统计，日期区间不拆分月度全勤分。'});
+     payload.rows=[{...row,rank:18,leave_days:0.5,registered_days:2.5}];
+   }
    if(deferCategory===category)await new Promise(resolve=>pendingRankings.push(resolve));
    if(emptyRanking){payload.rows=[];payload.total=0;payload.pages=1;}
    if(category==='recognition'&&uncappedMode!==null){
@@ -127,6 +133,12 @@ for(const width of [320,390,1280]){
  assert.equal((await submitExport()).get('population'),'all');
  for(const category of ['overall','recognition','deduction','absence']){
   await selectCategory(category);
+  if(category==='overall'||category==='absence'){
+   await page.locator('#prResults .field-hint').filter({hasText:'查询包含非整月日期'}).waitFor();
+   assert.match(await page.locator('#prResults .pr-result-meta').textContent(),/保留原榜 120 人中的名次/);
+   if(category==='absence')assert.match(await page.locator('#prResults').textContent(),/原单天数/);
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'attendance overflow '+width);
+  }
   assert.equal(await page.locator('[name=population] option').count(),2);
   assert.equal(await page.locator('[data-pr-circle-label]').textContent(),'景点圈');
   const scopedRequest=page.waitForRequest(request=>new URL(request.url()).searchParams.get('population')==='supervisor');
@@ -213,10 +225,15 @@ for(const width of [320,390,1280]){
  await page.evaluate(()=>{fixtureState.me.role_code='HR_ADMIN';fixtureState.me.base_role_code='HR_ADMIN'});
  assert(!(await page.evaluate(()=>rankingMenu())).some(([id])=>id==='prRankings'));
  await page.evaluate(async()=>{fixtureState.me.role_code='GSM';fixtureState.me.base_role_code='GSM';fixtureState.me.employee_no='GSMTEST';await renderStats()});
+ assert.match(await page.locator('.monthly-recognition-rates').textContent(),/可以超过 100%[\s\S]*获认可覆盖率/);
+ const rates=await page.locator('.monthly-recognition-rate-value').allTextContents();
+ assert.match(rates[0],/^150(?:\.0+)?%$/);
+ assert.equal(rates[1],'—');
  assert.equal(await page.locator('[data-management-recognitions] tbody tr').count(),2);
  assert.match(await page.locator('[data-management-recognitions]').textContent(),/签卡AM.*AM.*3/);
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'statistics issuer overflow '+width);
  await page.locator('#statsFilter [name=keyword]').fill('员工筛选');
+ if(!await page.locator('#statsFilter .issuer-filters').evaluate(el=>el.open))await page.locator('#statsFilter .issuer-filters summary').click();
  await page.locator('#statsFilter [name=issuer_keyword]').fill('AMTEST01');
  await page.locator('#statsFilter [name=issuer_population]').selectOption('supervisor');
  await page.locator('#statsFilter button.primary').click();

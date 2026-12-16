@@ -23,6 +23,18 @@ class Activity(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
+class ActivityClearance(Base):
+    """One row per clearance. Existing events need no backfill."""
+    __tablename__ = 'activity_clearances'
+    activity_id: Mapped[int] = mapped_column(ForeignKey('activities.id'), primary_key=True)
+    deadlines_json: Mapped[str] = mapped_column(Text)
+    former_helpers_json: Mapped[str] = mapped_column(Text, default='[]')
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    opening_points: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    opening_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    captured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class ActivityLot(Base):
     __tablename__ = 'activity_lots'
     id: Mapped[int] = mapped_column(primary_key=True)

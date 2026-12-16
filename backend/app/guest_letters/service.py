@@ -197,6 +197,29 @@ def stock_status(db: Session) -> dict:
             "held_qualifications": held}
 
 
+def waiting_letters(db: Session, page: int, page_size: int) -> dict:
+    """Only the reward manager needs this queue. Keep ineligible cases visible for review."""
+    reward = GuestLetterReward
+    waiting = (db.query(reward.letter_id.label("letter_id"), func.count().label("waiting_count"),
+                        func.min(reward.created_at).label("since"))
+               .filter(reward.status == "waiting_stock").group_by(reward.letter_id).subquery())
+    total, count, oldest = db.query(func.count(), func.sum(waiting.c.waiting_count), func.min(waiting.c.since)).one()
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    today = now().date()
+    # Page the open groups before loading titles. No bodies, likes or closed reward history.
+    batch = (db.query(waiting).order_by(waiting.c.since, waiting.c.letter_id)
+             .offset((page - 1) * page_size).limit(page_size).subquery())
+    rows = (db.query(GuestLetter.id, GuestLetter.title, GuestLetter.published_at,
+                     batch.c.waiting_count, batch.c.since)
+            .join(batch, GuestLetter.id == batch.c.letter_id)
+            .order_by(batch.c.since, batch.c.letter_id).all()) if total else []
+    return {"stock": stock_status(db), "total": total, "page": page, "page_size": page_size,
+            "waiting_total": count or 0, "oldest_days": max(0, (today - oldest.date()).days) if oldest else 0,
+            "items": [{"id": r.id, "title": r.title, "published_at": stamp(r.published_at),
+                       "waiting_count": r.waiting_count, "waiting_days": max(0, (today - r.since.date()).days)}
+                      for r in rows]}
+
+
 def replenish(db: Session, user: V2User, name: str, quantity: int, request_id: str) -> dict:
     digest = submission_payload_digest({"name": name, "quantity": quantity})
     previous = existing_submission(db, user.id, "guest_letter_stock", request_id, GuestLetterStockChange, digest)

@@ -4,6 +4,7 @@ from app.employee_numbers import employee_number
 
 from calendar import monthrange
 from datetime import date
+from decimal import Decimal
 from typing import TYPE_CHECKING
 import json
 
@@ -29,18 +30,54 @@ from app.services.monthly_ranks import member_month_query_context, sealed_self_s
 if TYPE_CHECKING:
     from app.v2_auth import V2User
 
+def personal_score_explanation(records, score, *, excluded, sealed, attendance):
+    """Explain the authoritative personal totals using only the loaded month."""
+    original = credited = capped = Decimal("0")
+    cap_count = other_zero = 0
+    for item in records:
+        if item["status"] != "confirmed":
+            continue
+        raw = Decimal(str(item["fraction"]))
+        actual = Decimal(str(item["credited_fraction"]))
+        original += raw
+        credited += actual
+        if item["monthly_cap_status"] in {"partially_capped", "capped_zero", "fully_capped"} and raw > actual:
+            capped += raw - actual
+            cap_count += 1
+        elif not actual:
+            other_zero += 1
+    result = {"sealed": sealed, "excluded": excluded}
+    if excluded:
+        return result
+    # A historical seal may predate the surviving detail. Never infer a cap
+    # from a discrepancy or replace a sealed total with a live calculation.
+    if credited != Decimal(str(score["recognition_score"] or 0)):
+        result["detail_mismatch"] = True
+    else:
+        result.update(original=float(original), cap_reduction=float(capped), cap_count=cap_count,
+                      other_adjustment=float(original - credited - capped), other_zero=other_zero)
+    if attendance is not None and Decimal(str(attendance["final"])) == Decimal(str(score["attendance_score"] or 0)):
+        result["attendance"] = attendance
+    return result
+
+
 def dashboard_payload(db: Session, month: str, user: V2User) -> dict:
     if user.base_role.code not in SCORED_BASE_CODES:
         return {"month": month, "role": user.role.name}
     frozen = sealed_self_score(db, month, user.id)
+    attendance = None
     if frozen is None:
-        recalculate_attendance(db, user.employee, month)
+        current = recalculate_attendance(db, user.employee, month)
+        if user.base_role.code == "SUPERVISOR":
+            attendance = {"eligible": current.eligible, "base": float(current.base_score),
+                          "bonus": float(current.perfect_bonus), "days": float(current.actual_sick_days),
+                          "charged_days": float(current.charged_sick_days), "final": float(current.final_score)}
         db.commit()
     score = ({field: getattr(frozen, field) for field in
               ("recognition_score", "attendance_score", "deduction_score", "total_score")}
              if frozen else next(iter(employee_month_scores(db, month, [user.id])), None))
     score = score or {"recognition_score": 0, "attendance_score": 0, "deduction_score": 0, "total_score": 0}
-    categories = {
+    categories = json.loads(frozen.category_scores_json) if frozen else {
         name: float(total or 0)
         for name, total in db.query(RecognitionRecord.recognition_type_name, text("SUM(CASE WHEN recognition_date < '2026-09-01' AND COALESCE(monthly_cap_rule_code,'') != 'configured_category' THEN fraction ELSE credited_fraction END)"))
         .filter(
@@ -53,8 +90,6 @@ def dashboard_payload(db: Session, month: str, user: V2User) -> dict:
     }
     if score.get("loa_excluded"):
         categories = {name: 0.0 for name in categories}
-    if frozen:
-        categories = json.loads(frozen.category_scores_json)
     records = (
         db.query(RecognitionRecord)
         .options(selectinload(RecognitionRecord.attachments).selectinload(RecognitionAttachment.file))
@@ -95,6 +130,8 @@ def dashboard_payload(db: Session, month: str, user: V2User) -> dict:
         "month_closed": any(option["month"] == month and option["status"] == "closed" for option in query_context["query_months"]),
         **query_context,
         "recognition_summary": recognition_summary,
+        "score_explanation": personal_score_explanation(
+            record_items, score, excluded=excluded, sealed=frozen is not None, attendance=attendance),
         "records": record_items,
     }
 

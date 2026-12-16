@@ -17,12 +17,13 @@ const statisticsDetailContext = () => new URLSearchParams(location.search);
 
 function recognitionRateSummary(data){
   if(!data.recognition_rates)return '';
-  return `<section class="panel monthly-recognition-rates"><h2>${esc(data.month)} 当月被认可率</h2>
-    <p class="field-hint">已确认认可次数 ÷ 参与人数。人数排除停用账号、LOA 和 STA，四组按月份汇总。</p>
+  return `<details class="panel monthly-recognition-rates"><summary>${esc(data.month)} 当月被认可率</summary>
+    <p class="field-hint">当月被认可率＝已确认认可次数 ÷ 参与人数，以百分比显示。同一人获多次认可会重复计次，结果可以超过 100%。参与人数按月末口径排除停用、归档、LOA 和 STA 人员，人数为零时显示“—”。</p>
+    <p class="field-hint">查看获认可的人员占比，请使用 HR 月报的获认可覆盖率。该指标按人数去重。</p>
     <div class="monthly-recognition-rate-groups">${data.recognition_rates.map(row=>`<article>
       <h3>${esc(row.name)}</h3><strong class="monthly-recognition-rate-value">${row.rate===null?'—':fmt(row.rate)+'%'}</strong>
       <dl><div><dt>认可次数</dt><dd>${esc(row.recognition_count)} 次</dd></div><div><dt>参与人数</dt><dd>${esc(row.employee_count)} 人</dd></div></dl>
-    </article>`).join('')}</div></section>`;
+    </article>`).join('')}</div></details>`;
 }
 
 function managementRecognitionCounts(data){
@@ -259,17 +260,22 @@ function applyStatisticsFilters(form,saved){
 
 async function renderStatistics(){
   const request=beginViewRequest();
-  const listRestore=statisticsListRestore;
+  const listRestore=statisticsListRestore??history.state?.statisticsList;
   statisticsListRestore=undefined;
   const canExport=has('DATA_EXPORT');
   const canViewIssuers=['TA_GSM','GSM','AM','OM','SYSTEM_ADMIN'].includes(state.me.role_code);
-  app.innerHTML=`<div class="section-gap"><section class="panel"><div class="statistics-page-heading"><h2>${canExport?'景点数据统计与月结导出':'景点数据统计'}</h2><span class="access-mode ${canExport?'can-export':'read-only'}">${canExport?'可导出':'只读'}</span></div><form id="statsFilter" class="statistics-filter"><label>月份<input name="month" type="month" value="${monthNow()}" required></label><label>景点圈<select name="attraction_id"><option value="">全部</option>${opt(state.options.employee_circles||state.options.attractions)}</select></label><label>Title<select name="title"><option value="">CM/TR全部</option><option value="CM">CM</option><option value="TR">TR</option><option value="SUPERVISOR">主管</option></select></label><label>员工搜索<input name="keyword" placeholder="姓名/员工号"></label>${canViewIssuers?'<label>管理层被认可人群<select name="issuer_population"><option value="frontline">CM/TR</option><option value="supervisor">LEAD</option><option value="all">全部人群</option></select></label><label>管理层签卡人搜索<input name="issuer_keyword" placeholder="AM、OM等签卡人姓名/工号"></label>':''}<div class="statistics-actions"><button class="primary">查询统计</button>${canExport?' <button type="button" id="exportBtn" class="secondary">导出 Excel</button>':''}</div></form>${canExport?'<div id="recentExports" class="recent-exports"><span class="field-hint">正在加载最近导出记录…</span></div>':''}</section><section class="panel statistics-views"><div class="statistics-view-tabs" role="tablist"><button type="button" class="primary" data-stats-view="month" role="tab" aria-selected="true">当月统计</button><button type="button" class="secondary" data-stats-view="trend" role="tab" aria-selected="false">月度趋势</button></div><label class="trend-span" hidden>回溯月数<select id="trendSpan">${TREND_SPANS.map(n=>`<option value="${n}"${n===6?' selected':''}>${n} 个月</option>`).join('')}</select></label></section><div id="statsResults"></div></div>`;
+  app.innerHTML=`<div class="section-gap statistics-workspace"><section class="panel stats-query"><div class="statistics-page-heading"><h2>${canExport?'景点数据与导出':'景点数据统计'}</h2><span class="access-mode ${canExport?'can-export':'read-only'}">${canExport?'可导出':'只读'}</span></div>
+    <form id="statsFilter" class="statistics-filter"><label>月份<input name="month" type="month" value="${monthNow()}" required></label><label>景点圈<select name="attraction_id"><option value="">全部</option>${opt(state.options.employee_circles||state.options.attractions)}</select></label><label>人员类别<select name="title"><option value="">CM/TR全部</option><option value="CM">CM</option><option value="TR">TR</option><option value="SUPERVISOR">主管</option></select></label><label>员工搜索<input name="keyword" placeholder="姓名/员工号"></label>
+    ${canViewIssuers?'<details class="issuer-filters"><summary>管理层筛选<span hidden>已设置</span></summary><div><label>管理层被认可人群<select name="issuer_population"><option value="frontline">CM/TR</option><option value="supervisor">LEAD</option><option value="all">全部人群</option></select></label><label>管理层签卡人搜索<input name="issuer_keyword" placeholder="AM、OM等签卡人姓名/工号"></label></div></details>':''}
+    <div class="statistics-actions"><button class="primary">查询统计</button>${canExport?' <button type="button" id="exportBtn" class="secondary">导出 Excel</button>':''}</div></form>
+    <div class="stats-tools">${canExport?'<div id="recentExports" class="recent-exports"><span class="field-hint">正在加载最近导出记录…</span></div>':''}</div></section>
+    <section class="statistics-views"><div class="statistics-view-tabs" role="tablist"><button type="button" class="primary" data-stats-view="month" role="tab" aria-selected="true">当月统计</button><button type="button" class="secondary" data-stats-view="trend" role="tab" aria-selected="false">月度趋势</button></div><label class="trend-span" hidden>回溯月数<select id="trendSpan">${TREND_SPANS.map(n=>`<option value="${n}"${n===6?' selected':''}>${n} 个月</option>`).join('')}</select></label></section><div id="statsResults"></div></div>`;
   const form=document.getElementById('statsFilter');
   if(['GSM','AM','OM'].includes(state.me.base_role_code||state.me.role_code)){
     const trial=document.createElement('details');
-    trial.className='panel attendance-medals';
+    trial.className='attendance-medals';
     trial.innerHTML='<summary>全勤勋章试行结果</summary><div data-statistics-medal-trial></div>';
-    form.closest('.panel').after(trial);
+    app.querySelector('.stats-tools').append(trial);
     trial.ontoggle=()=>{
       const host=trial.querySelector('[data-statistics-medal-trial]');
       if(trial.open&&!host.hasChildNodes())mountTrialMedalResults(host,{isCurrent:()=>request.isCurrent()});
@@ -278,6 +284,16 @@ async function renderStatistics(){
   const preferenceKey=`recognition-v2:statistics-filters:${state.me.employee_no}`,queryButton=form.querySelector('button[type="submit"],button:not([type])'),resultsHost=document.getElementById('statsResults');
   try{applyStatisticsFilters(form,JSON.parse(localStorage.getItem(preferenceKey)||'{}'));}catch(_error){}
   if(listRestore?.filters)applyStatisticsFilters(form,listRestore.filters);
+  const issuerFilters=form.querySelector('.issuer-filters');
+  if(issuerFilters){
+    const markIssuerFilters=()=>{
+      const active=form.elements.issuer_population.value!=='frontline'||Boolean(form.elements.issuer_keyword.value.trim());
+      issuerFilters.querySelector('summary span').hidden=!active;
+      return active;
+    };
+    issuerFilters.open=markIssuerFilters();
+    issuerFilters.addEventListener('input',markIssuerFilters);
+  }
   if(state.me.admin_circles){
     form.elements.attraction_id.querySelector('option[value=""]')?.remove();
     if(!form.elements.attraction_id.value)form.elements.attraction_id.selectedIndex=0;

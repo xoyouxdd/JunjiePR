@@ -20,7 +20,7 @@ from app.database.connection import get_db, read_transaction, write_transaction
 from app.employee_numbers import employee_number_aliases
 from app.http_utils import client_ip
 from app.json_digest import json_digest
-from app.month_closure import ensure_month_open
+from app.month_closure import ensure_employee_month_open
 from app.quarterly_efficiency_models import (
     EFFICIENCY_SOURCE, EFFICIENCY_TYPE, QuarterlyEfficiencyBatch, QuarterlyEfficiencyFile, QuarterlyEfficiencyMonth,
 )
@@ -31,7 +31,7 @@ from app.score_policy import loa_month_exclusion
 from app.services.activities import available_points_for_employees
 from app.services.audit import write_audit
 from app.services.identity import base_roles_at, duties_at_bulk
-from app.services.quarterly_efficiency_points import bounded_points_change, excluded_employees
+from app.services.quarterly_efficiency_points import excluded_employees, loa_unrecovered, quarterly_adjustment
 from app.v2_auth import V2User, can_correct_archived_scores, require_roles, revalidate_user
 from app.v2_models import Attraction, Employee, EmployeeMonthOrganizationSnapshot, RecognitionRecord, RecognitionType, Role
 
@@ -244,32 +244,41 @@ def _plan(db, user, payload, shared, month):
         return {"issues": issues, "pending": pending, "month": month}
     if not upcoming and not previous:
         raise HTTPException(400, "当前名单没有可入账的员工。")
-    for circle in {row["circle_id"] for row in [*previous.values(), *upcoming.values()]}:
-        ensure_month_open(db, month, circle, "导入季度效率加分")
-    excluded = excluded_employees(db, month, previous.keys() | upcoming.keys())
-    previous_credits = dict(db.query(RecognitionRecord.id, RecognitionRecord.credited_fraction).filter(
-        RecognitionRecord.id.in_([row["recognition_id"] for row in previous.values()])).all()) if previous else {}
-    old_points = {employee_id: int(2 * previous_credits[row["recognition_id"]]) for employee_id, row in previous.items()}
+    affected = previous.keys() | upcoming.keys()
+    circles = {row["circle_id"] for row in [*previous.values(), *upcoming.values()]}
+    ensure_employee_month_open(db, month, affected, circles, "导入季度效率加分")
+    excluded = excluded_employees(db, month, affected)
+    previous_credits = {r.id: r for r in db.query(
+        RecognitionRecord.id, RecognitionRecord.credited_fraction, RecognitionRecord.scoring_policy_json
+    ).filter(RecognitionRecord.id.in_([row["recognition_id"] for row in previous.values()]))} if previous else {}
+    old_points = {eid: int(2 * previous_credits[row["recognition_id"]].credited_fraction)
+                  for eid, row in previous.items()}
+    # A replacement file may omit a person and later put them back. Carry only
+    # unresolved LOA offsets from the latest batch of this quarter and entry.
+    omitted = {r["employee_id"]: r["loa_unrecovered"] for r in json.loads(current.adjustment_json)
+               if r.get("removed") and r.get("loa_unrecovered")} if current else {}
     new_points = {employee_id: 0 if employee_id in excluded else row["points"] for employee_id, row in upcoming.items()}
     decreases = {employee_id for employee_id, value in old_points.items() if value > new_points.get(employee_id, 0)}
     available = available_points_for_employees(db, decreases)
     changes = []
-    for employee_id in sorted(previous.keys() | upcoming.keys()):
+    for employee_id in sorted(affected):
         old, new = previous.get(employee_id), upcoming.get(employee_id)
         old_credit, new_credit = old_points.get(employee_id, 0), new_points.get(employee_id, 0)
         delta = new_credit - old_credit
-        actual = bounded_points_change(delta, available.get(employee_id, 0))
+        pending = (loa_unrecovered(previous_credits[old["recognition_id"]].scoring_policy_json)
+                   if old else omitted.pop(employee_id, 0))
+        adjustment = quarterly_adjustment(delta, available.get(employee_id, 0), pending,
+                                          excluded=employee_id in excluded)
         changes.append({**(new or old), "removed": new is None,
                         "old_score": 0 if employee_id in excluded else old_credit / 2,
                         "file_score": (new or old)["points"] / 2, "loa_excluded": new is not None and employee_id in excluded,
-                        "score": new_credit / 2, "credited_points": new_credit, "points_due": delta, "points_delta": actual,
-                        "shortfall": actual - delta if delta < 0 else 0})
+                        "score": new_credit / 2, "credited_points": new_credit, **adjustment})
     confirmation = json_digest({"owner": user.id, "quarter": payload.quarter, "entry": payload.entry, "month": month,
                                 "prior": current.id if current else None, "files": payload.files, "issues": issues, "rows": changes})
     return {"month": month, "close_date": close_date, "confirmation": confirmation, "pending": 0,
             "issues": issues, "rows": changes, "previous": batch_summary(current, month, db) if current else None,
             "count": len(upcoming), "total_score": sum(new_points.values()) / 2,
-            "points_delta": sum(row["points_delta"] for row in changes)}
+            "points_delta": sum(row["points_delta"] for row in changes), "_omitted": omitted}
 
 
 @router.get("/status")
@@ -434,7 +443,9 @@ def preview(payload: ImportPlan, db: Session = Depends(get_db), user: V2User = D
     with read_transaction(db):
         _require_archived_batch(db, user, payload.quarter, payload.entry)
         month = _configured_month(db, payload.quarter, payload.entry)
-        return _plan(db, user, payload, _shared_files(db, payload.quarter, payload.entry), month)
+        plan = _plan(db, user, payload, _shared_files(db, payload.quarter, payload.entry), month)
+        plan.pop("_omitted", None)
+        return plan
 
 
 def _recognition(row, user, kind, month, close_date, quarter):
@@ -453,7 +464,8 @@ def _recognition(row, user, kind, month, close_date, quarter):
         status="confirmed", monthly_cap_rule_code="configured_category",
         scoring_policy_json=json.dumps({"configured": True, "loa_excluded": row["loa_excluded"],
                                         "points_delta": row["points_delta"], "points_due": row["points_due"],
-                                        "shortfall": row["shortfall"]}),
+                                        "shortfall": row["shortfall"], "loa_unrecovered": row["loa_unrecovered"],
+                                        "loa_offset": row["loa_offset"]}),
     )
 
 
@@ -503,7 +515,9 @@ def commit(payload: ImportConfirmation, request: Request, db: Session = Depends(
                 active.append((row, record))
         db.flush()
         batch.records_json = json.dumps([{**row, "recognition_id": record.id} for row, record in active], ensure_ascii=False)
-        batch.adjustment_json = json.dumps(plan["rows"], ensure_ascii=False)
+        carry = [{"employee_id": eid, "removed": True, "loa_unrecovered": points}
+                 for eid, points in plan["_omitted"].items()]
+        batch.adjustment_json = json.dumps(plan["rows"] + carry, ensure_ascii=False)
         for row in plan["rows"]:
             if not row["points_due"]:
                 continue
@@ -513,7 +527,8 @@ def commit(payload: ImportConfirmation, request: Request, db: Session = Depends(
                 business_date=plan["close_date"], detail_json=json.dumps({
                     "category": row["label"], "signer_name": user.name, "source": row["source"],
                     "quarter": payload.quarter, "score_month": plan["month"], "batch_id": batch.id,
-                    "points_due": row["points_due"], "shortfall": row["shortfall"], "overwritten": old is not None,
+                    "points_due": row["points_due"], "shortfall": row["shortfall"], "loa_offset": row["loa_offset"],
+                    "overwritten": old is not None,
                 }, ensure_ascii=False),
             ))
         result = batch_summary(batch, month)

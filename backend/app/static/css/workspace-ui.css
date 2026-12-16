@@ -255,6 +255,9 @@
   #app[data-workspace-ui] .hr-report-page .statistics-filter label:has([name=template]) { grid-column: 1/-1; }
   #app[data-workspace-ui] .hr-report-page .table-wrap table { min-width: 620px; table-layout: auto; }
   #app[data-workspace-ui] .hr-report-page :is(th,td) { padding: 10px 12px; font-size: var(--fs-base); }
+  #app[data-workspace-ui] [data-report-difference] .table-wrap table { min-width: 0; width: 100%; table-layout: fixed; }
+  #app[data-workspace-ui] [data-report-difference] :is(th,td) { padding: 9px 5px; font-size: var(--fs-sm); white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; text-align: right; }
+  #app[data-workspace-ui] [data-report-difference] :is(th,td):first-child { width: 40%; text-align: left; }
 }
 /* Narrow phones need a full row for localized date text and its native picker. */
 /* Video learning shares the workspace shell and native form/button tokens. */
@@ -370,6 +373,124 @@
 .recent-export-history > summary::after { content: '⌄'; color: var(--text-secondary); }
 .recent-export-history[open] > summary::after { transform: rotate(180deg); }
 .recent-export-history[open] > summary { margin-bottom: 10px; }
+
+/* Work forms share the shell but keep their own controls and data scopes. */
+.app-shell:has(>#app[data-workspace-ui] :is(.entry-workspace,.statistics-workspace,.review-page,.hr-directory))>#pageHeading{display:none}
+#app[data-workspace-ui] .registration-links{display:flex;gap:8px;flex-wrap:wrap}
+#app[data-workspace-ui] .registration-links button{width:auto;min-height:44px;padding:8px 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid var(--line);background:var(--panel);color:var(--primary-dark)}
+#app[data-workspace-ui] .registration-links button::after{content:'↓';font-weight:400}
+#app[data-workspace-ui] .registration-links button:hover{border-color:var(--primary)}
+#app[data-view="register"] .section-gap>:is(section,details){scroll-margin-top:92px}
+#app[data-workspace-ui] :is(.review-heading,.entry-heading){display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 16px}
+#app[data-workspace-ui] :is(.review-heading,.entry-heading) h2{margin:0}
+#app[data-workspace-ui] .review-heading{margin-bottom:16px}
+#app[data-workspace-ui] .review-heading p{margin:4px 0 0;font-size:var(--fs-base);color:var(--text-secondary)}
+#app[data-workspace-ui] .review-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#app[data-workspace-ui] :is(.review-tools,.entry-heading) button{min-height:44px;width:auto;padding:8px 12px;font-size:var(--fs-base)}
+#app[data-workspace-ui] .review-tools #reviewFocusToggle{color:var(--primary-dark);background:var(--surface-tint);border:1px solid var(--line)}
+#app[data-workspace-ui] .review-page .work-card-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px}
+#app[data-workspace-ui] .review-page .review-status{margin-left:auto}
+#app[data-workspace-ui] .review-page .work-card .review-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+#app[data-workspace-ui] .review-page .work-card .review-actions:empty{display:none}
+#app[data-workspace-ui] .review-page .work-card .review-actions button{flex:1;min-height:44px;width:auto}
+#app[data-workspace-ui] .review-page td.review-actions button{min-height:44px;margin:2px}
+
+#app[data-workspace-ui] .entry-heading+p{margin:4px 0 12px}
+#app[data-workspace-ui] #entryResults{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+#app[data-workspace-ui] .entry-records h3{display:flex;align-items:center;gap:8px;margin:0 0 10px}
+#app[data-workspace-ui] .entry-materials,#app[data-workspace-ui] .monthly-recognition-rates{padding:0 16px}
+#app[data-workspace-ui] :is(.entry-materials,.monthly-recognition-rates)[open]{padding-bottom:16px}
+#app[data-workspace-ui] :is(.entry-materials,.monthly-recognition-rates)>summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:52px;cursor:pointer;color:var(--text-label);font-weight:600;list-style:none}
+#app[data-workspace-ui] :is(.entry-materials,.monthly-recognition-rates)>summary::-webkit-details-marker{display:none}
+#app[data-workspace-ui] :is(.entry-materials,.monthly-recognition-rates)>summary::after{content:'⌄';margin-left:auto;color:var(--text-secondary)}
+#app[data-workspace-ui] :is(.entry-materials,.monthly-recognition-rates)[open]>summary::after{transform:rotate(180deg)}
+#app[data-workspace-ui] .entry-materials summary small{font-weight:400;color:var(--text-secondary)}
+#app[data-workspace-ui] :is(.entry-material-filters,.issuer-filters>div){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
+#app[data-workspace-ui] .entry-material-filters label{min-width:0;margin:0;max-width:none}
+#app[data-workspace-ui] .entry-workspace .work-card-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#app[data-workspace-ui] .entry-workspace .work-card+.work-card{margin-top:10px}
+@media(min-width:1200px){
+  #app[data-workspace-ui] #entryFilter{grid-template-columns:repeat(5,minmax(0,1fr)) auto}
+  #app[data-workspace-ui] #entryFilter:has([name=scope]){grid-template-columns:repeat(6,minmax(0,1fr)) auto}
+  #app[data-workspace-ui] #entryFilter button{min-width:78px}
+}
+
+#app[data-workspace-ui] .statistics-workspace{gap:10px}
+#app[data-workspace-ui] .stats-query{padding-bottom:12px}
+#app[data-workspace-ui] #statsFilter{align-items:end;grid-template-columns:repeat(4,minmax(0,1fr))}
+#app[data-workspace-ui] .issuer-filters{grid-column:1/3;min-width:0}
+#app[data-workspace-ui] .issuer-filters summary{cursor:pointer;line-height:44px;font-weight:600;color:var(--primary-dark);font-size:var(--fs-base)}
+#app[data-workspace-ui] .issuer-filters summary span{margin-left:8px;font-weight:400;color:var(--text-secondary)}
+#app[data-workspace-ui] .issuer-filters[open]{grid-column:1/-1}
+#app[data-workspace-ui] .issuer-filters>div{margin:0}
+#app[data-workspace-ui] .issuer-filters label{min-width:0}
+#app[data-workspace-ui] #statsFilter .statistics-actions{grid-column:3/-1;display:flex;gap:8px;justify-content:flex-end}
+#app[data-workspace-ui] .stats-tools:not(:empty){display:flex;align-items:center;flex-wrap:wrap;gap:0 24px;margin-top:10px;border-top:1px solid var(--line);padding-top:4px}
+#app[data-workspace-ui] .stats-tools .recent-exports{min-width:0;max-width:100%;margin:0;padding:0;border:0}
+#app[data-workspace-ui] .stats-tools summary{cursor:pointer;min-height:44px;line-height:44px;font-size:var(--fs-base);color:var(--text-label)}
+#app[data-workspace-ui] .stats-tools>:is(details[open],:has(details[open])){flex:1 0 100%;max-width:100%}
+#app[data-workspace-ui] .statistics-workspace .statistics-view-tabs{margin-bottom:0}
+#app[data-workspace-ui] .statistics-workspace #statsResults{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#app[data-workspace-ui] .statistics-workspace #statsResults>.panel{margin:0}
+#app[data-workspace-ui] .statistics-workspace #statisticsDetail:empty{display:none}
+
+/* Keep each native HR disclosure mounted. Only an open tool needs a full row. */
+#app[data-workspace-ui] .hr-directory{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:10px}
+#app[data-workspace-ui] .hr-directory>:is(.hr-roster,details[open]){grid-column:1/-1}
+#app[data-workspace-ui] .hr-directory>.account-status-panel{padding:0}
+#app[data-workspace-ui] .hr-directory>.account-status-panel>summary{padding:12px 14px;min-height:54px;gap:6px;background:var(--surface-raised)}
+#app[data-workspace-ui] .hr-directory>.account-status-panel>summary strong{font-size:var(--fs-md)}
+#app[data-workspace-ui] .hr-directory>.account-status-panel>summary .badge,
+#app[data-workspace-ui] .hr-directory>.account-status-panel:not([open])>summary small{display:none}
+#app[data-workspace-ui] .hr-directory>.account-status-panel[open]>summary{background:var(--surface-tint)}
+#app[data-workspace-ui] .hr-roster>h2{margin:0 0 4px}
+#app[data-workspace-ui] .hr-roster>.field-hint{margin:0 0 12px}
+@media(max-width:1199px){
+  #app[data-workspace-ui] .hr-directory{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #app[data-workspace-ui] #statsFilter{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #app[data-workspace-ui] #statsFilter .statistics-actions{grid-column:1/-1}
+  #app[data-workspace-ui] .issuer-filters{grid-column:1/-1}
+}
+@media(max-width:760px){
+  #app[data-workspace-ui] .registration-links{gap:6px}
+  #app[data-workspace-ui] .registration-links button{flex:1 1 auto;font-size:var(--fs-base);padding:8px;gap:4px;justify-content:center}
+  #app[data-workspace-ui] .review-tools{width:100%}
+  #app[data-workspace-ui] .review-tools button{flex:1}
+  #app[data-workspace-ui] .review-heading{margin-bottom:12px}
+  #app[data-workspace-ui] .review-page .review-focused .work-card{padding:12px}
+  #app[data-workspace-ui] .entry-heading button{padding:6px;background:transparent;color:var(--primary-dark)}
+  #app[data-workspace-ui] #entryFilter>label:has([name=scope]){grid-column:1/-1}
+  #app[data-workspace-ui] #entryFilter>label:has([name=keyword]),#app[data-workspace-ui] #entryFilter>button:last-child{grid-column:auto}
+  #app[data-workspace-ui] #entryFilter>button{min-height:46px}
+  #app[data-workspace-ui] :is(.entry-materials,.monthly-recognition-rates){padding-inline:12px}
+  #app[data-workspace-ui] .entry-materials>summary{font-size:var(--fs-base);gap:5px}
+  #app[data-workspace-ui] .issuer-filters>div{grid-template-columns:minmax(0,1fr)}
+  #app[data-workspace-ui] .issuer-filters label>:is(input,select){height:46px;min-height:46px;margin:0;width:100%}
+  #app[data-workspace-ui] #statsFilter{gap:8px 10px}
+  #app[data-workspace-ui] #statsFilter .statistics-actions button{flex:1;min-width:0}
+  #app[data-workspace-ui] .stats-tools:not(:empty){gap:0 10px;justify-content:space-between}
+  #app[data-workspace-ui] .stats-tools summary{font-size:var(--fs-sm)}
+  #app[data-workspace-ui] .stats-tools .recent-export-history summary{gap:4px}
+  #app[data-workspace-ui] .hr-directory{gap:8px}
+  #app[data-workspace-ui] .hr-directory>.account-status-panel>summary{min-height:50px;padding:10px;gap:3px}
+  #app[data-workspace-ui] .hr-directory>.account-status-panel>summary strong{font-size:var(--fs-base)}
+  #app[data-workspace-ui] .hr-roster .hr-org-toolbar{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #app[data-workspace-ui] .hr-roster .hr-org-toolbar label{display:grid;grid-template-rows:auto 46px;min-width:0;gap:6px}
+  #app[data-workspace-ui] .hr-roster .hr-org-toolbar :is(input,select){min-width:0;width:100%;height:46px;min-height:46px;margin:0}
+  #app[data-workspace-ui] .hr-roster .hr-org-toolbar label:has(#hrCircleFilter){grid-column:1/-1}
+}
+@media(min-width:375px) and (max-width:760px){
+  #app[data-view="register"] #recognitionForm>.grid.two{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+  #app[data-view="register"] #recognitionForm .employee-picker-filters{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
+  #app[data-view="register"] #recognitionForm :is(.grid.two,.employee-picker-filters) label{min-width:0}
+}
+@media(max-width:360px){
+  #app[data-workspace-ui] #statsFilter{grid-template-columns:minmax(0,1fr)}
+  #app[data-workspace-ui] .hr-directory>.account-status-panel>summary{padding-inline:6px}
+  #app[data-workspace-ui] .hr-directory>.account-status-panel>summary strong{font-size:12px;text-wrap:balance}
+  #app[data-workspace-ui] .registration-links button{padding-inline:5px;font-size:12px}
+  #app[data-workspace-ui] .registration-links button::after{display:none}
+}
 @media (max-width: 760px) {
   #app[data-workspace-ui] .recent-export-history .table-wrap { border: 0; overflow: visible; }
   #app[data-workspace-ui] .recent-export-table { min-width: 0; width: 100%; }
@@ -498,4 +619,86 @@
   .hr-report-page .hr-rank-mobile dt { font-size: var(--fs-sm); }
   .hr-report-page .hr-rank-mobile dd { margin: 0; }
   .hr-report-page .hr-slide-nav label { order: 3; flex-basis: 100%; }
+}
+
+/* Only landing views with their own title suppress the duplicate shell title. */
+.app-shell:has(>#app[data-view="videoLearning"] .video-tabs,>#app[data-view="learningShares"] .learning-heading,>#app[data-view="guestLetters"] .guest-heading)>#pageHeading{display:none}
+#app .video-learning .video-tabs{margin:4px 0 14px;gap:0 18px}
+#app .video-learning .video-tabs button{min-height:44px}
+#app .video-learning .video-search{margin-bottom:12px}
+#app .video-learning .video-card-copy progress{display:block;accent-color:var(--primary);margin-top:6px;width:100%;height:6px;border:0;border-radius:6px;overflow:hidden;background:var(--surface-soft)}
+#app .video-learning .video-card-copy progress::-webkit-progress-bar{background:var(--surface-soft)}
+#app .video-learning .video-card-copy progress::-webkit-progress-value{background:var(--primary)}
+#app .video-learning>.video-cache-tools{border-top:1px solid var(--line);padding-top:12px;margin:14px 0 0;gap:8px}
+#app .video-learning>.video-cache-tools button{width:auto;min-height:44px;font-size:var(--fs-base)}
+#app .video-learning>.video-cache-tools span{flex:1 1 180px}
+@media(max-width:760px){
+  #app .video-learning .video-heading{margin-bottom:4px;gap:8px}
+  #app .video-learning .video-tabs{justify-content:space-between;gap:0 5px;margin-bottom:12px}
+  #app .video-learning .video-tabs button{font-size:var(--fs-base);padding-inline:0}
+  #app .video-learning .video-grid{gap:10px}
+  #app .video-learning .video-card-open{display:grid;align-items:center;grid-template-columns:minmax(88px,34%) minmax(0,1fr);gap:10px;padding:10px}
+  #app .video-learning .video-thumb{width:100%;border-radius:8px;overflow:hidden;aspect-ratio:4/3}
+  #app .video-learning .video-cover-placeholder{align-content:start;gap:2px;padding-top:5px;font-size:11px}
+  #app .video-learning .video-cover-placeholder svg{width:20px;height:20px}
+  #app .video-learning .video-duration{inset:auto 4px 4px auto;font-size:11px}
+  #app .video-learning .video-card-copy{min-width:0;padding:0}
+  #app .video-learning .video-card-copy h3{font-size:var(--fs-md)}
+  #app .video-learning .video-card-copy p{margin-top:4px}
+  #app .video-learning .video-card .video-engagement{padding:0 10px 10px}
+}
+
+/* System operations: use all available columns without changing health states. */
+#app[data-view="operations"] .operations-heading h2{margin:0;font-size:var(--fs-xl)}
+#app[data-view="operations"] .operations-heading p{margin:4px 0 0;font-size:var(--fs-base);color:var(--text-secondary)}
+#app[data-view="operations"] .operations-metrics{grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px}
+#app[data-view="operations"] .operations-metrics>div{background:var(--surface-soft);border-radius:10px;padding:12px}
+#app[data-view="operations"] .operations-metrics strong{white-space:normal;line-height:1.45}
+#app[data-view="operations"] .operations-closures{grid-template-columns:repeat(auto-fit,minmax(215px,1fr))}
+#app[data-view="operations"] .operations-closures>div{display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap}
+#app[data-view="operations"] .operations-closures small{margin-left:auto}
+#app[data-view="operations"] .operations-backup>.field-hint{margin:10px 0 0}
+#app[data-view="operations"] [data-operations-review]{min-height:44px;margin-top:8px}
+@media(max-width:760px){
+  #app[data-view="operations"] .operations-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #app[data-view="operations"] .operations-metrics>div{padding:9px}
+  #app[data-view="operations"] .operations-metrics>div:last-child:nth-child(odd){grid-column:1/-1;display:flex;align-items:center;justify-content:space-between}
+  #app[data-view="operations"] [data-operations-review]{font-size:var(--fs-base);padding-inline:6px}
+  #app[data-view="operations"] .operations-closures{grid-template-columns:minmax(0,1fr)}
+}
+
+/* Shared feedback stays inside these views, including their local empty states. */
+#app:is([data-view="operations"],[data-view="activities"],[data-view="videoLearning"],[data-view="learningShares"],[data-view="guestLetters"]) :is(.empty,.error){overflow-wrap:anywhere;line-height:1.65}
+#app:is([data-view="operations"],[data-view="activities"],[data-view="videoLearning"],[data-view="learningShares"],[data-view="guestLetters"]) :is(button,summary,a):focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+
+/* Account tools stay in their authorized view. Exclude forced password and
+   board dialogs, which use different navigation and confirmation flows. */
+.app-shell:has(>#app:is([data-view="circleHrAccounts"],[data-view="logs"],[data-view="password"])[data-workspace-ui])>#pageHeading{display:none}
+#app[data-view="circleHrAccounts"] .section-gap>.actions{margin:0;gap:8px}
+#app[data-view="circleHrAccounts"] .grant-filters{padding:12px;border:1px solid var(--line);border-radius:11px;background:var(--surface-soft);gap:10px}
+#app[data-view="circleHrAccounts"] .grant-filters label{display:grid;grid-template-rows:auto 46px;gap:5px;min-width:0}
+#app[data-view="circleHrAccounts"] .grant-filters :is(input,select){height:46px;min-height:46px;margin:0;background-color:var(--panel)}
+#app[data-view="circleHrAccounts"] .grant-filters select{padding-block:0;line-height:normal}
+#app[data-view="circleHrAccounts"] [data-grant-total]{margin:10px 0 0;line-height:1.55}
+#app[data-view="circleHrAccounts"] .admin-row{gap:6px 16px;padding:12px 0;border-color:var(--line)}
+#app[data-view="circleHrAccounts"] .admin-row .actions{margin:0}
+#app[data-view="circleHrAccounts"] .admin-row .actions button{min-height:44px;font-size:var(--fs-base);padding-inline:10px}
+#app[data-view="circleHrAccounts"] .admin-row [data-action="disable"]{background:var(--danger-bg-soft);color:var(--danger-text);border:1px solid var(--danger-border)}
+#app[data-view="circleHrAccounts"] .grant-overview summary{min-height:44px;line-height:28px}
+#app[data-view="logs"] .audit-log-panel>.field-hint{margin:4px 0;color:var(--text-secondary)}
+#app[data-view="logs"] .audit-log-panel>.table-wrap{margin-top:12px}
+#app[data-view="logs"] .audit-log-panel [data-audit-batch]{min-height:44px}
+#app[data-view="password"] .panel>h2{margin:0 0 4px}
+#app[data-view="password"] .panel>h2+p{margin:0 0 12px;color:var(--text-secondary)}
+#app[data-view="password"] .password-form{gap:12px}
+body:has(#app[data-workspace-ui]:is([data-view="circleHrAccounts"],[data-view="password"],[data-view="operations"])) .modal-card .modal-actions{display:flex;gap:10px;flex-wrap:wrap}
+body:has(#app[data-workspace-ui]:is([data-view="circleHrAccounts"],[data-view="password"],[data-view="operations"])) .modal-card .modal-actions>button{min-height:44px}
+@media(max-width:760px){
+  #app[data-view="circleHrAccounts"] .grant-filters{grid-template-columns:repeat(2,minmax(0,1fr));padding:10px}
+  #app[data-view="circleHrAccounts"] .grant-filters label:first-child{grid-column:1/-1}
+  #app[data-view="circleHrAccounts"] .admin-row .actions{display:grid;grid-template-columns:1fr 1fr minmax(60px,.65fr);gap:6px}
+  #app[data-view="circleHrAccounts"] .admin-row .actions button{padding-inline:4px;min-width:0}
+}
+@media(max-width:360px){
+  #app[data-view="circleHrAccounts"] .grant-filters{grid-template-columns:minmax(0,1fr)}
 }

@@ -56,6 +56,10 @@
 .personal-score-parts span { color: var(--muted); font-size: 13px; }
 .personal-score-breakdown .member-score-items { grid-template-columns: repeat(auto-fit,minmax(65px,1fr)); padding: 12px 0; }
 .personal-score-breakdown .field-hint { margin: 0 0 14px; }
+.personal-score-explanation { padding: 12px 0 16px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.6; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.personal-score-explanation p { margin: 4px 0; color: var(--text-label); }
+.personal-score-explanation button { margin-top: 8px; }
+.personal-score-breakdown .member-score-item span { overflow-wrap: anywhere; }
 
 /* Lifetime activity points use a light card and a separate footer for the ledger. */
 #app .personal-points .activity-points-card { display: flex; flex-direction: column; height: 100%; margin: 0; padding: 0!important; border: 0!important; border-radius: inherit!important; background: transparent!important; box-shadow: none!important; }
@@ -277,3 +281,13 @@ html[data-skin] #app[data-view=home] + #themeStory:not([hidden]) { margin-top: 1
 .honor-hub-compact .honor-history-fold{margin:0}
 #app .personal-keepsakes .honor-hub-compact .member-rank-copy h3{margin:0 auto 3px;text-align:center}
 .personal-avatar-settings .avatar-wardrobe-heading>button{width:auto;flex:0 0 auto;margin:0}
+
+/* Only adjust overview rhythm. Keep the medal, memory and letter readers intact. */
+#app .personal-center #homeRecognitionContext,#app .personal-center .personal-content-grid{gap:14px}
+#app .personal-center .personal-mail-title,#app .personal-center .personal-section-heading{margin-bottom:8px}
+#app .personal-center .personal-content-grid :is(.personal-mail,.personal-keepsakes){padding-block:18px}
+#app .personal-center .personal-mail :is(.guest-home-entry,.recognition-mail-entry,.personal-records>details>summary){min-height:60px}
+@container personal (max-width:600px){
+  #app .personal-center #homeRecognitionContext,#app .personal-center .personal-content-grid{gap:10px}
+  #app .personal-center .personal-content-grid :is(.personal-mail,.personal-keepsakes){padding-block:14px}
+}

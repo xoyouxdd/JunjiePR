@@ -68,6 +68,9 @@ def manages(event, user):
 
 
 def visible(event, user):
+    if event.template_key == 'clearance':
+        from app.services.activity_clearance import scope
+        return manages(event, user) or (event.state != 'draft' and scope(event, user))
     return manages(event, user) or (eligible(user) and event.state != 'draft' and
         (not json.loads(event.circles_json) or user.employee.attraction_id in json.loads(event.circles_json)))
 
@@ -236,18 +239,24 @@ def activity_contents(db, event):
     return lots, prizes_by_lot
 
 
-def draft_revision(event, lots, prizes_by_lot):
+def draft_revision(db, event, lots, prizes_by_lot):
     # Include persisted values and row IDs so a stale form cannot save or publish a changed draft.
+    extra = []
+    if event.template_key == 'clearance':
+        # Even an empty zone has an editable deadline independent of its lots.
+        from app.activities_models import ActivityClearance
+        extra.append(db.get(ActivityClearance, event.id).deadlines_json)
     return digest([event.id, event.title, event.description, event.kind, event.template_key,
         event.starts_at, event.ends_at, event.claim_until, event.location, event.circles_json, event.helpers_json,
+        *extra,
         [[lot.id, lot.name, lot.price, lot.per_person, lot.step, lot.extend_seconds, lot.ends_at, lot.state,
           [[prize.id, prize.name, prize.quantity, prize.description] for prize in prizes_by_lot[lot.id]],
           *([lot.auction_rules_json] if lot.auction_rules_json else [])]
          for lot in lots]])
 
 
-def require_current_draft(event, contents, revision):
-    if revision != draft_revision(event, *contents):
+def require_current_draft(db, event, contents, revision):
+    if revision != draft_revision(db, event, *contents):
         fail('草稿已在其他页面更新，请刷新后再操作')
 
 
@@ -279,12 +288,14 @@ def edit_draft_prizes(db, user, lot, prizes, specs, *, allow_add_remove):
 
 
 def edit_draft(db, event, user, payload):
+    if event.template_key == 'clearance':
+        fail('请使用清仓活动编辑入口', 422)
     if event.owner_id != user.id or not creator(user):
         fail('仅活动发起人可编辑草稿', 403)
     if event.state != 'draft':
         fail('只有未发布的草稿可以编辑')
     lots, prizes_by_lot = activity_contents(db, event)
-    require_current_draft(event, (lots, prizes_by_lot), payload.revision)
+    require_current_draft(db, event, (lots, prizes_by_lot), payload.revision)
     validate_activity_schedule(db, payload, event.kind, event.template_key)
 
     lots_by_id = {lot.id: lot for lot in lots}
@@ -323,9 +334,17 @@ def publish(db, event, user, *, revision=None):
         fail('仅发起GSM可发布活动', 403)
     if event.state != 'draft' or event.ends_at <= now():
         fail('活动已发布或截止时间已过')
-    if revision is not None:
-        require_current_draft(event, activity_contents(db, event), revision)
+    if event.template_key == 'clearance':
+        contents = activity_contents(db, event)
+        require_current_draft(db, event, contents, revision)
+        if any(l.state != 'open' or l.ends_at <= now() for l in contents[0]):
+            fail('请重新核对草稿的分区截止时间和库存')
+    elif revision is not None:
+        require_current_draft(db, event, activity_contents(db, event), revision)
     event.state = 'published'
+    if event.template_key == 'clearance':
+        from app.services.activity_clearance import capture_opening
+        capture_opening(db, event)
     audit(db, user, event, '发布积点活动', {})
     return {'id': event.id, 'state': event.state}
 
@@ -354,7 +373,7 @@ def join(db, lot, event, user, count):
     return {'numbers': ids, 'cost': count * lot.price}
 
 
-def bid(db, lot, event, user, amount, *, accepted_default_terms=None):
+def bid(db, lot, event, user, amount, *, accepted_default_terms=None, expected_price=None):
     first_bid = False
     starts_at = None
     if event.template_key == 'auction':
@@ -365,11 +384,18 @@ def bid(db, lot, event, user, amount, *, accepted_default_terms=None):
             starts_at = datetime.fromisoformat(rules['starts_at'])
         first_bid = not db.query(ActivityBid.id).filter_by(lot_id=lot.id, employee_id=user.id).first()
     participate(event, lot, user, starts_at=starts_at)
+    if event.template_key == 'clearance':
+        from app.services.activity_clearance import validate_bid
+        first_bid = validate_bid(db, event, lot, user, accepted_default_terms)
     if event.kind != 'auction':
         fail('该奖池不接受竞价')
     if first_bid and accepted_default_terms is not True:
         fail('首次出价前请确认成交违约规则', 422)
     minimum = lot.highest_price + lot.step if lot.highest_employee_id else lot.price
+    if event.template_key == 'clearance' and expected_price is not None and expected_price != lot.highest_price:
+        fail({'code': 'price_changed', 'message': f'最新最低出价为{minimum}积点，请重新确认',
+              'highest_price': lot.highest_price, 'leading': lot.highest_employee_id == user.id,
+              'ends_at': lot.ends_at.isoformat(), 'balance': balances(db, user.id)})
     if amount < minimum:
         fail(f'最低有效出价为{minimum}积点')
     own_hold = lot.highest_price if lot.highest_employee_id == user.id else 0
@@ -380,11 +406,16 @@ def bid(db, lot, event, user, amount, *, accepted_default_terms=None):
     if lot.extend_seconds and (lot.ends_at - now()).total_seconds() <= lot.extend_seconds:
         lot.ends_at = now() + timedelta(seconds=lot.extend_seconds)
         # Preserve a practical pickup window even after repeated extensions.
-        event.claim_until = max(event.claim_until, lot.ends_at + timedelta(days=1))
+        if event.template_key != 'clearance' or lot.ends_at >= event.claim_until:
+            event.claim_until = max(event.claim_until, lot.ends_at + timedelta(days=1))
     db.add(ActivityBid(lot_id=lot.id, employee_id=user.id, amount=amount))
     audit(db, user, event, '积点竞价', {'lot_id': lot.id, 'amount': amount, 'ends_at': lot.ends_at.isoformat(),
-        **({'accepted_default_rate_percent': 25} if first_bid else {})})
-    return {'amount': amount, 'ends_at': lot.ends_at.isoformat()}
+        **({'accepted_default_rate_percent': 100 if event.template_key == 'clearance' else 25} if first_bid else {})})
+    result = {'amount': amount, 'ends_at': lot.ends_at.isoformat()}
+    if event.template_key == 'clearance':
+        delta = amount - own_hold
+        result['balance'] = {**funds, 'available': funds['available'] - delta, 'frozen': funds['frozen'] + delta}
+    return result
 
 
 def settle_lot(db, lot, event):
@@ -453,6 +484,13 @@ def settle_auction_default(db, award, event, user, reason):
 def fulfill(db, award, event, user, action, reason, verified_return=False):
     if not manages(event, user):
         fail('没有发奖权限', 403)
+    if event.template_key == 'clearance':
+        if user.id == award.employee_id:
+            fail('不可处理本人的兑奖记录', 403)
+        if action not in {'issue', 'claim'} and event.owner_id != user.id:
+            fail('仅发起人可以处理异常、退款和逾期', 403)
+        if action in {'issue', 'claim'} and now() > event.claim_until:
+            fail('已超过领取截止时间，不可发放')
     from app.services import activity_receipts as receipts
     if action in {'issue', 'claim'}:
         # Older clients cannot bypass employee signature by posting the old claim action.
@@ -499,7 +537,10 @@ def detail(db, event, user, *, include_awards=True, template_history=False):
         'manager': manager, 'owner': event.owner_id == user.id, 'server_time': now().isoformat(),
         'in_scope': not json.loads(event.circles_json) or user.employee.attraction_id in json.loads(event.circles_json), 'lots': []}
     if editable:
-        result['draft_revision'] = draft_revision(event, lots, prizes_by_lot)
+        result['draft_revision'] = draft_revision(db, event, lots, prizes_by_lot)
+    if event.template_key == 'clearance':
+        from app.services.activity_clearance import fill_detail
+        return fill_detail(db, user, event, result, lots, prizes_by_lot)
     for lot in lots:
         rules = json.loads(lot.auction_rules_json or 'null')
         bid_scope = can_bid_lot(user, rules) if event.template_key == 'auction' else result['in_scope']

@@ -46,7 +46,16 @@ async function renderReview(showHistory=false, offset=0){
   const table=`<div class="table-wrap sticky-col"><table><thead><tr><th>认可日期 / 提交时间</th><th>${supervisorQueue?'主管':'组员'}</th><th>认可信息</th><th>分值</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map(reviewTableRow).join('')||'<tr><td colspan="6" class="empty">暂无记录</td></tr>'}</tbody></table></div>`;
   const hint=showHistory?`已处理记录（已确认和不通过，共${total}条）`:`待复核记录（共${total}条，最早提交的在前）`;
   const pager=(total>limit||pageOffset>0||hasMore)?`<div class="pagination"><button type="button" id="reviewPrev" class="secondary" ${pageOffset<=0?'disabled':''}>上一页</button><span>本页${rows.length}条 · 共${total}条</span><button type="button" id="reviewNext" class="secondary" ${hasMore?'':'disabled'}>下一页</button></div>`:'';
-  if(!request.write(`<section class="panel review-page"><div class="record-line"><h2>${supervisorQueue?'主管复核':'复核'}</h2><button type="button" class="secondary" id="reviewHistoryToggle">${showHistory?'返回待处理':'查看已处理历史'}</button></div><p>${hint}</p>${!showHistory?`<div class="review-focus-toolbar"><span>${focused?'逐条核对图片与内容；处理成功后载入最早待复核的一条。':'可切换为逐条处理，每次专注一条完整记录。'}</span><button type="button" class="secondary" id="reviewFocusToggle">${focused?'返回完整列表':'逐条处理'}</button></div>`:''}<div class="${focused?'review-focused':''}">${focused||mobileQuery.matches?`<div class="work-card-list">${cards}</div>`:table}</div>${focused?'':pager}</section>`))return;
+  if(!request.write(`<section class="panel review-page">
+    <div class="review-heading">
+      <div><h2>${supervisorQueue?'主管复核':'复核'}</h2><p>${hint}</p></div>
+      <div class="review-tools">
+        ${!showHistory?`<button type="button" class="secondary" id="reviewFocusToggle">${focused?'返回完整列表':'逐条处理'}</button>`:''}
+        <button type="button" class="secondary" id="reviewHistoryToggle">${showHistory?'返回待处理':'查看已处理历史'}</button>
+      </div>
+    </div>
+    ${focused?'<p class="field-hint">逐条核对图片与内容，处理成功后载入最早待复核的一条。</p>':''}
+    <div class="${focused?'review-focused':''}">${focused||mobileQuery.matches?`<div class="work-card-list">${cards}</div>`:table}</div>${focused?'':pager}</section>`))return;
   const reload=(history,offset)=>{const owner=captureViewContext(app,{latest:false});clearPageResources();void renderReview(history,offset).catch(error=>{if(error?.name!=='AbortError'&&owner.isCurrent())toast(error.message||'加载复核记录失败，请重试',true);});};
   const handleLayoutChange=()=>reload(showHistory,pageOffset);
   mobileQuery.addEventListener?.('change',handleLayoutChange);

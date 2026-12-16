@@ -107,8 +107,8 @@ export function warehouseNavigation({owner, active, capture, restore, busy, onEr
     if (history.state?.warehouse?.scope === scope) {
       const {warehouse,...rest} = history.state;
       history.replaceState(rest,'',originalUrl);
-      history.scrollRestoration = originalScroll;
     }
+    history.scrollRestoration = originalScroll;
   });
   if (reload) layers.push({kind:'page',from:{view:'home'},index:0});
   write(false);

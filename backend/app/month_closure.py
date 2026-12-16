@@ -60,6 +60,27 @@ def employee_score_month_circles(recorded_circle, current_circle, score_circle):
     return (record_circle, score_circle) if score_circle is not None and score_circle != record_circle else (record_circle,)
 
 
+def employee_month_scopes(db: Session, month: str, employee_ids) -> dict[int, tuple[int | None, ...]]:
+    """Resolve live and frozen circles in one read, even for a whole import."""
+    if not employee_ids:
+        return {}
+    snapshot = EmployeeMonthOrganizationSnapshot
+    rows = db.query(Employee.id, Employee.attraction_id, snapshot.attraction_id).outerjoin(
+        snapshot, and_(snapshot.employee_id == Employee.id, snapshot.score_month == month)
+    ).filter(Employee.id.in_(employee_ids))
+    return {eid: employee_score_month_circles(None, current, frozen) for eid, current, frozen in rows}
+
+
+def ensure_employee_month_open(db: Session, month: str, employee_ids, recorded_circles, operation: str) -> None:
+    """Cards and leave affect the original record, live roster and sealed score."""
+    circles = set(recorded_circles)
+    for scopes in employee_month_scopes(db, month, employee_ids).values():
+        circles.update(scopes)
+    circles.discard(None)
+    for circle in sorted(circles) or (None,):
+        ensure_month_open(db, month, circle, operation)
+
+
 def ensure_employee_score_months_open(db: Session, employee_id: int, recorded_circle: int | None,
                                      months: tuple[str, ...], operation: str) -> None:
     employee = db.get(Employee, employee_id)
@@ -138,8 +159,15 @@ def month_close_work_queries(db: Session, month: str, attraction_id: int | None)
     pending_recognitions = db.query(RecognitionRecord).filter(
         RecognitionRecord.recognition_month == month,
         RecognitionRecord.status == "pending",
-        *(() if attraction_id is None else (RecognitionRecord.home_attraction_id == attraction_id,)),
     )
+    if attraction_id is not None:
+        snapshot = EmployeeMonthOrganizationSnapshot
+        pending_recognitions = pending_recognitions.outerjoin(
+            Employee, Employee.id == RecognitionRecord.employee_id
+        ).outerjoin(
+            snapshot, and_(snapshot.employee_id == RecognitionRecord.employee_id, snapshot.score_month == month)
+        ).filter(or_(RecognitionRecord.home_attraction_id == attraction_id,
+                     Employee.attraction_id == attraction_id, snapshot.attraction_id == attraction_id))
     unresolved_materials = db.query(DeductionRecord).filter(
         DeductionRecord.deduction_month == month,
         DeductionRecord.status.in_({"pending_material", "material_processing", "material_failed"}),

@@ -103,7 +103,6 @@ body:has(#app[data-view="warehouse"]) :is(#themeStory,#pageHeading) { display: n
 .wh-quick-heading :is(h3,h4) { margin: 0; font-size: 1rem; }
 .warehouse-workbench .wh-quick-location .wh-quick-heading .wh-button { color: #d7fffa; padding: 4px 5px; font-size: .8rem; flex: none; }
 .warehouse-workbench .wh-quick-location .wh-quick-heading .wh-button:hover { color: #123d47; }
-.wh-home-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(225px,28%); gap: 16px; align-items: start; }
 .wh-module-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .warehouse-workbench .wh-module {
   position: relative;
@@ -413,7 +412,6 @@ body:has(#app[data-view="warehouse"]) :is(#themeStory,#pageHeading) { display: n
 
 @media (max-width: 760px) {
   .wh-dialog:has(.wh-query-sheet) { width: min(520px,100%); max-width: 100%; max-height: 90dvh; margin: auto auto 0; padding: 12px 17px max(18px,env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; }
-  .wh-home-layout { grid-template-columns: minmax(0,1fr); }
   .wh-overview { grid-template-columns: minmax(0,1fr); }
   .wh-overview-main { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .wh-overview-main .wh-overview-stats { margin: 0; }
@@ -488,3 +486,33 @@ body:has(#app[data-view="warehouse"]) :is(#themeStory,#pageHeading) { display: n
   .wh-query-receipt img { width: 42px; height: 37px; }
 }
 @media (prefers-reduced-motion: reduce) { .warehouse-workbench .wh-module { transition: none; } }
+
+/* Home actions and rack share the overview. Leave transaction screens alone. */
+.wh-overview .wh-overview-main{min-width:0}
+.wh-overview .wh-module-grid{width:100%;margin-top:20px;gap:10px}
+.wh-overview .wh-module{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;align-content:center;gap:4px 10px;padding:12px 14px;min-width:0;min-height:72px;border-radius:12px;box-shadow:none}
+.wh-overview .wh-module-symbol{width:32px;height:32px;margin:0}
+.wh-overview .wh-module-name{font-size:1rem;line-height:1.35}
+.wh-overview .wh-module-description{grid-column:1/-1;line-height:1.4}
+.wh-overview .wh-module-arrow{display:none}
+.wh-overview .wh-module--out:enabled{background:#126989;border-color:#68abc1}
+.wh-body>.wh-owners{margin-top:12px}
+@media(min-width:761px){
+  #app[data-view="warehouse"] .wh-overview h2{font-size:30px}
+  .wh-overview .wh-overview-stats{margin-top:14px}
+  .wh-overview .wh-overview-stats dd{font-size:30px}
+  .wh-body>.wh-owners{grid-template-columns:minmax(0,1fr) minmax(225px,32%);align-items:center;gap:8px 22px}
+  .wh-body>.wh-owners .wh-owner-heading,.wh-body>.wh-owners .wh-owner-list{grid-column:1}
+  .wh-body>.wh-owners .wh-owner-tools{grid-column:2;grid-row:1/span 2}
+  .wh-body>.wh-owners:not(:has(.wh-owner-tools)){grid-template-columns:1fr}
+}
+@media(max-width:960px){
+  .wh-overview .wh-module-grid{gap:8px;margin-top:6px}
+  .wh-overview .wh-module{gap:4px 7px;min-height:56px;padding:8px 10px}
+  .wh-overview .wh-module-symbol{width:28px;height:28px}
+  .wh-overview .wh-module-name{font-size:15px}
+}
+@media(max-width:355px){
+  .wh-overview .wh-module{padding:7px;column-gap:5px}
+  .wh-overview .wh-module-name{font-size:14px}
+}

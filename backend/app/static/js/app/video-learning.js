@@ -150,6 +150,30 @@ async function renderVideoLearning(){
   if(ctx.isCurrent())await showLibrary(options);
 }
 
+// Shorter cards put many more covers inside the browser's native preload
+// distance. Supply the URL once, as each thumbnail enters the viewport.
+function observeLibraryCovers(){
+  const covers=app.querySelectorAll('img[data-video-cover]');
+  if(!covers.length)return;
+  const load=img=>{
+    img.src=img.dataset.videoCover;
+    delete img.dataset.videoCover;
+  };
+  if(typeof IntersectionObserver!=='function'){
+    covers.forEach(load);
+    return;
+  }
+  const observer=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      if(!isIntersecting||!target.isConnected||!target.hasAttribute('data-video-cover'))continue;
+      observer.unobserve(target);
+      load(target);
+    }
+  });
+  covers.forEach(img=>observer.observe(img));
+  registerPageCleanup(()=>observer.disconnect());
+}
+
 async function showLibrary(options,position){
   clearPageResources();
   const ctx=beginViewRequest();
@@ -180,7 +204,13 @@ async function showLibrary(options,position){
     filters.offset=Math.max(0,Math.floor((data.total-1)/24)*24);
     return showLibrary(options,position);
   }
-  if(!ctx.write(`<section class="panel video-learning"><header class="video-heading"><div><h2>视频学习</h2><p class="field-hint">内部学习资料 · 按授权景点查看</p></div>${options.can_upload?'<button type="button" class="primary" data-video-upload>＋ 上传视频</button>':''}</header><div class="video-cache-tools"><span class="field-hint" data-video-cache-usage>缓存加速按需保存，观看始终需要联网</span><button type="button" class="secondary" data-video-cache-clear>清理设备缓存</button></div><nav class="video-tabs" aria-label="视频栏目">${[['all','全部视频'],['continued','继续观看'],...(options.engagement_enabled?[['saved','我的收藏']]:[]),...((options.can_upload||options.can_manage_history)?[['mine','我发布的']]:[])].map(([id,name])=>`<button type="button" class="${filters.tab===id?'video-tab-active':''}" data-video-tab="${id}" aria-pressed="${filters.tab===id}">${name}</button>`).join('')}</nav><form class="video-search" id="videoSearch"><label><span class="sr-only">搜索视频</span><input type="search" name="keyword" maxlength="120" value="${esc(filters.keyword)}" placeholder="搜索视频标题"></label><label><span class="sr-only">所属景点</span><select name="circle"><option value="">授权景点全部</option>${options.circles.map(c=>`<option value="${c.id}" ${String(c.id)===filters.circle?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><button class="secondary" type="submit">搜索</button></form><div class="video-section-heading"><h3>${filters.tab==='mine'?'我发布的视频':filters.tab==='continued'?'继续学习':filters.tab==='saved'?'收藏的视频':'学习视频'}</h3><span class="field-hint">${data.total} 个视频</span></div><div class="video-grid">${data.items.map(row=>`<article class="video-card"><button type="button" class="video-card-open" data-video-id="${row.id}"><div class="video-thumb">${row.cover_url?`<img src="${esc(portalPath(row.cover_url))}" alt="" loading="lazy">`:`<div class="video-cover-placeholder">${navIcon('videoLearning')}<span>${esc(labels[row.status])}</span></div>`}<span class="video-duration">${row.duration?time(row.duration):labels[row.status]}</span></div><div class="video-card-copy"><h3>${esc(row.title)}</h3><p>${esc(row.audience_label||row.attraction_name)} · ${esc(row.published_at?.slice(0,10)||row.created_at.slice(0,10))}</p>${filters.tab==='mine'?`<p>${esc(labels[row.status])} · 版本${row.version}</p>`:row.position?`<p class="video-progress-label">已看至 ${time(row.position)}</p>`:''}</div></button>${renderVideoEngagement(row)}</article>`).join('')}</div>${!data.items.length?`<div class="video-empty">${navIcon('videoLearning')}<h3>${filters.keyword?'没有找到匹配的视频':filters.tab==='continued'?'还没有观看记录':filters.tab==='mine'?'还没有上传视频':filters.tab==='saved'?'还没有收藏的视频':'当前暂无学习视频'}</h3><p class="field-hint">${filters.keyword?'换一个关键词或景点试试。':filters.tab==='continued'?'从全部视频开始，之后可在这里接着观看。':filters.tab==='saved'?'点视频上的「收藏」，之后可在这里找到。':'视频发布后会显示在这里。'}</p></div>`:''}<div class="video-pagination">${filters.offset?'<button type="button" class="secondary" data-video-prev>上一页</button>':''}${data.next_offset!==null?'<button type="button" class="secondary" data-video-next>下一页</button>':''}</div></section>`))return;
+  if(!ctx.write(`<section class="panel video-learning"><header class="video-heading"><div><h2>视频学习</h2><p class="field-hint">内部学习资料 · 按授权景点查看</p></div>${options.can_upload?'<button type="button" class="primary" data-video-upload>＋ 上传视频</button>':''}</header>
+    <nav class="video-tabs" aria-label="视频栏目">${[['all','全部视频'],['continued','继续观看'],...(options.engagement_enabled?[['saved','我的收藏']]:[]),...((options.can_upload||options.can_manage_history)?[['mine','我发布的']]:[])].map(([id,name])=>`<button type="button" class="${filters.tab===id?'video-tab-active':''}" data-video-tab="${id}" aria-pressed="${filters.tab===id}">${name}</button>`).join('')}</nav>
+    <form class="video-search" id="videoSearch"><label><span class="sr-only">搜索视频</span><input type="search" name="keyword" maxlength="120" value="${esc(filters.keyword)}" placeholder="搜索视频标题"></label><label><span class="sr-only">所属景点</span><select name="circle"><option value="">授权景点全部</option>${options.circles.map(c=>`<option value="${c.id}" ${String(c.id)===filters.circle?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><button class="secondary" type="submit">搜索</button></form>
+    <div class="video-section-heading"><h3>${filters.tab==='mine'?'我发布的视频':filters.tab==='continued'?'继续学习':filters.tab==='saved'?'收藏的视频':'学习视频'}</h3><span class="field-hint">${data.total} 个视频</span></div>
+    <div class="video-grid">${data.items.map(row=>`<article class="video-card"><button type="button" class="video-card-open" data-video-id="${row.id}"><div class="video-thumb">${row.cover_url?`<img data-video-cover="${esc(portalPath(row.cover_url))}" alt="" loading="lazy">`:`<div class="video-cover-placeholder">${navIcon('videoLearning')}<span>${esc(labels[row.status])}</span></div>`}<span class="video-duration">${row.duration?time(row.duration):labels[row.status]}</span></div><div class="video-card-copy"><h3>${esc(row.title)}</h3><p>${esc(row.audience_label||row.attraction_name)} · ${esc(row.published_at?.slice(0,10)||row.created_at.slice(0,10))}</p>${filters.tab==='mine'?`<p>${esc(labels[row.status])} · 版本${row.version}</p>`:row.position?`<p class="video-progress-label">已看至 ${time(row.position)}</p>${Number(row.duration)>0?`<progress aria-label="观看进度" max="${Number(row.duration)}" value="${Math.min(Number(row.duration),Number(row.position))}"></progress>`:''}`:''}</div></button>${renderVideoEngagement(row)}</article>`).join('')}</div>${!data.items.length?`<div class="video-empty">${navIcon('videoLearning')}<h3>${filters.keyword?'没有找到匹配的视频':filters.tab==='continued'?'还没有观看记录':filters.tab==='mine'?'还没有上传视频':filters.tab==='saved'?'还没有收藏的视频':'当前暂无学习视频'}</h3><p class="field-hint">${filters.keyword?'换一个关键词或景点试试。':filters.tab==='continued'?'从全部视频开始，之后可在这里接着观看。':filters.tab==='saved'?'点视频上的「收藏」，之后可在这里找到。':'视频发布后会显示在这里。'}</p></div>`:''}
+    <div class="video-pagination">${filters.offset?'<button type="button" class="secondary" data-video-prev>上一页</button>':''}${data.next_offset!==null?'<button type="button" class="secondary" data-video-next>下一页</button>':''}</div>
+    <div class="video-cache-tools"><span class="field-hint" data-video-cache-usage>缓存加速按需保存，观看始终需要联网</span><button type="button" class="secondary" data-video-cache-clear>清理设备缓存</button></div></section>`))return;
   const cacheUsage=get('[data-video-cache-usage]');
   void cacheMessage('fz-video-stats').then(info=>{if(ctx.isCurrent())cacheUsage.textContent=info.unsupported?'当前使用正常在线播放，设备缓存不可用':`设备缓存 ${size(info.bytes)} / 300 MB · 7天未用清理 · 观看需联网`;});
   get('[data-video-cache-clear]').onclick=async()=>{const info=await cacheMessage('fz-video-clear');if(ctx.isCurrent()){cacheUsage.textContent=info.unsupported?'当前设备缓存不可用':'设备缓存已清理 · 观看需联网';}};
@@ -208,6 +238,7 @@ async function showLibrary(options,position){
     }
   }
   if(position)restoreLibraryPosition(position);
+  observeLibraryCovers();
   get('[data-video-upload]')?.addEventListener('click',event=>{
     if(!event.currentTarget.isConnected)return;
     const origin=libraryPosition();

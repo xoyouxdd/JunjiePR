@@ -30,7 +30,7 @@ from app.access_policy import (
     ensure_scoped_hr_employee,
     void_operator_snapshot,
 )
-from app.month_closure import ensure_employee_score_months_open, ensure_month_open
+from app.month_closure import ensure_employee_month_open
 from app.idempotency import (
     existing_submission,
     normalize_request_key,
@@ -186,7 +186,7 @@ async def create_sick_leave(
     target, target_role = ensure_enabled_frontline_target(db, employee_id, "病假")
     ensure_scoped_hr_employee(db, user, target)
     ensure_operational_target_scope(user, target)
-    ensure_month_open(db, start.strftime("%Y-%m"), target.attraction_id, "新增病假")
+    ensure_employee_month_open(db, start.strftime("%Y-%m"), (target.id,), (target.attraction_id,), "新增病假")
     overlaps = active_sick_leave_overlaps(db, target.id, leave_start_date, leave_end_date)
     if overlaps:
         raise HTTPException(409, detail=sick_leave_overlap_detail(overlaps))
@@ -241,6 +241,8 @@ async def create_sick_leave(
         )
         db.add(row)
         db.flush()
+        # A transfer or a first close may have completed during proof upload.
+        ensure_employee_month_open(db, row.attendance_month, (target.id,), (row.attraction_id_snapshot,), "新增病假")
         if is_violation:
             if first_statement:
                 reviewer = checked_upgrade_reviewer(db, violation_reviewer_id)
@@ -375,11 +377,7 @@ def void_sick_leave(record_id: int, payload: dict, request: Request, db: Session
         raise HTTPException(409, "月度缺勤数据请从缺勤登记核对并覆盖")
     if row.status != "active":
         raise HTTPException(400, "病假已经作废")
-    employee = db.get(Employee, row.employee_id)
-    if admin:
-        ensure_employee_score_months_open(db, row.employee_id, row.attraction_id_snapshot, (row.attendance_month,), "作废病假")
-    else:
-        ensure_month_open(db, row.attendance_month, row.attraction_id_snapshot or (employee.attraction_id if employee else None), "作废病假")
+    ensure_employee_month_open(db, row.attendance_month, (row.employee_id,), (row.attraction_id_snapshot,), "作废病假")
     reason = str(payload.get("reason") or "").strip()
     if not reason or len(reason) > 500:
         raise HTTPException(400, "请填写500字以内的作废原因")

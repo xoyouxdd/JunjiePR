@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from sqlalchemy.orm import Session
 
 from app.data_cache import invalidate_data_caches
-from app.database.connection import get_db, write_transaction
+from app.database.connection import get_db, read_transaction, write_transaction
 from app.v2_auth import V2User, current_user
 
 from . import service
@@ -147,7 +147,14 @@ async def publish(payload: Publish, request: Request, db: DB, user: User):
 
 
 @router.get("/admin/letters")
-def manager_letters(db: DB, user: User, q: Search = "", page: Page = 1, page_size: PageSize = 50):
+def manager_letters(db: DB, user: User, q: Search = "", page: Page = 1, page_size: PageSize = 50,
+                    waiting_only: bool = False):
+    if waiting_only:
+        with read_transaction(db):
+            require_manager(db, user)
+            if user.base_role.code == "ADMIN" and not user.delegated("reward"):
+                raise HTTPException(403, "未开通奖励库存与发放")
+            return service.waiting_letters(db, page, page_size)
     require_manager(db, user)
     return service.list_letters(db, employee_id=None, saved=False, q=q, page=page, page_size=page_size)
 

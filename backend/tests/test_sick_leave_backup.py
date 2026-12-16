@@ -212,6 +212,48 @@ def test_loa_month_close_and_multiday_confirmation_are_checked(client):
     assert confirmed.status_code == 200, confirmed.text
 
 
+def test_transferred_employee_frozen_month_blocks_single_and_whole_import(client):
+    from app.v2_models import EmployeeMonthOrganizationSnapshot
+
+    login(client)
+    month = "2097-07"
+    target, other = employee_id(), employee_id("CMTEST02")
+    url = "/api/sick-leave-imports"
+    saved = client.post(url + "/single", data=form(target, month + "-02"))
+    assert saved.status_code == 200, saved.text
+    token = "transfer-after-preview"
+    # The transferred employee is absent from the upload. Their old row would still be covered.
+    sick_leave_import._store_preview(token, {
+        "created_at": datetime.now(), "filename": "month.xls", "content": b"", "month": month,
+        **_preview_metadata(month), "user_id": client.get("/api/me").json()["id"],
+        "matched": [{"employee_id": other, **_preview_identity(other), "date": month + "-03",
+                     "days": Decimal("1"), "leave_type": "全薪病假"}],
+        "unmatched": [], "loa_protected": [], "errors": [],
+    })
+    with SessionLocal() as db:
+        current = db.get(Employee, target).attraction_id
+        frozen = db.query(Attraction).filter(Attraction.employee_circle.is_(True),
+            ~Attraction.id.in_([current, db.get(Employee, other).attraction_id])).first().id
+        db.add(EmployeeMonthOrganizationSnapshot(employee_id=target, score_month=month, attraction_id=frozen))
+        db.add(MonthClosure(closure_month=month, attraction_id=frozen, status="closed"))
+        before = employee_month_scores(db, month, [target, other])
+        db.commit()
+    for response in (
+        client.post(url + "/single", data=form(target, month + "-04")),
+        client.post(url + "/commit", json={"token": token, "month": month}),
+    ):
+        assert response.status_code == 423, response.text
+        assert response.json()["detail"]["attraction_id"] == frozen
+    with SessionLocal() as db:
+        assert employee_month_scores(db, month, [target, other]) == before
+        assert db.query(SickLeaveRecord).filter_by(attendance_month=month).one().status == "active"
+        db.query(MonthClosure).filter_by(closure_month=month).one().status = "open"
+        db.commit()
+    retry = client.post(url + "/commit", json={"token": token, "month": month})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["replaced_record_count"] == 1
+
+
 def test_full_month_file_covers_backup_even_when_employee_is_absent_from_file(client):
     login(client)
     target, absent = employee_id(), employee_id("CMTEST02")

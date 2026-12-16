@@ -35,6 +35,7 @@ from app.rotation.models import (
 from app.rotation.roster import SICK_LEAVE_RE, classify
 from app.rotation.namespace import tables_for, runtime_for, runtime_for_row
 from app.database.connection import SessionLocal, read_transaction
+from app.activity_priority import rotation_priority
 from app.runtime_environment import environment_kind
 
 
@@ -722,6 +723,7 @@ def end_stale_days(db: Session, cfg: RotationConfig, attraction_id: int, today: 
         advance(db, cfg, row, state, DAY_END)
 
 
+@rotation_priority()
 def tick_attraction(attraction_id: int, *, formal=False) -> None:
     """后台每秒调用。没有运行中的轮岗时只读不写，避免和其他请求的写入冲突。"""
     with SessionLocal() as db:

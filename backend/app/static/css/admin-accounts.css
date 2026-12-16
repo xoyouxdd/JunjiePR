@@ -10,3 +10,18 @@
 .admin-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;border-bottom:1px solid #cedce5;padding:16px 0;overflow-wrap:anywhere}
 .admin-row .actions,.admin-grant .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .admin-grant p,.admin-row p{margin:4px 0}
+.grant-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:12px; }
+.grant-filters label,.grant-filters select,.grant-filters input { min-width:0; width:100%; max-width:100%; }
+.grant-overview { flex:1 1 310px; min-width:0; }
+.grant-overview summary { cursor:pointer; padding:8px 0; font-weight:600; }
+.grant-section { border-top:1px solid var(--line); padding:10px 0 4px; font-size:14px; }
+.grant-section ul { margin:6px 0; padding:0; list-style:none; display:flex; gap:6px; flex-wrap:wrap; }
+.grant-section li { padding:5px 9px; border-radius:8px; background:var(--surface-soft); }
+.grant-changes { background:var(--surface-soft); border-left:3px solid var(--primary); border-radius:6px; padding:10px 12px; font-size:14px; line-height:1.55; overflow-wrap:anywhere; }
+.grant-changes .grant-removed { color:var(--danger); }
+.admin-row:has(details[open]) {align-items:flex-start}
+@media(max-width:600px){
+  .admin-row .actions { width:100%; }
+  .admin-row .actions button { flex:1 1 auto; }
+  .admin-grant { padding:10px; }
+}

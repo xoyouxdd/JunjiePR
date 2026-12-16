@@ -75,7 +75,10 @@ def test_lifecycle(isolated):
         row = ok(create(root,"9234100", admin_grant=grant))["employee"]
         url = PREFIX+"/"+str(row["id"])
         assert create(root,"9234100", admin_grant=grant).status_code == 400
-        assert ok(root.get(PREFIX))["items"][0]["features"] == ["staff"]
+        overview = ok(root.get(PREFIX))
+        assert overview["items"][0]["features"] == ["staff"]
+        assert overview["items"][0]["employee_active"] is True
+        assert set(ids) <= {c["id"] for c in overview["active_circles"]}
         c = TestClient(app)
         login(c,"9234100","4100")
         assert c.get("/api/options").status_code == 403

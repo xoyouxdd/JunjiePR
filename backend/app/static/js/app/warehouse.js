@@ -170,6 +170,14 @@ export async function renderWarehouse(root, context = {}) {
       <div class="wh-overview-main"><h2>物资管理</h2>${state.permissions?.export_inventory&&!manager()?`<a class="wh-button wh-export" href="${esc(portalPath('/api/warehouse/inventory/export.xlsx'))}" download>导出库存 Excel</a>`:''}
         <dl class="wh-overview-stats"><div><dt>物资种类</dt><dd>${fmt(items.length)}</dd></div>
           <div><dt>在用层位</dt><dd>${fmt(locationsInUse)} <span>/ ${fmt(locations().length)}</span></dd></div></dl>
+        <div class="wh-module-grid" aria-label="物资管理功能">${moduleActions.map(([action,title]) => {
+          const authorized = action === 'in' ? manager() : action === 'out' ? dispatch() : canRead();
+          return `<button type="button" class="wh-module wh-module--${action}" ${actionAttrs(action)}${authorized ? '' : ' disabled'}>
+            <span class="wh-module-symbol" aria-hidden="true"><i></i></span>
+            <span class="wh-module-name">${title}</span>
+            ${authorized ? '' : `<span class="wh-module-description">${action === 'in' ? '由仓库负责人办理' : '需要仓储操作权限'}</span>`}
+            <span class="wh-module-arrow" aria-hidden="true">↗</span></button>`;
+        }).join('')}</div>
       </div>
       <div class="wh-layout"><div class="wh-rack-zones" aria-label="从左往右的货架布局">${layout}</div>
         ${floor ? `<button type="button" class="wh-floor-summary" data-stock-level="${floorLevel}" aria-controls="wh-quick-location" aria-expanded="false" ${actionAttrs('quick-location',locationId(floor))}><span>${esc(locationName(floor))}</span><span>${levels[floorLevel] || '空置'} <span aria-hidden="true">⌄</span></span></button>` : ''}
@@ -178,15 +186,7 @@ export async function renderWarehouse(root, context = {}) {
       </div>
     </section>
     ${outOfStock.length ? `<details class="wh-panel wh-home-short"><summary>全仓缺货 · ${outOfStock.length} 种</summary><ul>${outOfStock.map(item => `<li>${button(item.name,'query-stock-item',itemId(item))}<span>${esc(quantity(item,0))}</span></li>`).join('')}</ul></details>` : ''}
-    <div class="wh-home-layout"><div class="wh-module-grid" aria-label="物资管理功能">${moduleActions.map(([action,title]) => {
-      const authorized = action === 'in' ? manager() : action === 'out' ? dispatch() : canRead();
-      return `<button type="button" class="wh-module wh-module--${action}" ${actionAttrs(action)}${authorized ? '' : ' disabled'}>
-        <span class="wh-module-symbol" aria-hidden="true"><i></i></span>
-        <span class="wh-module-name">${title}</span>
-        ${authorized ? '' : `<span class="wh-module-description">${action === 'in' ? '由仓库负责人办理' : '需要仓储操作权限'}</span>`}
-        <span class="wh-module-arrow" aria-hidden="true">↗</span></button>`;
-    }).join('')}</div>
-      ${ownerPanel()}</div>`;
+    ${ownerPanel()}`;
     if (manager()) {
       const ticket = revision;
       Promise.all([api('/issues'),api('/alerts')]).then(([issues,alerts]) => {

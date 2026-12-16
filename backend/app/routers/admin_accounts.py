@@ -12,7 +12,7 @@ from app.services.audit import write_audit
 from app.services.identity import base_role_at
 from app.v2_auth import current_user
 from app.v2_crypto import hash_password
-from app.v2_models import AdminGrant, Employee, UserAccount, UserSession
+from app.v2_models import AdminGrant, Attraction, Employee, UserAccount, UserSession
 
 router = APIRouter(prefix="/admin/delegated-accounts")
 
@@ -76,7 +76,12 @@ def accounts(db=Depends(get_db), user=Depends(highest)):
             .join(Employee, Employee.id == AdminGrant.employee_id)
             .join(UserAccount, UserAccount.employee_id == Employee.id)
             .order_by(Employee.employee_no).all())
-    return {"items": [details(*row) for row in rows]}
+    # Read current scopes once for the entire list; login options may be stale.
+    active = db.query(Attraction.id, Attraction.name).filter_by(
+        active=True, employee_circle=True).order_by(Attraction.id).all() if rows else []
+    return {"active_circles": [{"id": cid, "name": name} for cid, name in active],
+            "items": [{**details(grant, employee, account), "employee_active": employee.is_active}
+                      for grant, employee, account in rows]}
 
 
 @router.put("/{employee_id}")

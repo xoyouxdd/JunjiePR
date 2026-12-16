@@ -4,19 +4,36 @@ from typing import Literal
 from io import BytesIO
 import json
 import uuid
+from anyio import CapacityLimiter
+from anyio.lowlevel import RunVar
 from fastapi import APIRouter, Depends, Response, Request, UploadFile, File, Query
 from starlette.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from sqlalchemy import text
-from app.database.connection import write_transaction
 from app.v2_auth import current_user, load_user_identity
 from app.database.connection import get_db
 from app.activities_models import Activity, ActivityLot, ActivityAward, ActivityOperation, ActivityPrizePhoto, ActivityPrize, ActivityBid
 from app.services import activities as service
+from app.services import activity_clearance as clearance
 from app.services.activity_points import digest
+from app.activity_priority import activity_write, yield_to_rotation
 
 router = APIRouter(prefix='/activities')
+
+# One short auction query or bid at a time, before authentication checks out
+# a connection. Keep the DB transaction for integrity across server processes.
+_auction_slots = RunVar[CapacityLimiter]('activity_auction_slots')
+
+
+async def auction_slot():
+    limiter = _auction_slots.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(1)
+        _auction_slots.set(limiter)
+    async with limiter:
+        await yield_to_rotation()
+        yield
 
 
 class StrictModel(BaseModel):
@@ -94,6 +111,62 @@ class ActivityFields(RequestKey):
         return local_time(value)
 
 
+class ClearanceGroup(StrictModel):
+    name: str = Field(min_length=1, max_length=90)
+    zone: int = Field(ge=0, le=3, strict=True)
+    price: int = Field(ge=1, le=1000000, strict=True)
+    quantity: int = Field(ge=1, le=300, strict=True)
+    photo_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
+    description: str = Field(default='', max_length=1000)
+
+
+class ClearanceDraft(ActivityFields):
+    deadlines: list[datetime] = Field(min_length=4, max_length=4)
+    groups: list[ClearanceGroup] = Field(min_length=1, max_length=300)
+    helper_employee_nos: list[str] = Field(default_factory=list, max_length=30)
+    revision: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+
+    @field_validator('deadlines')
+    @classmethod
+    def shanghai_deadlines(cls, values):
+        return [local_time(v) for v in values]
+
+
+class ClearanceHelpers(RequestKey):
+    version: int = Field(ge=1, strict=True)
+    helper_employee_nos: list[str] = Field(max_length=30)
+
+
+class Relist(RequestKey):
+    ends_at: datetime
+    lot_ids: list[int] = Field(min_length=1, max_length=300)
+
+    @field_validator('ends_at')
+    @classmethod
+    def shanghai(cls, value):
+        return local_time(value)
+
+
+class SigningSelection(StrictModel):
+    award_ids: list[int] = Field(min_length=1, max_length=300)
+
+
+class BatchIssue(RequestKey, SigningSelection):
+    employee_id: int = Field(ge=1, strict=True)
+
+
+class SigningItem(StrictModel):
+    award_id: int = Field(ge=1, strict=True)
+    revision: int = Field(ge=1, strict=True)
+    snapshot_hash: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+class BatchSign(RequestKey):
+    items: list[SigningItem] = Field(min_length=1, max_length=300)
+    accepted: bool = Field(strict=True)
+    signature: str = Field(min_length=30, max_length=280000)
+
+
 class CreateActivity(ActivityFields):
     kind: Literal['draw', 'auction']
     template_key: Literal['ichiban', 'auction'] | None = None
@@ -118,6 +191,7 @@ class Join(RequestKey):
 
 class Bid(RequestKey):
     amount: int = Field(ge=1, le=1000000000, strict=True)
+    expected_price: int | None = Field(default=None, ge=0, le=1000000000, strict=True)
     accepted_default_terms: bool | None = Field(default=None, strict=True)
 
 
@@ -145,23 +219,27 @@ class SignatureRequest(RequestKey):
 async def upload_photo(file: UploadFile = File(...), db=Depends(get_db), user=Depends(current_user)):
     if not service.creator(user):
         service.fail('仅活动发起业务身份可上传奖品照片', 403)
-    from app.services.activity_photos import MAX_UPLOAD, normalize_photo
+    from app.services.activity_photos import MAX_UPLOAD
+    uploader = user.id
+    await run_in_threadpool(db.rollback)
     try:
         data = await file.read(MAX_UPLOAD+1)
     finally:
         await file.close()
-    jpeg, width, height = await run_in_threadpool(normalize_photo, data)
-    photo = ActivityPrizePhoto(id=uuid.uuid4().hex, uploaded_by=user.id, jpeg=jpeg, width=width, height=height)
+    return await run_in_threadpool(_save_photo, db, uploader, data)
+
+
+def _save_photo(db, uploader, data):
+    from app.services.activity_photos import normalize_photo
+    jpeg, width, height = normalize_photo(data)
+    photo = ActivityPrizePhoto(id=uuid.uuid4().hex, uploaded_by=uploader, jpeg=jpeg, width=width, height=height)
     result = {'id': photo.id, 'url': f'/api/activities/photos/{photo.id}', 'width': width, 'height': height, 'bytes': len(jpeg)}
-    try:
+    with activity_write(db):
         # Only abandoned uploads are removed. Bound prize photos remain historical evidence.
         db.query(ActivityPrizePhoto).filter(ActivityPrizePhoto.prize_id.is_(None),
             ActivityPrizePhoto.created_at < datetime.now()-timedelta(days=7)).delete(synchronize_session=False)
         db.add(photo)
         db.commit()
-    except Exception:
-        db.rollback()
-        raise
     return result
 
 
@@ -175,7 +253,15 @@ def read_photo(photo_id: str, request: Request, db=Depends(get_db), user=Depends
         prize = db.get(ActivityPrize, photo.prize_id)
         lot = db.get(ActivityLot, prize.lot_id)
         event = db.get(Activity, lot.activity_id)
-        if event.template_key == 'auction':
+        if event.template_key == 'clearance':
+            allowed = service.visible(event, user)
+            if not allowed and event.state != 'draft':
+                # A transferred participant keeps only the photos of styles they actually bid on.
+                from sqlalchemy import func
+                allowed = db.query(ActivityBid.id).join(ActivityLot).filter(
+                    ActivityLot.activity_id == event.id, ActivityBid.employee_id == user.id,
+                    func.json_extract(ActivityLot.auction_rules_json, '$.photo_id') == photo.id).first() is not None
+        elif event.template_key == 'auction':
             rules = json.loads(lot.auction_rules_json or 'null')
             allowed = service.manages(event, user) or (event.state != 'draft' and (
                 service.can_bid_lot(user, rules) or service.has_lot_history(db, lot.id, user.id)))
@@ -208,6 +294,8 @@ def atomic(db, user, payload, action, operation):
         fields.pop('revision')
     if isinstance(payload, Bid) and payload.accepted_default_terms is None:
         fields.pop('accepted_default_terms')
+    if isinstance(payload, Bid) and payload.expected_price is None:
+        fields.pop('expected_price')
     for lot in fields.get('lots', []):
         if lot['auction_rules'] is None:
             lot.pop('auction_rules')
@@ -218,7 +306,7 @@ def atomic(db, user, payload, action, operation):
                 if prize['photo_id'] is None:
                     prize.pop('photo_id')
     fingerprint = digest([action, fields])
-    with write_transaction(db):
+    with activity_write(db):
         prior = db.query(ActivityOperation).filter_by(employee_id=employee_id, request_key=payload.request_key).first()
         if prior:
             if prior.fingerprint != fingerprint:
@@ -262,14 +350,72 @@ def read_pending_redemptions(response: Response, page: int = Query(1, ge=1),
     return pending_redemptions(db, user.id, page, page_size)
 
 
-@router.get('/auction-live')
-def read_auction_live(response: Response, event_id: list[int] = Query(default=[], max_length=10), history: bool = False,
+@router.get('/auction-live', dependencies=[Depends(auction_slot)])
+def read_auction_live(event_id: list[int] = Query(default=[], max_length=10), history: bool = False,
                       db=Depends(get_db), user=Depends(current_user)):
     from app.services.activity_queries import auction_live
-    response.headers.update({'Cache-Control': 'private, no-store', 'Vary': 'Cookie'})
     db.rollback()
     db.execute(text('BEGIN'))
-    return auction_live(db, user, event_id, history=history)
+    try:
+        snapshot = auction_live(db, user, event_id, history=history)
+    finally:
+        db.rollback()
+    return JSONResponse(snapshot, headers={'Cache-Control': 'private, no-store', 'Vary': 'Cookie'})
+
+
+@router.get('/clearance/helpers')
+def find_clearance_helpers(response: Response, keyword: str = Query(min_length=1, max_length=80),
+                           db=Depends(get_db), user=Depends(current_user)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    return clearance.search_helpers(db, user, keyword)
+
+
+@router.post('/clearance')
+def create_clearance(payload: ClearanceDraft, db=Depends(get_db), user=Depends(current_user)):
+    return atomic(db, user, payload, 'clearance-create', lambda: clearance.draft(db, user, payload))
+
+
+@router.put('/{event_id}/clearance')
+def edit_clearance(event_id: int, payload: ClearanceDraft, db=Depends(get_db), user=Depends(current_user)):
+    return atomic(db, user, payload, ['clearance-edit', event_id], lambda: clearance.draft(db, user, payload, event_id))
+
+
+@router.post('/{event_id}/clearance/helpers')
+def adjust_clearance_helpers(event_id: int, payload: ClearanceHelpers, db=Depends(get_db), user=Depends(current_user)):
+    refresh_due(db)
+    return atomic(db, user, payload, ['clearance-helpers', event_id],
+                  lambda: clearance.change_helpers(db, user, event_id, payload))
+
+
+@router.post('/{event_id}/clearance/relist')
+def relist_clearance(event_id: int, payload: Relist, db=Depends(get_db), user=Depends(current_user)):
+    refresh_due(db)
+    return atomic(db, user, payload, ['clearance-relist', event_id],
+                  lambda: clearance.relist(db, user, event_id, payload))
+
+
+@router.post('/{event_id}/clearance/issue')
+def issue_clearance(event_id: int, payload: BatchIssue, db=Depends(get_db), user=Depends(current_user)):
+    return atomic(db, user, payload, ['clearance-issue', event_id],
+                  lambda: clearance.issue_many(db, user, event_id, payload))
+
+
+@router.post('/{event_id}/clearance/signing')
+def clearance_signing(event_id: int, payload: SigningSelection, response: Response,
+                      db=Depends(get_db), user=Depends(current_user)):
+    from app.services.activity_receipts import signing_context
+    response.headers['Cache-Control'] = 'private, no-store'
+    event = db.get(Activity, event_id)
+    if not event or event.template_key != 'clearance':
+        service.fail('清仓活动不存在', 404)
+    rows = clearance.grouped_awards(db, event_id, payload.award_ids)
+    return [signing_context(db, row.id, user) for row in rows]
+
+
+@router.post('/{event_id}/clearance/sign')
+def sign_clearance(event_id: int, payload: BatchSign, db=Depends(get_db), user=Depends(current_user)):
+    return atomic(db, user, payload, ['clearance-sign', event_id],
+                  lambda: clearance.sign_many(db, user, event_id, payload))
 
 
 @router.get('/{event_id}')
@@ -315,10 +461,11 @@ def export_receipts(event_id: int, db=Depends(get_db), user=Depends(current_user
     output = BytesIO()
     save_export_workbook(workbook, output)
     output.seek(0)
-    db.add(AuditLog(operator_id=operator_id, operator_name=operator_name, action='导出活动领取核销',
-        entity_type='activity', entity_id=str(event_id), created_at=service.now(),
-        after_json=json.dumps({'rows': len(data['rows']), 'spent': data['spent'], 'refund': data['refund']}, ensure_ascii=False)))
-    db.commit()
+    with activity_write(db):
+        db.add(AuditLog(operator_id=operator_id, operator_name=operator_name, action='导出活动领取核销',
+            entity_type='activity', entity_id=str(event_id), created_at=service.now(),
+            after_json=json.dumps({'rows': len(data['rows']), 'spent': data['spent'], 'refund': data['refund']}, ensure_ascii=False)))
+        db.commit()
     return StreamingResponse(output, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', headers={
         'Content-Disposition': content_disposition(f'activity_{event_id}_receipts.xlsx', f'活动领取核销_{event_id}.xlsx'),
         'Cache-Control': 'private, no-store', 'Vary': 'Cookie'})
@@ -350,15 +497,16 @@ def join(lot_id: int, payload: Join, db=Depends(get_db), user=Depends(current_us
     return atomic(db, user, payload, ['join', lot_id], run)
 
 
-@router.post('/lots/{lot_id}/bid')
+@router.post('/lots/{lot_id}/bid', dependencies=[Depends(auction_slot)])
 def bid(lot_id: int, payload: Bid, db=Depends(get_db), user=Depends(current_user)):
     refresh_due(db)
     def run():
         lot, event = service.lot_for(db, lot_id, user)
-        if event.template_key == 'auction' and (not user.employee.is_active or not user.account.enabled):
+        if event.template_key in ('auction', 'clearance') and (not user.employee.is_active or not user.account.enabled):
             service.fail('当前账号不能参与竞拍', 403)
-        bidder = load_user_identity(db, user.employee, user.account) if event.template_key == 'auction' else user
-        return service.bid(db, lot, event, bidder, payload.amount, accepted_default_terms=payload.accepted_default_terms)
+        bidder = load_user_identity(db, user.employee, user.account) if event.template_key in ('auction', 'clearance') else user
+        return service.bid(db, lot, event, bidder, payload.amount, accepted_default_terms=payload.accepted_default_terms,
+                           expected_price=payload.expected_price)
     return atomic(db, user, payload, ['bid', lot_id], run)
 
 

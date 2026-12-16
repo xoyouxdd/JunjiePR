@@ -22,7 +22,7 @@ async function main(){
     let health;
     for(let i=0;i<120;i++){try{const r=await fetch(base+'/health');if(r.ok){health=await r.json();break;}}catch{}await sleep(250);}
     assert(health,log);browser=await chromium.launch({channel:'msedge',headless:true});
-    const output=path.resolve(backend,'../output/personal-center-ui');fs.mkdirSync(output,{recursive:true});
+    const output=process.env.PERSONAL_UI_OUTPUT||path.resolve(backend,'../output/personal-center-ui');fs.mkdirSync(output,{recursive:true});
     for(const account of ['CMTEST01','SUPTEST01','TAGSMTEST01']){
       const context=await browser.newContext({viewport:{width:1280,height:2000}});
       assert((await context.request.post(base+'/api/login',{data:{employee_no:account,password:'1234'}})).ok());
@@ -34,10 +34,11 @@ async function main(){
         const month=new URL(route.request().url()).searchParams.get('month');requestedMonths.push(month);
         await route.fulfill({json:{...data,month,category_scores:{'安全':2,'礼仪':1.5,'包容':1,'效率':0.5,'演出':0.5},
           recognition_score:5.5,attendance_score:12,deduction_score:0,total_score:17.5,monthly_rank_available:true,
+          score_explanation:{original:6,cap_count:1,cap_reduction:0.5,attendance:{eligible:true,days:0,base:10,bonus:2,final:12}},
           records:Array.from({length:6},(_,i)=>({id:900+i,employee_id:me.id,recognition_date:month+'-'+String(i+1).padStart(2,'0'),
             recognition_type:['安全','礼仪','包容','效率','演出','安全'][i],recognizer_name:'示例GSM',
             content:['主动提醒安全事项，认真做好现场检查。','耐心解答游客疑问，主动提供帮助。','及时协助伙伴，顺利完成工作交接。'][i%3],
-            status:'confirmed',fraction:i===1?0.5:1,credited_fraction:i===1?0.5:1,entry_label:'模拟示例'})),
+            status:'confirmed',fraction:1,credited_fraction:i===1?0.5:1,entry_label:'模拟示例'})),
           recognition_summary:{credited:6,pending:0,uncredited:0,rejected:0}}});
       });
       await context.route('**/api/activity-points/me?*',route=>route.fulfill({json:{eligible:true,earned:28,used:0,available:28,total:2,page:1,page_size:20,expires:false,redemption_enabled:false,items:[
@@ -68,11 +69,24 @@ async function main(){
       assert.equal(await page.locator('.personal-profile-meta').getByText(/带组/).count(),(me.led_groups||[]).length?1:0);
       for(const width of [320,390,1280]){
         await page.setViewportSize({width,height:2000});
+        await page.locator('.personal-score-breakdown>summary').click();
+        const explanation=await page.locator('.personal-score-explanation').innerText();
+        assert.match(explanation,/0.50 分未计入/);
+        assert.equal(explanation.includes('综合分'),account!=='CMTEST01');
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+        await page.locator('.personal-score-breakdown>summary').click();
         assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),`${account} overflow ${width}`);
         assert(await page.locator('.personal-score-parts').evaluate(node=>[...node.querySelectorAll('strong')].every(item=>item.getBoundingClientRect().right<=item.parentElement.getBoundingClientRect().right+1)),`${account} score figures overlap at ${width}`);
         await page.locator('.personal-center').scrollIntoViewIfNeeded();await page.evaluate(()=>window.scrollBy(0,-130));
         await page.locator('.personal-center').screenshot({path:path.join(output,`${account}-${width}.png`)});
       }
+      const requestsBefore=requestedMonths.length;
+      await page.locator('.personal-score-breakdown>summary').click();
+      await page.locator('[data-score-records]').click();
+      assert(await page.locator('.personal-records details[open] .record-card').first().isVisible());
+      assert.equal(requestedMonths.length,requestsBefore);
+      await page.locator('.personal-records summary').click();
+      await page.locator('.personal-score-breakdown>summary').click();
       await page.locator('[data-inbox-entry]').click();
       await page.locator('[data-inbox-home]').waitFor();
       assert(await page.locator('#homeRecognitionContext').isHidden());

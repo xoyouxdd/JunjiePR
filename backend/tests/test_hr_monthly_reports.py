@@ -257,7 +257,28 @@ def test_backlog_cutoff_and_replayed_archive_revision(monkeypatch):
             response = client.post(f"{prefix}/archive", json=first)
             assert response.status_code == 201, response.text
             assert client.post(f"{prefix}/archive", json=first).status_code == 409
-            assert preview(archive_version=None)["archive_version"] == 1
+            sealed = preview(archive_version=None)
+            assert sealed["archive_version"] == 1
+            assert sealed["archive_review"]["open"] == sealed["archive_review"]["resealed"] == []
+            compare = {"month": config["month"], "attraction_id": circle.id, "archive_version": 1}
+            from app import hr_monthly_report
+            reads = []
+            original_scores = hr_monthly_report.report_scores
+
+            def observe_scores(db, month, *args, **kwargs):
+                reads.append(month)
+                return original_scores(db, month, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(hr_monthly_report, "report_scores", observe_scores)
+                preview(archive_version=1)
+                assert reads == []
+                unchanged = client.get(f"{prefix}/compare", params=compare)
+                assert reads == ["2026-11"]
+            assert unchanged.status_code == 200, unchanged.text
+            assert unchanged.json()["changes"] == []
+            assert client.get(f"{prefix}/compare", params={**compare, "archive_version": 99}).status_code == 404
+            assert client.get(f"{prefix}/compare", params={**compare, "archive_version": 0}).status_code == 422
 
             pending.status = "active"
             pending.material_status = "ready"
@@ -277,6 +298,9 @@ def test_backlog_cutoff_and_replayed_archive_revision(monkeypatch):
             assert response.status_code == 201, response.text
             assert preview(archive_version=None)["archive_version"] == 2
             restored = preview(archive_version=1)
+            assert restored["archive_review"]["latest"] == 2
+            differences = client.get(f"{prefix}/compare", params=compare).json()
+            assert {"label": "前期待补材料", "before": 1, "after": 0} in differences["changes"]
             assert restored["pages"][4]["rows"][0][1] == "1 条"
             assert restored["pages"][4]["rows"][2][1] == "1 项"
             download = client.post(f"{prefix}/export", data={"config": json.dumps({**config, "archive_version": 1, "plan_digest": restored["digest"]})})
@@ -287,10 +311,33 @@ def test_backlog_cutoff_and_replayed_archive_revision(monkeypatch):
             closure.status = "open"
             db.commit()
             assert preview()["can_archive"] is False
-            assert preview(archive_version=1)["digest"] == restored["digest"]
+            reopened = preview(archive_version=1)
+            assert reopened["digest"] == restored["digest"]
+            assert reopened["archive_review"]["open"] == [circle.name]
+            assert not client.get(f"{prefix}/compare", params=compare).json()["scoring_closed"]
             stale_revision = {**revision, "expected_archive_version": 2, "revision_reason": "月结已重开"}
             assert client.post(f"{prefix}/archive", json=stale_revision).status_code == 409
             assert db.query(HRMonthlyReportArchive).filter_by(month="2026-11", scope_key=str(circle.id)).count() == 2
+            from datetime import timedelta
+            closure.status = "closed"
+            closure.closed_at = datetime.now() + timedelta(seconds=1)
+            db.commit()
+            resealed = preview(archive_version=1)
+            assert resealed["archive_review"]["resealed"] == [circle.name]
+            assert resealed["digest"] == restored["digest"]
+            client.post("/api/logout")
+            login(client, "CMTEST01")
+            assert client.get(f"{prefix}/compare", params=compare).status_code == 403
+
+
+def test_comparison_detects_compensating_score_changes_and_personnel_changes():
+    from app.hr_monthly_report import report_difference
+    def snapshot(rows):
+        return {"summary": {"total_score": 10}, "rankings": [{"rows": [
+            {"employee_id": eid, "total_score": score} for eid, score in rows]}],
+            "archive_version": 1, "scoring_closed": True}
+    diff = report_difference(snapshot([(1, 6), (2, 4), (3, 0)]), snapshot([(1, 4), (2, 6), (4, 0)]))
+    assert (diff["added"], diff["removed"], diff["changed"], diff["changes"]) == (1, 1, 2, [])
 
 
 def test_recognition_coverage_deduplicates_people_and_shows_count_gap():

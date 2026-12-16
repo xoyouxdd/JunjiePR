@@ -70,7 +70,7 @@ for code, title, menu, module, names, permissions in (
     ("rank_export", "PR排名导出", "prRankings:PR排名数据", "statistics", "pr_rankings export_pr_rankings_route", "DATA_VIEW"),
     ("declaration", "声明登记统计", "declarationStatistics:声明登记统计", "declaration_statistics", "get_declaration_statistics", "DECLARATION_STATS_VIEW"),
     ("declare_export", "声明登记导出", "declarationStatistics:声明登记统计", "declaration_statistics", "get_declaration_statistics export_declaration_statistics_route", "DECLARATION_STATS_VIEW DECLARATION_STATS_EXPORT"),
-    ("report", "HR月报制作及导出", "hrMonthlyReport:HR月报制作", "hr_monthly_reports", "options preview plan create_archive export_route", "HR_MONTHLY_REPORT"),
+    ("report", "HR月报制作及导出", "hrMonthlyReport:HR月报制作", "hr_monthly_reports", "options preview plan compare_archive create_archive export_route", "HR_MONTHLY_REPORT"),
 ):
     routes = {module:names}
     if code in {"export","rank_export","declare_export","report"}:

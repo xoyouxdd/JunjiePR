@@ -7,6 +7,7 @@ from io import BytesIO
 from threading import Barrier, Event
 from zipfile import ZIP_STORED, ZipFile
 
+import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
@@ -528,3 +529,122 @@ def test_independent_credit_month_keeps_reviewed_files_and_controls_posting():
             record = db.query(RecognitionRecord).filter_by(employee_id=member_id, recognition_month=selected_month).one()
             assert record.recognition_date == f"{selected_month}-30"
             assert db.query(ActivityPointsEntry).filter_by(employee_id=member_id, business_date=record.recognition_date).one().delta == 6
+
+
+@pytest.mark.parametrize("year,scenario", [
+    (2096, "same_score"), (2095, "lower_score"), (2094, "omitted_then_lower"),
+    (2093, "exclude_again"), (2092, "remove_again"),
+])
+def test_loa_restores_only_debited_points_including_replacement_and_reentry(year, scenario):
+    from app.services.activities import balances
+    from app.v2_models import EmployeeRoleAssignment, Role
+
+    month, quarter = f"{year}-03", f"{year}-Q1"
+    member = (f"73{year}1", "季度核对", 3)
+    peer = (f"73{year}2", "同批核对", 1)
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            circle = db.query(Attraction).filter_by(name="热力追踪").one()
+            role = db.query(Role).filter_by(code="CM").one()
+            for number, name, _ in (peer, member):
+                employee = Employee(employee_no=number, name=name, attraction_id=circle.id, hired_on="2020-01-01")
+                db.add(employee)
+                db.flush()
+                db.add(EmployeeRoleAssignment(employee_id=employee.id, role_id=role.id, starts_on="2020-01-01"))
+            eid = employee.id
+            db.commit()
+        login(client, "GSMTEST01")
+        for slot in ("dwarf", "bear", "pot"):
+            upload(client, "frontline", slot, quarter=quarter)
+
+        def post_file(*rows):
+            upload(client, "frontline", "heat", peer, *rows, quarter=quarter)
+            files = shared_status(client, quarter=quarter)["files"]
+            data = {"entry": "frontline", "quarter": quarter, "files": {s: f["token"] for s, f in files.items()}}
+            plan = preview(client, data)
+            assert "_omitted" not in plan
+            receipt = confirm(client, data, plan)
+            assert confirm(client, data, plan)["id"] == receipt["id"]
+            return plan
+
+        def spend(amount):
+            with SessionLocal() as db:
+                db.add(ActivityPointsEntry(employee_id=eid, revision=1, delta=-amount, kind="activity_spend",
+                                           origin="activity", business_date=month + "-31", detail_json="{}"))
+                db.commit()
+
+        def check(credit, available):
+            with SessionLocal() as db:
+                record = db.query(RecognitionRecord).filter_by(employee_id=eid, status="confirmed").one()
+                assert record.credited_fraction == credit
+                assert balances(db, eid)["available"] == available
+
+        def exclude():
+            result = client.post("/api/loa-periods", json={"employee_id": eid, "starts_on": month + "-15",
+                                                           "ends_on": month + "-15"})
+            assert result.status_code == 200, result.text
+            return result.json()["record"]["id"]
+
+        def restore(period):
+            result = client.request("DELETE", f"/api/loa-periods/{period}", json={"reason": "更正隔离测试"})
+            assert result.status_code == 200, result.text
+
+        post_file(member)
+        spend(5)
+        check(3, 1)
+        period = exclude()
+        check(0, 0)
+        from app.services.month_close_review import month_review
+        from app.v2_auth import V2User
+        def hints():
+            with SessionLocal() as db:
+                admin = V2User(db.get(Employee, eid), None, Role(code="SYSTEM_ADMIN"), {"SYSTEM_ADMIN"})
+                return {item["code"] for item in month_review(db, month, None, admin, False)}
+        assert "points" in hints() and "efficiency" not in hints()
+        if scenario != "same_score":
+            lower = (*member[:2], 1)
+            if scenario == "omitted_then_lower":
+                post_file()
+                restore(period)
+                post_file(lower)
+            else:
+                post_file(lower)
+                restore(period)
+            check(1, 0)
+            if scenario == "exclude_again":
+                restore(exclude())
+            if scenario == "remove_again":
+                post_file()
+            # Reposting an unchanged file must not erase the remaining offset.
+            unchanged = post_file(lower)
+            row = next(r for r in unchanged["rows"] if r["employee_id"] == eid)
+            assert (row["loa_unrecovered"], row["points_delta"]) == (3, 0)
+            final = post_file(member)
+            row = next(r for r in final["rows"] if r["employee_id"] == eid)
+            assert (row["loa_offset"], row["loa_unrecovered"], row["points_delta"]) == (3, 0, 1)
+            check(3, 1)
+            with SessionLocal() as db:
+                entries = db.query(ActivityPointsEntry).filter_by(employee_id=eid).all()
+                assert sum(r.delta for r in entries if r.kind != "activity_spend") == 6
+            return
+        restore(period)
+        check(3, 1)
+        assert "points" not in hints()
+        period = exclude()
+        post_file(member)
+        restore(period)
+        check(3, 1)
+        spend(1)
+        period = exclude()
+        restore(period)
+        check(3, 0)
+        period = exclude()
+        post_file()
+        post_file()
+        restore(period)
+        plan = post_file(member)
+        assert plan["points_delta"] == 0
+        check(3, 0)
+        with SessionLocal() as db:
+            ledger = db.query(ActivityPointsEntry).filter_by(employee_id=eid).order_by(ActivityPointsEntry.id).all()
+            assert [row.delta for row in ledger] == [6, -5, -1, 1, -1, 1, -1, 0, 0, 0, 0]

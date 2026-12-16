@@ -161,6 +161,8 @@ def test_close_freezes_separate_populations_and_self_only_api(system):
     assert rank["label"] == "傲世宗师"
     assert rank["population_label"] == "CM/TR"
     assert result["total_score"] == 9
+    assert result["score_explanation"]["sealed"]
+    assert "attendance" not in result["score_explanation"]
     assert not ({"percentile", "lower_count", "equal_count", "cohort_size", "rank", "employee_id"} & rank.keys())
     # Moving, disabling a peer, changing base identity or source attendance
     # after close cannot change this sealed score or the comparison population.
@@ -533,11 +535,46 @@ def test_recognition_summary_excludes_pending_rejected_and_zero_credit(system):
     switch(person)
     result = client.get("/api/dashboard", params={"month": MONTH}).json()
     assert result["recognition_summary"] == {"credited": 1, "uncredited": 1, "pending": 1, "rejected": 1}
+    assert result["score_explanation"]["other_zero"] == 1
+    assert result["score_explanation"]["cap_count"] == 0
+    assert result["score_explanation"]["original"] == 3
+    assert "attendance" not in result["score_explanation"]
+    rows = db.query(RecognitionRecord).filter_by(employee_id=person.id, status="confirmed").order_by(RecognitionRecord.id).all()
+    rows[0].monthly_cap_status = "partially_capped"
+    rows[0].credited_fraction = Decimal("0.75")
+    rows[1].monthly_cap_status = "fully_capped"
+    db.commit()
+    capped = client.get("/api/dashboard", params={"month": MONTH}).json()
+    explanation = capped["score_explanation"]
+    assert explanation["cap_count"] == 2 and explanation["cap_reduction"] == 2.25
+    assert explanation["original"] - explanation["cap_reduction"] == capped["recognition_score"] == 0.75
     db.add(EmployeeLOAPeriod(employee_id=person.id, starts_on="2026-10-01", status="active", created_by=admin.id, created_by_name=admin.name))
     db.commit()
     assert client.get("/api/dashboard", params={"month": MONTH}).json()["recognition_summary"] == {
         "credited": 0, "uncredited": 2, "pending": 1, "rejected": 1,
     }
+    assert client.get("/api/dashboard", params={"month": MONTH}).json()["score_explanation"] == {
+        "sealed": False, "excluded": True,
+    }
+
+
+def test_personal_attendance_explanation_uses_actual_score_and_excludes_others(system):
+    db, client, _, _, make, switch, _, admin = system
+    person = make("summary-lead", "SUPERVISOR")
+    switch(person, "SUPERVISOR")
+    response = client.get("/api/dashboard", params={"month": MONTH, "employee_id": admin.id})
+    data = response.json()
+    attendance = data["score_explanation"]["attendance"]
+    assert attendance["eligible"] and attendance["days"] == 0
+    assert attendance["base"] + attendance["bonus"] == attendance["final"] == data["attendance_score"]
+    from app.v2_models import SickLeaveRecord
+    db.add(SickLeaveRecord(employee_id=person.id, attendance_month=MONTH, leave_start_date=MONTH+"-10",
+        leave_end_date=MONTH+"-10", leave_days=0.5, charged_days=0.5, submitted_by=admin.id, submitted_by_name=admin.name))
+    db.commit()
+    data = client.get("/api/dashboard", params={"month":MONTH}).json()
+    attendance = data["score_explanation"]["attendance"]
+    assert attendance["days"] == attendance["charged_days"] == 0.5
+    assert attendance["final"] == data["attendance_score"] == attendance["base"] - 0.25
 
 
 @pytest.mark.parametrize("count,expected", [(9, "insufficient"), (10, "same_scores"), (20, "same_scores")])

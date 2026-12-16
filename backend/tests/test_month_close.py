@@ -133,6 +133,74 @@ def test_api_month_gate_matches_status_and_preserves_rejected_months(monkeypatch
         assert client.post('/api/month-closes/2100-12/reopen', json={"reason": "复核补结"}).status_code == 200
 
 
+def test_scoped_review_reminders_are_separate_from_month_close_blockers():
+    from datetime import datetime
+    from app.attendance_medals_models import MedalCircleRun
+    from app.quarterly_efficiency_models import QuarterlyEfficiencyFile, QuarterlyEfficiencyMonth
+    from app.v2_models import Attraction, CircleTransferRequest, HRMonthlyReportArchive, SickLeaveRecord
+
+    month = "2095-05"
+    with TestClient(app) as client:
+        restore_test_accounts()
+        login(client, "HR01", "HR123")
+        with SessionLocal() as db:
+            operator = db.query(Employee).filter_by(employee_no="GSMTEST01").one()
+            ids = dict(db.query(Attraction.name, Attraction.id).filter_by(employee_circle=True))
+            own, other = ids["热力追踪"], ids["小熊罐子"]
+            db.add(QuarterlyEfficiencyMonth(quarter="2095-Q2", entry="frontline", month=month))
+            db.add(QuarterlyEfficiencyFile(quarter="2095-Q2", entry="frontline", slot="heat",
+                token="review-only", name="private-name.xlsx", rows_json="[]", decisions_json="{}",
+                uploader_id=operator.id, uploader_name=operator.name, uploaded_at=datetime.now()))
+            db.add(CircleTransferRequest(employee_id=operator.id, employee_name=operator.name, employee_no=operator.employee_no,
+                source_attraction_id=own, source_attraction_name="热力追踪", target_attraction_id=other,
+                target_attraction_name="小熊罐子", reason="前期申请", requested_by=operator.id,
+                requested_by_name=operator.name, requested_at=datetime(2095, 4, 11)))
+            for cid, source in [(own, "single_backup"), (other, "monthly_transaction_import")]:
+                db.add(SickLeaveRecord(employee_id=operator.id, attraction_id_snapshot=cid, attendance_month=month,
+                    leave_start_date=month+"-02", leave_end_date=month+"-02", leave_days=1, charged_days=1,
+                    submitted_by=operator.id, submitted_by_name=operator.name, import_source=source))
+            db.commit()
+
+        def status(key=month, cid=own):
+            response = client.get(f"/api/month-closes/{key}", params={"attraction_id": cid})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        view = status()
+        assert not any(item["count"] for item in view["checklist"])
+        notes = {r["code"]:r["message"] for r in view["advisories"]}
+        assert {"efficiency", "leave", "prior_transfer"} <= notes.keys()
+        assert "单人备用" in notes["leave"] and "未见" in notes["leave"]
+        assert "private-name" not in str(view)
+        assert "efficiency" not in {r["code"] for r in status("2095-06")["advisories"]}
+        with SessionLocal() as db:
+            db.query(QuarterlyEfficiencyMonth).filter_by(quarter="2095-Q2").delete()
+            db.commit()
+        assert "efficiency" in {r["code"] for r in status("2095-06")["advisories"]}
+        with SessionLocal() as db:
+            db.add(QuarterlyEfficiencyMonth(quarter="2095-Q2", entry="frontline", month=month))
+            db.commit()
+        assert client.post(f"/api/month-closes/{month}/close",
+            json={"attraction_id":own, "reason":"核对提醒不阻断"}).status_code == 200
+        with SessionLocal() as db:
+            db.add(MedalCircleRun(month=month, attraction_id=own, fingerprint="test", results="[]",
+                                  confirmed_by="测试", confirmed_at=datetime.now()))
+            db.add(HRMonthlyReportArchive(month=month, scope_key=str(own), version=1,
+                                          payload="{}", archived_by=db.query(Employee.id).first()[0]))
+            db.commit()
+        assert status()["advisories"] == []
+        assert client.post(f"/api/month-closes/{month}/reopen",
+            json={"attraction_id":own, "reason":"更正核对"}).status_code == 200
+        assert {"report","medals"} <= {r["code"] for r in status()["advisories"]}
+        client.post("/api/logout")
+        login(client, "HR-HEAT")
+        assert "report" not in {r["code"] for r in status()["advisories"]}
+        assert client.get(f"/api/month-closes/{month}", params={"attraction_id":other}).status_code == 403
+        with SessionLocal() as db:
+            db.query(CircleTransferRequest).filter_by(reason="前期申请").delete()
+            db.commit()
+
+
 def test_month_close_is_scoped_to_circle_hr_and_reopen_is_controlled() -> None:
     month = "2099-01"
     with TestClient(app) as client:
@@ -225,6 +293,66 @@ def test_global_month_close_uses_checklist_and_blocks_pending_work() -> None:
         login(client, "HR01", "HR123")
         closed = client.post(f"/api/month-closes/{month}/close", json={"attraction_id": None, "reason": "全局关闭"})
         assert closed.status_code == 200, closed.text
+
+
+def test_pending_card_follows_transfer_and_checks_all_affected_circles():
+    from app.month_closure import month_close_work_queries
+    from app.v2_models import Attraction, EmployeeMonthOrganizationSnapshot, RecognitionRecord, RecognitionReview
+
+    month = "2097-06"
+    with TestClient(app) as client:
+        restore_test_accounts()
+        login(client, "CMTEST01")
+        with SessionLocal() as db:
+            employee = db.query(Employee).filter_by(employee_no="CMTEST01").one()
+            target, live = employee.id, employee.attraction_id
+            issuer = db.query(Employee).filter_by(employee_no="GSMTEST01").one().id
+            original, frozen = [i for i, in db.query(Attraction.id).filter(
+                Attraction.employee_circle.is_(True), Attraction.id != live).limit(2)]
+        options = client.get("/api/options").json()
+        form = {"recognition_date": month + "-12", "employee_id": target,
+                "occurred_attraction_id": options["recognition_venues"][0]["id"],
+                "recognition_type_id": next(t["id"] for t in options["recognition_types"] if t["code"] == "SAFETY"),
+                "recognizer_employee_id": issuer, "content": "转圈前待复核", "idempotency_key": "cross-month-card"}
+        response = client.post("/api/recognitions", data=form, files={"image": ("test.png", make_png(), "image/png")})
+        assert response.status_code == 200, response.text
+        card = response.json()["record"]["id"]
+        with SessionLocal() as db:
+            db.get(RecognitionRecord, card).home_attraction_id = original
+            db.commit()
+            for circle in (original, live, None):
+                assert month_close_work_queries(db, month, circle)["recognition_review"].one().id == card
+            assert month_close_work_queries(db, month, frozen)["recognition_review"].count() == 0
+            db.add(EmployeeMonthOrganizationSnapshot(employee_id=target, score_month=month, attraction_id=frozen))
+            db.commit()
+            assert month_close_work_queries(db, month, frozen)["recognition_review"].one().id == card
+        client.post("/api/logout")
+        login(client, "TATEST01")
+        for circle in (original, live, frozen):
+            with SessionLocal() as db:
+                db.add(MonthClosure(closure_month=month, attraction_id=circle, status="closed"))
+                db.commit()
+            blocked = client.post(f"/api/reviews/{card}", json={"action": "confirm"})
+            assert blocked.status_code == 423, blocked.text
+            assert blocked.json()["detail"]["attraction_id"] == circle
+            with SessionLocal() as db:
+                assert db.get(RecognitionRecord, card).status == "pending"
+                assert db.query(RecognitionReview).filter_by(recognition_id=card).count() == 0
+                db.query(MonthClosure).filter_by(closure_month=month, attraction_id=circle).one().status = "open"
+                db.commit()
+        assert client.post(f"/api/reviews/{card}", json={"action": "confirm"}).status_code == 200
+        with SessionLocal() as db:
+            db.query(MonthClosure).filter_by(closure_month=month, attraction_id=frozen).one().status = "closed"
+            db.commit()
+        assert client.post(f"/api/reviews/{card}", json={"action": "restore"}).status_code == 423
+        client.post("/api/logout")
+        login(client, "CMTEST01")
+        assert client.delete(f"/api/recognitions/{card}").status_code == 423
+        again = client.post("/api/recognitions", data={**form, "recognition_date": month + "-13",
+            "idempotency_key": "cross-month-new"}, files={"image": ("test.png", make_png(), "image/png")})
+        assert again.status_code == 423, again.text
+        with SessionLocal() as db:
+            assert db.query(RecognitionRecord).filter_by(recognition_month=month).one().status == "confirmed"
 
 
 def test_closed_circle_blocks_record_mutations() -> None:

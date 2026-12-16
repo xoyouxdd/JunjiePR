@@ -277,6 +277,59 @@ def test_settlement_rollback_and_recovery(client, monkeypatch):
         assert db.query(ActivityAward).filter_by(lot_id=lot_id).count() == 1
 
 
+def test_waiting_activity_releases_auth_connection_before_rotation_write(client, monkeypatch):
+    from threading import Event
+    from app import activity_priority
+
+    parked = Event()
+    wait = activity_priority.yield_between_lots
+
+    def activity():
+        with SessionLocal() as db:
+            db.execute(text('SELECT 1'))
+
+            def checked_wait():
+                assert not db.in_transaction()
+                parked.set()
+                wait()
+
+            monkeypatch.setattr(activity_priority, 'yield_between_lots', checked_wait)
+            with activity_priority.activity_write(db):
+                assert db.in_transaction()
+                db.commit()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with activity_priority.rotation_priority():
+            pending = pool.submit(activity)
+            assert parked.wait(1)
+            with SessionLocal() as rotation:
+                rotation.execute(text('BEGIN IMMEDIATE'))
+                assert not pending.done()
+                rotation.commit()
+        pending.result(timeout=2)
+
+
+def test_concurrent_due_refresh_does_not_replay_the_same_lot(client, monkeypatch):
+    from app import activity_worker
+    lot_id = create(client, 'auction')['lots'][0]['id']
+    original = activity_worker.settle_lot
+    visits = []
+
+    def counted(db, lot, event):
+        visits.append(lot.id)
+        return original(db, lot, event)
+
+    monkeypatch.setattr(activity_worker, 'settle_lot', counted)
+    with SessionLocal() as db:
+        db.get(ActivityLot, lot_id).ends_at = service.now()-timedelta(seconds=1)
+        db.commit()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = [pool.submit(process_due) for _ in range(4)]
+        for future in results:
+            future.result(timeout=5)
+    assert visits.count(lot_id) == 1
+
+
 def test_concurrent_last_prize_and_duplicate_request(client):
     event = create(client, lots=[{'name':'仅一份','price':20,'per_person':1,'prizes':[{'name':'唯一奖品','quantity':1}]}])
     lot_id = event['lots'][0]['id']

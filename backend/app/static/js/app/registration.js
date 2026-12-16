@@ -38,6 +38,32 @@ function confirmSameDayRecognition(error, defaultTitle){
   return confirmModal(title,`<p>${esc(error.message)}</p><ul>${previous}</ul>`,'确认是独立表现，继续登记');
 }
 
+// Navigate the forms already mounted for this role. Moving between sections
+// must not reset draft text, file inputs, validation or submission locks.
+function addRegistrationLinks(){
+  const sections=[...app.querySelectorAll('.section-gap > :is(section.panel,details.secondary-feature)')];
+  if(sections.length<2)return;
+  const links=document.createElement('nav');
+  links.className='registration-links';
+  links.setAttribute('aria-label','跳转到登记类型');
+  for(const section of sections){
+    const title=section.querySelector('h2');
+    if(!title)continue;
+    const jump=document.createElement('button');
+    jump.type='button';
+    jump.className='secondary';
+    jump.textContent=title.textContent;
+    jump.onclick=()=>{
+      if(section.tagName==='DETAILS')section.open=true;
+      title.tabIndex=-1;
+      title.focus({preventScroll:true});
+      section.scrollIntoView({block:'start'});
+    };
+    links.append(jump);
+  }
+  if(links.childElementCount>1)sections[0].before(links);
+}
+
 async function renderRegister(){
   const request=beginViewRequest();
   document.getElementById('recognitionForm')?._disposeRecognitionPhoto?.();
@@ -75,6 +101,7 @@ async function renderRegister(){
   const recognitionSection=showRecognition&&!selfMode&&!dualRecognition&&['TA_SUPERVISOR','SUPERVISOR'].includes(state.me.role_code)?`<details class="secondary-feature" ${reissue||managerRecognition?'open':''}><summary>其他功能 · ${employeeRecognitionTitle}</summary>${recognitionPanel}</details>`:recognitionPanel;
   const pocPanel=canIssuePoc?`<section class="panel" data-poc-panel><h2>POC特别贡献</h2><p>由获授权人员开具；仅CM/TR、TA主管、主管可获得。POC独立计分，不受五类认可单项月度上限影响。</p>${pocBatchMarkup()}<form id="pocRecognitionForm" class="form-stack" data-poc-form>${employeePicker('被认可员工（必选）','pocEmployee','poc','输入姓名或工号查找全部在职CM/TR、TA主管、主管')}<div class="grid two"><label>认可日期<input name="recognition_date" type="date" value="${today()}" required></label><label>认可周期<select name="poc_period_type" required><option value="month">月度</option><option value="quarter">季度</option></select></label></div><label>POC分值<select name="points" required><option value="">请选择</option><option value="1">+1 分</option><option value="2">+2 分</option><option value="3">+3 分</option><option value="4">+4 分</option><option value="5">+5 分</option></select></label><label>特别贡献原因<textarea name="poc_reason" maxlength="100" required placeholder="请填写特别贡献原因（最多100字）"></textarea></label><p class="field-hint">签卡人和代录人固定为当前登录账号；提交后直接计入POC独立加分。</p><div class="form-sticky-actions"><button class="primary">提交POC特别贡献</button></div></form></section>`:'';
   app.innerHTML=`<div class="section-gap">${recognitionSection}${pocPanel}${!selfMode&&(supervisorTarget||(targetScope==='frontline'&&(has('DEDUCTION_DIRECT')||has('DEDUCTION_ALL')||(canRegisterHrPerformance&&(!state.me.admin_features||state.me.admin_features.includes('minus'))))))?deductionForm(targetScope):''}</div>`;
+  addRegistrationLinks();
   const clearReissue=()=>{
     if(state.recognitionReissueDraft===reissue)delete state.recognitionReissueDraft;
     reissue=null;

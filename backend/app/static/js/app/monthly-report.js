@@ -44,7 +44,7 @@ function dataContent(data) {
   const cards = [
     ['计分人数', s.employee_count], ['确认认可', metric(s.recognition_count, ' 次')],
     ['纳入认可', metric(s.scoring_recognition_count, ' 次')], ['获认可人数', metric(s.recognized_people, ' 人')],
-    ['获认可覆盖率', metric(s.recognition_coverage, '%')], ['人均认可', metric(s.recognitions_per_employee, ' 次')],
+    ['获认可覆盖率', metric(s.recognition_coverage, '%')], ['人均认可次数', metric(s.recognitions_per_employee, ' 次')],
     ['有效处分', metric(s.deduction_count, ' 次')], ['实际加分', s.recognition_score], ['实际扣分', s.deduction_score]
   ];
   return `<h3>${esc(data.month)} · ${esc(data.scope_name)} <span class="badge ${data.draft ? 'warn' : 'ok'}">${esc(status)}</span></h3>
@@ -107,6 +107,12 @@ function reportView(options) {
     <div class="hr-draft-bar" id="hrReportArchiveActions" hidden><label id="hrReportArchiveReasonField" hidden>更正原因<input id="hrReportArchiveReason" maxlength="120"></label>
       <button type="button" id="hrReportArchive" class="secondary" disabled>归档数据</button></div>
     <p id="hrReportDataCutoff" class="field-hint" role="status"></p>
+    <section id="hrReportArchiveReview" hidden></section>
+    <details class="hr-report-detail"><summary>认可指标怎么算</summary>
+      <p>获认可覆盖率＝获认可的计分人数 ÷ 计分人数，按人去重，最高为 100%。</p>
+      <p>人均认可次数＝纳入统计的认可次数 ÷ 计分人数。同一人多次获认可会分别计次。</p>
+      <p>景点数据的当月被认可率使用已确认认可次数和月末参与人数，可超过 100%。月报按计分范围核对，确认次数与纳入次数可能不同。分母为零时显示“—”。</p>
+    </details>
   </section>
   <section class="panel hr-report-editor" data-form-draft>
     <div id="hrReportBriefEditor"><label for="hrReportMeetingNotes"><strong>下月安排</strong> <span class="field-hint">选填，最多 4 行、120 字</span></label>
@@ -273,6 +279,49 @@ async function renderHrMonthlyReport() {
     select.value = draft.archiveVersion ?? '';
   }
 
+  function showArchiveReview(result, config, ticket) {
+    const panel = get('hrReportArchiveReview');
+    const review = result.archive_review;
+    panel.hidden = !review;
+    if (!review) return;
+    const messages = [];
+    if (review.latest > result.archive_version) messages.push(`已有更新归档 v${review.latest}。`);
+    if (review.open.length) messages.push(`${review.open.join('、')}当前未月结，实时数据可能继续变化。`);
+    if (review.resealed.length) messages.push(`${review.resealed.join('、')}在归档后重新月结，请核对差异。`);
+    panel.innerHTML = `<div class="${messages.length?'notice':'field-hint'}">
+      ${messages.length?`<p role="status"><strong>归档提醒</strong> ${esc(messages.join(''))}</p>`:''}
+      <p>当前为归档 v${result.archive_version}，导出沿用该版本。核对不会修改归档。</p>
+      <div class="actions"><button type="button" class="secondary" data-report-compare>核对差异</button>
+      <button type="button" class="secondary" data-report-live>查看实时草稿</button></div>
+      <div data-report-difference aria-live="polite"></div></div>`;
+    panel.querySelector('[data-report-live]').onclick = () => {
+      form.elements.archive_version.value = '0';
+      form.elements.archive_version.dispatchEvent(new Event('change', {bubbles:true}));
+    };
+    const button = panel.querySelector('[data-report-compare]');
+    const target = panel.querySelector('[data-report-difference]');
+    button.onclick = async () => {
+      if (button.disabled || ticket !== planVersion) return;
+      button.disabled = true;
+      target.textContent = '正在核对同月、同范围的实时数据…';
+      const params = new URLSearchParams({month:config.month, archive_version:result.archive_version});
+      if (config.attraction_id) params.set('attraction_id',config.attraction_id);
+      try {
+        const diff = await api(`${endpoint}/compare?${params}`, {cache:'no-store'});
+        if (!alive() || ticket !== planVersion) return;
+        const people = diff.added + diff.removed + diff.changed;
+        target.innerHTML = `<p><strong>${diff.changes.length || people ? '本月主要指标核对结果' : '本次核对的主要指标和员工计分结果一致'}</strong></p>
+          <p>计分名单新增 ${diff.added} 人，移出 ${diff.removed} 人，分数或归属变化 ${diff.changed} 人。</p>
+          ${diff.changes.length ? table(['变动指标', `归档 v${diff.archive_version}`, '实时数据'], diff.changes.map(r=>[r.label,r.before,r.after])) : ''}
+          <p class="field-hint">仅核对本月主要指标，不比较历史趋势、照片和手填内容。${diff.scoring_closed?'如需修订，请切换至实时草稿核实后另存新版本。':'当前范围尚未全部月结，暂不能重新归档。'}</p>`;
+      } catch (error) {
+        if (alive() && ticket === planVersion) target.textContent = error.message || '核对失败，请稍后重试。';
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+    };
+  }
+
   function showPlan() {
     releaseImages();
     const pages = currentPlan.pages;
@@ -333,6 +382,7 @@ async function renderHrMonthlyReport() {
       if (options.archives_supported) {
         if (config.archive_version == null) resolvedLatestArchive = result.archive_version ?? 0;
         showArchiveVersions(result.archives || []);
+        showArchiveReview(result, config, ticket);
         get('hrReportDataCutoff').textContent = `数据截至 ${result.data_cutoff} · ${result.archive_version ? `归档 v${result.archive_version}` : '实时草稿'}`;
       }
       if (result.plan_error) {
@@ -358,6 +408,7 @@ async function renderHrMonthlyReport() {
   function schedulePlan(delay = 280) {
     clearTimeout(planTimer);
     const ticket = ++planVersion;
+    get('hrReportArchiveReview').hidden = true;
     currentPlan = null;
     releaseImages();
     reflectButtons();
@@ -453,7 +504,13 @@ async function renderHrMonthlyReport() {
   form.elements.mode.onchange = () => { draft.mode = form.elements.mode.value; planPage = 0; markDraft(); reflectTheme(); void load(); };
   form.elements.template.onchange = () => { draft.template = form.elements.template.value; markDraft(); reflectTheme(); schedulePlan(); };
   form.elements.trend_months.onchange = () => { draft.trendMonths = Number(form.elements.trend_months.value); markDraft(); void load(); };
-  for (const field of ['month','attraction_id']) form.elements[field].onchange = () => void load();
+  for (const field of ['month','attraction_id']) form.elements[field].onchange = () => {
+    // WebKit may commit the month on blur after the circle already loaded it.
+    // Don't replace the comparison controls between pointerdown and click.
+    if (scope && scope.month === form.elements.month.value &&
+        scope.attraction_id === (Number(form.elements.attraction_id.value) || null)) return;
+    void load();
+  };
   get('hrReportPlanRefresh').onclick = () => void load();
   get('hrReportMoreNominees').onchange = showNominees;
   const recentExport = get('hrReportRestoreExport');

@@ -1,5 +1,6 @@
 @import url('activity-ichiban.css');
 @import url('activity-auction.css');
+@import url('activity-clearance.css');
 .activities-page{max-width:1200px;margin:auto;display:grid;gap:16px;min-width:0}
 .activity-pagination{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;margin:16px 0;font-size:var(--fs-sm);color:var(--muted)}
 .activity-pagination button{min-height:40px;width:auto!important;flex:0 0 auto}.activity-pagination span{white-space:nowrap}
@@ -140,4 +141,32 @@ body:has(#activitiesPage) :is(#themeStory,#pageHeading){display:none!important}
     -webkit-backdrop-filter:none;
     backdrop-filter:none;
   }
+}
+
+/* Separate organizer tools from the participant filters. */
+#activitiesPage .activity-heading{padding:16px 20px}
+#activitiesPage .activity-heading-top .activity-text-link{min-height:44px;padding:6px 11px;font-size:13px;border-radius:9px;color:var(--primary-dark);background:var(--surface-soft)}
+#activitiesPage .activity-heading-top [data-filter="manage"]{border:1px solid var(--line);color:var(--text-label);background:var(--panel)}
+#activitiesPage .activity-heading-top [data-filter="manage"][aria-pressed="true"]{color:var(--text-on-dark);background:var(--primary);border-color:var(--primary)}
+#activitiesPage .activity-heading-top>div{flex:1;justify-content:space-between}
+#activitiesPage .activity-wallet{margin:6px 0 0;padding:0;border:0;flex-wrap:wrap;gap:6px 16px}
+#activitiesPage .activity-wallet-total{display:flex;align-items:baseline;gap:9px}
+#activitiesPage .activity-wallet-total strong{font-size:32px;letter-spacing:-.5px}
+#activitiesPage .activity-frozen{padding-left:16px}
+#activitiesPage .activity-refresh{width:44px;min-height:44px}
+@media(min-width:980px){
+  #activitiesPage .activity-heading{display:flex;align-items:center;gap:24px}
+  #activitiesPage .activity-heading-top{flex:1}
+  #activitiesPage .activity-wallet{margin:0;padding-left:24px;border-left:1px solid var(--line)}
+}
+@media(max-width:760px){
+  #activitiesPage .activity-heading{padding:10px 14px 14px}
+  #activitiesPage .activity-heading-top,#activitiesPage .activity-heading-top>div{gap:6px}
+  #activitiesPage .activity-heading-top .activity-text-link{font-size:12px;padding:6px 8px}
+  #activitiesPage .activity-heading-top h2{font-size:19px}
+  #activitiesPage .activity-tabs button{min-height:44px}
+}
+@media(max-width:360px){
+  #activitiesPage .activity-heading-top .activity-text-link{padding-inline:6px}
+  #activitiesPage .activity-heading-top h2{font-size:17px}
 }

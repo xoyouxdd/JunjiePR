@@ -164,6 +164,29 @@ try{
   assert.equal(await history.getAttribute('open'),null);
   await history.locator('summary').click();
   await history.getByText('由接任负责人确认的版本。',{exact:true}).waitFor();
+  // A later publication must not hide the preceding queue or allow stale approval.
+  const revisionsUrl=base+'/api/learning/'+supervisorShare.id+'/revisions';
+  await login('TATEST01');
+  for(let i=0;i<11;i++){
+   const response=await context.request.post(revisionsUrl,{data:{title:'待核对稿 '+i,body:'待核对',summary:'核对',expected_version:2}});
+   assert(response.ok(),await response.text());
+  }
+  await login('GSMTEST01');
+  for(let i=0;i<9;i++){
+   const response=await context.request.post(revisionsUrl,{data:{title:'发布版 '+i,body:'发布内容',summary:'更新',expected_version:2+i}});
+   assert(response.ok(),await response.text());
+  }
+  await page.setViewportSize({width:320,height:900});
+  await page.locator('[data-learning-revisions="'+supervisorShare.id+'"]').click();
+  await page.locator('[data-revision-page="pending"][data-page="2"]').click();
+  await page.locator('.learning-review-item summary').getByText('待核对稿 0',{exact:true}).waitFor();
+  assert(await page.locator('[data-review-approve]').isDisabled());
+  assert(await page.locator('[data-review-reject]').isEnabled());
+  await history.locator('summary').click();
+  await history.locator('[data-revision-page="history"][data-page="2"]').click();
+  await history.locator('[data-revision-page="history"][data-page="1"]').waitFor();
+  assert.equal(await page.locator('.learning-review-item').count(),1);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(errors,[]);await browser.close();browser=null;console.log(engine+': publishing, owner approval, supervisor-to-GSM handover, cross-circle access and PDF reading passed');
  }
 }finally{if(browser)await browser.close();if(server){server.kill();await new Promise(r=>server.once('exit',r));}}
