@@ -1,4 +1,9 @@
 [
+  {"version": "2026.12.16.1", "date": "2026-12-16", "status": "candidate", "items": [
+    {"summary": "轮岗复盘与数据分析", "detail": "在轮岗看板的「记录」中，可按时间回放历史站位，按人员或岗位查看接替和相关操作。数据分析支持对比两个时段的在岗、接替和超时情况，可从明细跳转到现场复盘。改进了手机上的时间输入和岗位筛选。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "物资查询与返回操作", "detail": "在「查物资」中可按名称和货位筛选库存，查看入库照片和货位详情。关闭详情或逐层返回时保留筛选条件和浏览位置。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM", "TALEAD", "LEAD"]},
+    {"summary": "个人中心月份与积分明细", "detail": "调大手机端月份选择框的字号。积分明细在窄屏上分三列显示，宽屏上分五列显示。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM"]}
+  ]},
   {"version": "2026.12.15.1", "date": "2026-12-15", "status": "candidate", "items": [
     {"summary": "轮岗预排与开班前调整", "detail": "每日班表与开班前看板同步人员、岗位和定时开撤岗安排。更新排班与移岗的冲突检查，并保留休息结束后的完整上岗确认窗口。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
   ]},

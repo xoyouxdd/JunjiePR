@@ -9,6 +9,7 @@ from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.cell.text import InlineFont
 from openpyxl.styles import Font
 
+from rotation_display_assertions import expected_manager_lines
 from test_rotation_transaction_boundaries import formal_rotation, rotation, DAY, draft, live
 from app.database.migrations.rotation import ensure_heat_pursuit_post_template_1126
 from app.rotation import service as S
@@ -70,20 +71,6 @@ def test_mixed_opening_op_labels_and_tr_designation(rotation, identified):
         saved = S.day_state(S.day_row(db,aid,DAY))['persons']
         assert saved[p['pid']]['state']=='rest' and not saved[p['pid']].get('opDuty')
         assert all(saved[pid]['opDuty']==people[pid]['opDuty'] for pid in members if pid!=p['pid'])
-
-
-def expected_manager_lines(display_lines, plan):
-    """Check every displayed field plus the manager-only seat type derived from the saved plan."""
-    expected = deepcopy(display_lines)
-    for line in expected:
-        for index, post in enumerate(line['posts']):
-            assert 'planKind' not in post and 'plannedHoldReason' not in post
-            slot = f"{line['id']}#{index}"
-            for kind in ('seven', 'crew'):
-                if plan[kind].get(slot):
-                    assert post['occ'] == plan[kind][slot]
-                    post['planKind'] = kind
-    return expected
 
 
 def test_board_and_screen_prearrange_at_exactly_0100_without_early_staffing(rotation):

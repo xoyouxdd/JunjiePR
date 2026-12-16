@@ -43,7 +43,8 @@ def main() -> dict:
 
     from app.database.connection import SessionLocal
     from app.database.bootstrap import init_db
-    from app.v2_models import (Attraction, Employee, EmployeeActingDuty,
+    from app.admin_policy import validate as validate_admin_grant
+    from app.v2_models import (AdminGrant, Attraction, Employee, EmployeeActingDuty,
                                EmployeeRoleAssignment, Role, UserAccount)
     from app.v2_crypto import hash_password
     from app.services.identity import base_role_at, duties_at, role_at
@@ -52,6 +53,7 @@ def main() -> dict:
     today = date.today()
     with SessionLocal() as db:
         roles = {role.code: role for role in db.query(Role).all()}
+        admin_roles = {"HR_ADMIN", "SYSTEM_ADMIN", "ADMIN"}
         circle = db.query(Attraction).filter_by(name="热力追踪").one()
         other = db.query(Attraction).filter_by(name="矮人迷宫").one()
         def add(number, name, base, attraction, *, duty=None, starts=None, ends=None):
@@ -67,10 +69,15 @@ def main() -> dict:
                 db.add(EmployeeActingDuty(employee_id=employee.id, role_id=roles[duty].id,
                     starts_on=starts, ends_on=ends, status="active", reason="独立测试夹具"))
             db.add(UserAccount(employee_id=employee.id, login_account=number,
-                password_hash=hash_password(admin_password if base in {"HR_ADMIN", "SYSTEM_ADMIN"} else password),
+                password_hash=hash_password(admin_password if base in admin_roles else password),
                 enabled=True, must_change_password=False, credential_initialized=True))
+            return employee
 
         add("HRADMINTEST01", "测试HR管理员", "HR_ADMIN", None)
+        delegated = add("9234100", "测试委派管理员", "ADMIN", None)
+        grant = validate_admin_grant(db, {"features": ["staff"], "circles": [circle.id]})
+        db.add(AdminGrant(employee_id=delegated.id, features=json.dumps(grant["features"]),
+                          circles=json.dumps(grant["circles"])))
         add("CIRCLEHRTEST01", "测试本圈HR", "HR_CIRCLE", circle)
         add("CMTESTCROSS01", "测试其他圈CM", "CM", other)
         add("TAFUTURETEST01", "测试未生效代理", "CM", circle, duty="TA_SUPERVISOR",
@@ -80,13 +87,15 @@ def main() -> dict:
         db.commit()
         accounts = []
         for account in db.query(UserAccount).join(Employee).filter(
-                Employee.employee_no.contains("TEST") | (Employee.employee_no == "HR01")).all():
+                Employee.employee_no.contains("TEST") | (Employee.employee_no == "HR01")
+                | (Employee.id == delegated.id)).all():
             employee = account.employee
+            base_code = base_role_at(db, employee.id).code
             accounts.append({"login_account": account.login_account, "name": employee.name,
                 "attraction_id": employee.attraction_id,
-                "role": role_at(db, employee.id).code, "base_role": base_role_at(db, employee.id).code,
+                "role": role_at(db, employee.id).code, "base_role": base_code,
                 "duty_roles": [role.code for role in duties_at(db, employee.id)],
-                "credential_source": "admin environment variable" if account.login_account in {"HR01", "HRADMINTEST01"}
+                "credential_source": "admin environment variable" if base_code in admin_roles
                                      else "default environment variable"})
         manifest = {"fixture_version": 1, "created_on": today.isoformat(), "accounts": accounts}
         if {row["role"] for row in accounts} != set(roles):

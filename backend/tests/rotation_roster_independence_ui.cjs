@@ -42,12 +42,17 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));let server,browser;
   }));
   const information=await context.request.get(base+'/__fixture/info?no='+no).then(r=>r.json());const heat=information.circles['热力追踪'],dwarf=information.circles['矮人迷宫'];assert.equal(information.account_enabled,false);
   assert((await context.request.post(base+`/__fixture/live?aid=${heat}&no=${no}`)).ok());
-  await context.request.post(base+'/api/logout');await page.goto(base+'/login');await page.locator('[name=employee_no]').fill(no);await page.locator('[name=password]').fill('rotation-existing');await page.locator('[type=submit]').click();
+  // Stop the old board's authenticated refreshes before switching this test session.
+  await page.goto('about:blank');
+  assert((await context.request.post(base+'/api/logout')).ok());
+  await page.goto(base+'/login');await page.locator('[name=employee_no]').fill(no);await page.locator('[name=password]').fill('rotation-existing');await page.locator('[type=submit]').click();
   await page.getByRole('heading',{name:'轮岗待办',exact:true}).waitFor();await page.locator('[data-rotation-task=depart]').waitFor();assert.equal(await page.locator('#tabs').isVisible(),false);assert(!(await page.locator('#app').innerText()).includes('账号停用'));
   const submitted=page.waitForResponse(r=>r.url().endsWith('/api/rotation-board/me/act'));await page.locator('[data-rotation-task=depart]').click();await verifyDepartureReceipt(page,await submitted);
   assert.equal((await context.request.get(base+'/api/options')).status(),403);assert.equal((await context.request.get(base+'/__fixture/info?no='+no).then(r=>r.json())).account_enabled,false);
   assert((await context.request.post(base+'/__fixture/source')).ok());assert((await context.request.post(base+`/__fixture/live?aid=${heat}&no=9730001`)).ok());
-  await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9730001',password:'rotation-temp-fixture'}})).ok());
+  await page.goto('about:blank');
+  assert((await context.request.post(base+'/api/logout')).ok());
+  assert((await context.request.post(base+'/api/login',{data:{employee_no:'9730001',password:'rotation-temp-fixture'}})).ok());
   const release=await context.request.get(base+'/api/changelog/announcement').then(r=>r.json());
   await page.goto(base+'/?view=actionCenter');await page.locator('[data-personal-circle]').waitFor();
   if(release.release&&!release.read&&release.release.items?.length){await page.locator('[data-announcement-close]').click();await page.locator('[data-announcement-close]').waitFor({state:'detached'});}

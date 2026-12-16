@@ -39,17 +39,25 @@ try{
   await page.locator('[data-category=岗位操作][aria-pressed=true]').waitFor();
   const selectedCircle=await page.locator('[data-circle][aria-pressed=true]').getAttribute('data-circle');
   const result=page.getByRole('button',{name:'查找演示 '+engine+' 1',exact:true});
-  await result.evaluate(button=>button.scrollIntoView({block:'center'}));
-  const beforeScroll=await page.evaluate(()=>window.scrollY);
-  const beforeOffset=await result.evaluate(button=>button.getBoundingClientRect().top);
-  assert(beforeScroll>0);
+  // Browser actionability checks can scroll the result again before the click.
+  await result.evaluate(button=>{
+    button.scrollIntoView({block:'center',behavior:'instant'});
+    button.addEventListener('click',()=>{
+      window.learningOpenPosition={scroll:window.scrollY,offset:button.getBoundingClientRect().top};
+    },{capture:true,once:true});
+  });
   await result.click();
+  const {scroll:beforeScroll,offset:beforeOffset}=await page.evaluate(()=>window.learningOpenPosition);
+  assert(beforeScroll>0);
   await page.locator('.learning-detail-heading h2').waitFor();
   await page.locator('[data-learning-back]').click();
   await result.waitFor();
   assert.equal(await page.locator('[data-circle][aria-pressed=true]').getAttribute('data-circle'),selectedCircle);
   assert.equal(await page.locator('[data-category=岗位操作]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.learning-search [name=keyword]').inputValue(),'查找演示 '+engine);
+  await page.waitForFunction(({button,offset,scroll})=>
+    Math.abs(button.getBoundingClientRect().top-offset)<2 && Math.abs(window.scrollY-scroll)<2,
+    {button:await result.elementHandle(),offset:beforeOffset,scroll:beforeScroll});
   assert(Math.abs(await result.evaluate(button=>button.getBoundingClientRect().top)-beforeOffset)<2);
   assert(Math.abs(await page.evaluate(()=>window.scrollY)-beforeScroll)<2);
   await page.locator('[data-learning-clear-search]').click();

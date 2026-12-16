@@ -12,7 +12,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/seed_isolated_test_accounts.py"
 ROLES = {"CM", "TR", "SUPERVISOR", "TA_SUPERVISOR", "GSM", "TA_GSM", "AM", "OM",
-         "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN"}
+         "HR_ADMIN", "HR_CIRCLE", "SYSTEM_ADMIN", "ADMIN"}
 
 
 def run_seed(env):
@@ -51,18 +51,28 @@ def test_repeated_initialization_preserves_database_and_passwords(fixture):
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))
-def test_all_eleven_role_logins_and_sensitive_permission_boundary(fixture, role):
+def test_all_role_logins_and_sensitive_permission_boundary(fixture, role):
     from fastapi.testclient import TestClient
     from app.main import app
     _, env, manifest = fixture
     account = next(a for a in manifest["accounts"] if a["role"] == role)
-    password = env["RECOGNITION_TEST_ADMIN_PASSWORD" if role in {"SYSTEM_ADMIN", "HR_ADMIN"} else "RECOGNITION_TEST_DEFAULT_PASSWORD"]
+    admin = role in {"SYSTEM_ADMIN", "HR_ADMIN", "ADMIN"}
+    password = env["RECOGNITION_TEST_ADMIN_PASSWORD" if admin else "RECOGNITION_TEST_DEFAULT_PASSWORD"]
     with TestClient(app) as client:
         assert client.post("/api/login", json={"employee_no": account["login_account"], "password": password}).status_code == 200
         me = client.get("/api/me").json()
         assert me["role_code"] == role and me["base_role_code"] == account["base_role"]
         assert client.get("/api/options").status_code == 200
-        assert client.get("/api/action-center").status_code == 200
+        if role == "ADMIN":
+            circle = next(a["attraction_id"] for a in manifest["accounts"] if a["login_account"] == "CMTEST01")
+            assert me["admin_features"] == ["staff"] and me["admin_circles"] == [circle]
+            assert "SYSTEM_ADMIN" not in me["permissions"]
+            staff = client.get("/api/hr/employees")
+            assert staff.status_code == 200 and {row["attraction_id"] for row in staff.json()} == {circle}
+            assert client.get("/api/admin/delegated-accounts").status_code == 403
+            assert client.get("/api/action-center").status_code == 403
+        else:
+            assert client.get("/api/action-center").status_code == 200
         assert client.get("/api/admin/backup-health/manual-status").status_code == (200 if role == "SYSTEM_ADMIN" else 403)
         if role in {"TA_SUPERVISOR", "TA_GSM"}:
             assert me["base_role_code"] == ("CM" if role == "TA_SUPERVISOR" else "SUPERVISOR")

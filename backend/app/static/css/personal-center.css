@@ -54,7 +54,7 @@
 .personal-score-parts { display: grid; grid-template-columns: repeat(auto-fit,minmax(58px,1fr)); gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
 .personal-score-parts span, .personal-score-parts strong { display: block; }
 .personal-score-parts span { color: var(--muted); font-size: 13px; }
-.personal-score-breakdown .member-score-items { grid-template-columns: repeat(auto-fit,minmax(65px,1fr)); padding: 12px 0; }
+.personal-score-breakdown .member-score-items { grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 12px 0; }
 .personal-score-breakdown .field-hint { margin: 0 0 14px; }
 .personal-score-explanation { padding: 12px 0 16px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.6; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .personal-score-explanation p { margin: 4px 0; color: var(--text-label); }
@@ -155,6 +155,12 @@ html[data-skin] #app[data-view=home] + #themeStory:not([hidden]) { margin-top: 1
   #app[data-view=home] + #themeStory .daily-wish-body > :is(section,.daily-wish-note,[role=alert]) { grid-column: 1 / -1; }
   #app[data-view=home] + #themeStory .skin-story-art { width: 90px; }
   #app[data-view=home] + #themeStory .skin-story-art > :is(.skin-medal-art,.skin-portrait-front) { width: 90px; height: 90px; top: 23px; }
+}
+@media (max-width: 760px) {
+  #app[data-workspace-ui] .personal-center .home-month-control select { min-height: 44px; font-size: var(--fs-lg); }
+}
+@media (max-width: 600px) {
+  .personal-score-breakdown .member-score-items { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container personal (max-width: 680px) {
   .personal-overview, .personal-content-grid { grid-template-columns: minmax(0,1fr); gap: 12px; }

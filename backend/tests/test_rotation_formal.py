@@ -20,6 +20,7 @@ from app.v2_crypto import hash_password
 from app.rotation import service as S
 from app.rotation.namespace import FORMAL_TABLES as F, runtime_for
 from app.rotation.models import RotationDay, RotationConfig, RotationEvent
+from rotation_display_assertions import expected_manager_lines
 
 
 def ok(response):
@@ -528,7 +529,9 @@ def test_formal_daily_prestart_sync_and_opening_freeze_keep_manager_permission(m
         ok(manager.post(path,json=body))
         after=ok(manager.get(path));board=ok(manager.get('/api/rotation-board/board'))['day']
         assert after['day']['lines']==board['lines']
-        assert ok(screen.get('/api/rotation-screen/state'))['day']['lines']==board['lines']
+        screen_day = ok(screen.get('/api/rotation-screen/state'))['day']
+        assert 'plan' not in screen_day
+        assert board['lines'] == expected_manager_lines(screen_day['lines'], after['draft']['plan'])
         live_line={'action':'line','line':'B1','active':False,
             'line_context':{'date':clock['date'],'active':True,'planRevision':board['prestartPlanRevision']}}
         assert cm.post('/api/rotation-board/act',json=live_line).status_code==403
@@ -553,14 +556,18 @@ def test_formal_daily_prestart_sync_and_opening_freeze_keep_manager_permission(m
             'revision':after['revision'],'plan_revision':after['plan_revision']}))
         after=ok(manager.get(path))
         board=ok(manager.get('/api/rotation-board/board'))['day']
-        assert after['day']['lines']==ok(screen.get('/api/rotation-screen/state'))['day']['lines']==board['lines']
+        screen_day = ok(screen.get('/api/rotation-screen/state'))['day']
+        assert 'plan' not in screen_day
+        assert after['day']['lines'] == board['lines'] == expected_manager_lines(
+            screen_day['lines'], after['draft']['plan'])
         live_line['line_context']['planRevision']=board['prestartPlanRevision']
         clock['minute']=435
         assert manager.post('/api/rotation-board/act',json=live_line).status_code==409
         S.tick_attraction(aid, formal=True)
         frozen=ok(manager.get(path))
         assert frozen['frozen'] and frozen['opening_source']=='opening' and not frozen['can_edit']
-        assert frozen['day']['lines']==after['day']['lines']
+        assert frozen['day']['lines'] == screen_day['lines']
+        assert after['day']['lines'] == expected_manager_lines(frozen['day']['lines'], after['draft']['plan'])
         started_payload=ok(manager.get('/api/rotation-board/board'))
         started=started_payload['day']
         personal=ok(cm.get('/api/rotation-board/me'))
