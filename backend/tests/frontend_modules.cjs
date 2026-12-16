@@ -232,7 +232,7 @@ async function main() {
         if (modulePaths.some(modulePath => pathname.endsWith(modulePath))) loadedModules.push(request.url());
       });
       await page.goto(`${origin}${pagePath}`);
-      await page.locator('#app h2').filter({hasText: '今日工作'}).waitFor();
+      await page.locator('#app').getByRole('heading', {level: 1, name: '今日工作', exact: true}).waitFor();
       assert.equal(await page.locator('#tabs [data-tab="changelog"]').count(),0);
       await page.locator('.tabs-desktop [data-open-about]').click();
       await page.locator('[data-about-version]').filter({hasText: version}).waitFor();
@@ -305,7 +305,7 @@ async function main() {
         runtime.registerPageCleanup(() => {window.fixtureCleanupFired = true;});
       });
       await page.locator('.tabs-desktop [data-tab="actionCenter"]').click();
-      await page.locator('#app h2').filter({hasText: '今日工作'}).waitFor();
+      await page.locator('#app').getByRole('heading', {level: 1, name: '今日工作', exact: true}).waitFor();
       await page.waitForTimeout(650);
       assert.deepEqual(await page.evaluate(() => [window.fixtureTimerFired, window.fixtureCleanupFired]), [false, true]);
       assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/warehouse.js')));
@@ -367,7 +367,10 @@ async function main() {
         state.tab = 'warehouse';
         await render();
       });
-      await page.locator('#app .wh-home-layout').waitFor();
+      const warehouseActions = page.locator('#app .wh-overview-main .wh-module-grid[aria-label="物资管理功能"]');
+      await warehouseActions.waitFor();
+      assert.deepEqual(await warehouseActions.locator('.wh-module-name').allTextContents(),
+        ['出库', '入库', '查物资', '物资评估']);
       assert.equal(new Set(loadedModules.map(url => new URL(url).pathname)).size, moduleFiles.length);
       assert(loadedModules.every(url => new URL(url).searchParams.get('v') === version), 'All module requests must use the shell cache version');
       assert.deepEqual(await page.evaluate(() => window.fixtureCspViolations), [], 'App and import map must load under the production CSP');
@@ -474,7 +477,7 @@ async function main() {
       const reviewErrors = [];
       reviewPage.on('pageerror', error => reviewErrors.push(error.message));
       await reviewPage.goto(`${origin}/`);
-      await reviewPage.locator('#app h2').filter({hasText: '今日工作'}).waitFor();
+      await reviewPage.locator('#app').getByRole('heading', {level: 1, name: '今日工作', exact: true}).waitFor();
       for (const renderer of ['renderSupervisorReview', 'renderFrontlineReview']) {
         await reviewPage.evaluate(async name => {
           const entryUrl = new URL(document.querySelector('script[type="module"][src]').src);

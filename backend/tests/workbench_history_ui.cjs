@@ -59,6 +59,9 @@ async function check(base, engine, width){
     await p.goBack();await el('#refreshActionCenter').waitFor();
     assert.equal(new URL(p.url()).pathname,'/');
 
+    // Both panels above the mobile shortcuts load after the workbench shell.
+    await p.locator('[data-workbench-month]').filter({hasText:/\d{4}-\d{2}/}).waitFor();
+    await el('[data-formal-rotation-todo][data-rotation-circle]').waitFor({state:'attached'});
     await el('[data-workbench-tab=register]').click();await ready('register','#recognitionForm');
     const field=el('#recognitionForm [name=content]');
     await field.fill('未保存的登记内容');

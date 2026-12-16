@@ -93,6 +93,9 @@ await page.locator('[data-modal-confirm]').last().click();
 await page.locator('[data-modal-input]').fill('待材料工单重新指派');
 await page.locator('[data-modal-confirm]').last().click();
 await page.locator('[data-recover-upgrade="77"]').waitFor({state:'detached'});
+// The old card disappears before the replacement action center has loaded its data.
+await page.locator('[data-workbench-month]').filter({hasText:'2026-11'}).waitFor();
+await page.locator('[data-other-action-todos] .action-center-empty').waitFor();
 assert.deepEqual(JSON.parse(posts.at(-1).body),{reviewer_id:2,expected_reviewer_id:9,expected_status:'awaiting_material',reason:'待材料工单重新指派'});
 assert.equal(await page.locator('[data-action-pane-tab="review"]').count(),0);
 assert.equal(pendingReads,reads);
