@@ -86,10 +86,21 @@ async function run(){
       try{
         await view(p,390);await p.locator('.cs-event > summary').click();
         await p.locator('.cs-product').first().waitFor();await checkWidth(p,'.cs-event');await shot(p,'employee');
-        const clock=p.locator('.cs-product [data-clock]').first();
+        const clockSelector='.cs-product [data-clock]';
+        const clock=p.locator(clockSelector).first();
+        const deadline=await clock.getAttribute('data-clock');
         const before=await clock.textContent();
-        assert.match(before,/剩余 \d\d:\d\d/);
-        await pause(1150);assert.notEqual(await clock.textContent(),before);
+        assert.match(before,/^剩余 \d\d:\d\d$/);
+        // The first page tick can occur less than a second after the card mounts.
+        await p.waitForFunction(({selector,before})=>{
+          const text=document.querySelector(selector)?.textContent;
+          return /^剩余 \d\d:\d\d$/.test(text)&&text<before;
+        },{selector:clockSelector,before},{timeout:3000});
+        const after=await clock.textContent();
+        assert.equal(await clock.getAttribute('data-clock'),deadline);
+        assert.match(after,/^剩余 \d\d:\d\d$/);
+        assert.notEqual(after,before);
+        assert(after<before,'The displayed minutes and seconds must count down');
         await p.locator('.cs-shelf').scrollIntoViewIfNeeded();await shot(p,'shelf');
         await p.locator('[data-cs="expand:1"]').click();await p.locator('[data-cs="next:1"]').click();
         await p.getByText('11号 · 暂无出价',{exact:true}).waitFor();
