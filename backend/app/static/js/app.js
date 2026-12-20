@@ -36,11 +36,12 @@ import { renderLearningShares } from './app/learning-shares.js';
 async function openWarehouse(){
   const request=beginViewRequest();
   const initialView=state.warehouseOpenTasks?'tasks':undefined;
+  const warehouseCode=typeof state.warehouseOpenTasks==='string'?state.warehouseOpenTasks:undefined;
   state.warehouseOpenTasks=false;
   const {renderWarehouse}=await import('./app/warehouse.js');
   if(!request.isCurrent())return;
   return renderWarehouse(app,{
-    api,initialView,userId:state.me.id,isCurrent:request.isCurrent,onChanged:refreshActionBadge,
+    api,initialView,warehouseCode,userId:state.me.id,isCurrent:request.isCurrent,onChanged:refreshActionBadge,
   });
 }
 

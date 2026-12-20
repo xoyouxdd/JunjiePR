@@ -25,20 +25,21 @@ function warehouseEntryData(state) {
   return {
     items: new Map(state.items.map(item => [item.id, item])),
     positions: new Map(state.positions.map(position => [position.id, position])),
+    reserved: new Map(state.items.flatMap(item => item.locations.map(loc => [issueKey(loc.position_id,item.id), loc.reserved || 0]))),
     balances: new Map(state.items.flatMap(item => item.locations.map(location => [issueKey(location.position_id, item.id), location.quantity]))),
   };
 }
 
 function inboundImportMarkup(work) {
   return `<div class="we-import"><div class="we-import-actions">
-    <a class="wh-button" href="${esc(portalPath('/api/warehouse/inbound/template.xlsx'))}" download>下载 Excel 模板</a>
+    <a class="wh-button" href="${esc(portalPath('/api/warehouse/inbound/template.xlsx?warehouse='+encodeURIComponent(work.code)))}" download>下载 Excel 模板</a>
     <button type="button" class="wh-button" data-we-import>导入 Excel</button>
     <input type="file" data-we-import-file accept=".xlsx" hidden>
     <button type="button" class="wh-button" data-we-single-toggle aria-expanded="${Boolean(work.singleOpen)}">单项录入</button></div>
     <form class="we-single" data-we-single ${work.singleOpen ? '' : 'hidden'}>
       <label>物资名称<input name="name" maxlength="100" required autocomplete="off" value="${esc(work.items.get(work.singleItemId)?.name || '')}" placeholder="输入名称或关键词，如 卡"></label>
       <div class="wh-name-options we-single-options" data-we-single-options role="group" aria-label="相近的已有物资" hidden></div>
-      <label>货位<select name="position_id" required><option value="">请选择货位</option>${[...work.positions.values()].map(place => `<option value="${place.id}">${esc(place.label)}</option>`).join('')}</select></label>
+      <label>货位<select name="position_id" required>${work.positions.size===1?'':'<option value="">请选择货位</option>'}${[...work.positions.values()].map(place => `<option value="${place.id}">${esc(place.label)}</option>`).join('')}</select></label>
       <label>数量${numberedInput('', 'name="quantity" required', 1)}</label>
       <button type="submit" class="wh-button wh-button--primary">加入或更新本单</button>
       <button type="submit" class="wh-button" data-we-single-new hidden>按此名称新建</button>
@@ -339,7 +340,7 @@ function receiptPhotoOption(work) {
     }
   }
   return `<div class="we-identity we-photo-option"><label class="we-check-label"><input type="checkbox" data-we-defer-photos${deferred ? ' checked' : ''}>先确认入库，稍后补货位照</label>
-    ${deferred ? `<p>请核对物资实际摆放的货位。还没上架的物资请放到地面临时储存区，并在入库单选该区域。确认后将提醒 ${places.size} 个货位补照。</p><ul>${[...places].map(([id,items]) => `<li><strong>${esc(work.positions.get(id)?.label)}</strong> · ${esc(items.join('、'))}</li>`).join('')}</ul>` : ''}</div>`;
+    ${deferred ? `<p>请核对物资实际摆放的货位。确认后将提醒 ${places.size} 个货位补照。</p><ul>${[...places].map(([id,items]) => `<li><strong>${esc(work.positions.get(id)?.label)}</strong> · ${esc(items.join('、'))}</li>`).join('')}</ul>` : ''}</div>`;
 }
 
 function issueKey(positionId, itemId) {
@@ -347,7 +348,8 @@ function issueKey(positionId, itemId) {
 }
 
 function presentBalance(work, itemId, locationId) {
-  return work.balances.get(issueKey(locationId, itemId)) || 0;
+  const key = issueKey(locationId,itemId);
+  return Math.max(0,(work.balances.get(key) || 0) - (work.reserved.get(key) || 0));
 }
 
 function locationsFor(work, item) {
@@ -383,6 +385,10 @@ function formIssue(work) {
         return `请为「${name}」选择实际货位并填写正整数数量。`;
       }
       if (selected.has(row.locationId)) return `「${name}」在同一货位的数量请合并填写。`;
+      if (work.outbound && work.reserved.get(issueKey(row.locationId,item.id)) &&
+          Number(row.quantity) > presentBalance(work,item.id,row.locationId)) {
+        return `「${name}」有调拨占用，本货位可领 ${presentBalance(work,item.id,row.locationId)} ${work.items.get(item.id).unit}。`;
+      }
       selected.add(row.locationId);
     }
     if (work.outbound) {
@@ -401,7 +407,8 @@ function formIssue(work) {
 function allocationMarkup(work, item, row, index) {
   const options = locationsFor(work, item).map(position => {
     const available = presentBalance(work, item.id, position.id);
-    return `<option value="${position.id}" ${position.id === row.locationId ? 'selected' : ''}>${esc(position.label)}${work.outbound ? ` · 可领 ${available} ${esc(item.unit)}` : ''}</option>`;
+    const held = work.reserved.get(issueKey(position.id,item.id));
+    return `<option value="${position.id}" ${position.id === row.locationId ? 'selected' : ''}>${esc(position.label)}${work.outbound ? ` · 可领 ${available} ${esc(item.unit)}${held ? ` · 调拨占用 ${held}` : ""}` : ''}</option>`;
   }).join('');
   return `<div class="we-allocation">
     <label>${work.outbound ? '取货层位' : '上架货位'}<select data-we-location="${index}"><option value="">${work.outbound ? '请选择实际层位' : '请选择实际上架货位'}</option>${options}</select></label>
@@ -471,8 +478,8 @@ function renderMatches(work) {
     const selected = work.draft.items.some(line => line.id === item.id);
     return `<button type="button" class="we-result" data-we-add-item="${item.id}">
       <span><strong>${esc(item.name)}</strong><small>${esc([item.spec, item.category].filter(Boolean).join(' · '))}</small></span>
-      <span class="we-result-end"><small>${work.outbound ? `全仓 ${total} ${esc(item.unit)}` : esc(item.unit)}</small><span>${selected ? '已选' : '＋'}</span></span>
-    </button>`;
+      <span class="we-result-end"><small>${work.outbound ? `本仓可领 ${total} ${esc(item.unit)}` : esc(item.unit)}</small><span>${selected ? '已选' : '＋'}</span></span>
+    </button>${work.outbound && !total && work.onNetwork ? `<button type="button" class="we-text-button" data-we-network="${item.id}">本仓无可领库存 · 查看其他仓库 ›</button>` : ''}`;
   }).join('')}` || '<p class="we-empty">未找到符合条件的物资。可以换个关键词或切回全部类目。</p>';
   if (matches.length > 8 && !work.more) node.insertAdjacentHTML('beforeend', `<button class="we-text-button" type="button" data-we-more>展开结果（${matches.length} 项）</button>`);
   if (matches.length > 40 && work.more) node.insertAdjacentHTML('beforeend', '<p class="we-empty">结果较多，可以继续输入名称缩小范围。</p>');
@@ -482,7 +489,7 @@ function discrepancyMarkup(work, positionId, line) {
   const item = work.items.get(line.itemId);
   const key = issueKey(positionId, line.itemId);
   const report = work.draft.discrepancies[key];
-  const booked = presentBalance(work, line.itemId, line.locationId);
+  const booked = work.balances.get(key) || 0;
   const predicted = booked - quantity(line.quantity);
   return `<div class="we-check-line" data-we-discrepancy="${key}">
     <div class="we-check-item"><strong>${esc(item?.name)}</strong><span>取 ${esc(line.quantity)} ${esc(item?.unit)} · ${predicted < 0 ? `当前账面仅 ${booked} ${esc(item?.unit)}` : `预计剩 ${predicted} ${esc(item?.unit)}`}</span></div>
@@ -699,6 +706,7 @@ async function uploadQueue(work) {
         const body = new FormData();
         body.append('file', photo.blob, 'warehouse.jpg');
         body.append('captured_at', photo.capturedAt);
+        body.append('binding',`${work.outbound?'outbound':'inbound'}:${work.draft.key}:${key}`);
         const result = await work.api('/photos', { method: 'POST', body });
         if (work.draft.photos[key] !== photo) continue;
         photo.status = 'uploaded';
@@ -923,7 +931,7 @@ async function submit(work) {
   }
 }
 
-export async function renderWarehouseEntry(root, { mode, state, api, onComplete, onBack, prefill }) {
+export async function renderWarehouseEntry(root, { mode, state, api, onComplete, onBack, prefill, onNetwork }) {
   mounted.get(root)?.abort();
   const controller = new AbortController();
   mounted.set(root, controller);
@@ -933,14 +941,33 @@ export async function renderWarehouseEntry(root, { mode, state, api, onComplete,
     root.innerHTML = `<section class="we-page"><p class="we-empty">当前账号没有${outbound ? '出库' : '入库'}办理权限。</p></section>`;
     return;
   }
-  const session = await warehouseDraft(state.operator.id, mode);
+  const session = await warehouseDraft(state.operator.id, state.warehouse && state.warehouse !== 'main' ? `${state.warehouse}:${mode}` : mode);
   if (!root.isConnected || signal.aborted) return;
   const work = {
-    root, outbound, api, onComplete, onBack, session, draft: session.draft, operator: state.operator,
+    code: state.warehouse || "main", root, outbound, api, onComplete, onBack, onNetwork, session, draft: session.draft, operator: state.operator,
     ...warehouseEntryData(state),
     previews: new Map(), query: '', category: '', message: '', noticeCode: '', busy: false,
   };
   session.view = work;
+  if (outbound) root.addEventListener('warehouse-balance', ({detail}) => {
+    if (work.busy || work.draft.attempted || detail.warehouse !== work.code) return;
+    const latest = warehouseEntryData(detail);
+    work.reserved = latest.reserved;
+    work.balances = latest.balances;
+    if (work.draft.checkout) return refreshCheckout(work);
+    renderMatches(work);
+    for (const node of root.querySelectorAll('[data-we-location]')) {
+      const id = Number(node.closest('[data-we-item]').dataset.weItem);
+      const item = work.items.get(id);
+      if (!item) continue;
+      for (const option of node.options) {
+        const pos = work.positions.get(Number(option.value));
+        if (!pos) continue;
+        const held = work.reserved.get(issueKey(pos.id,id));
+        option.textContent = pos.label+' · 可领 '+presentBalance(work,id,pos.id)+' '+item.unit+(held?' · 调拨占用 '+held:'');
+      }
+    }
+  }, {signal});
   if (!work.draft.attempted) revalidateDraftPhotos(work);
   applyProposedCatalog(work);
   session.refresh = () => refreshCheckout(work);
@@ -1083,6 +1110,7 @@ export async function renderWarehouseEntry(root, { mode, state, api, onComplete,
   root.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
+    if (button.matches('[data-we-network]')) return work.onNetwork(work.items.get(Number(button.dataset.weNetwork)));
     if (button.matches('[data-we-back]')) { onBack?.(); return; }
     if (button.matches('[data-we-import]')) { root.querySelector('[data-we-import-file]').click(); return; }
     if (button.matches('[data-we-single-toggle]')) {
@@ -1139,7 +1167,7 @@ export async function renderWarehouseEntry(root, { mode, state, api, onComplete,
       const id = Number(button.dataset.weAddItem);
       if (!work.draft.items.some(row => row.id === id)) {
         const only = locationsFor(work, work.items.get(id)).filter(position => presentBalance(work, id, position.id) > 0);
-        work.draft.items.push(receiptItem(id, only.length === 1 ? only[0].id : null,work.items.get(id)?.unit));
+        work.draft.items.push(receiptItem(id, only.length === 1 ? only[0].id : work.positions.size===1 ? work.positions.keys().next().value : null,work.items.get(id)?.unit));
       }
       const row = work.draft.items.find(entry => entry.id === id);
       if (!row.allocations.length) row.allocations.push({ locationId: 0, quantity: '' });

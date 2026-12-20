@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.database.connection import Base
@@ -16,6 +17,12 @@ WAREHOUSE_LAYOUT = (
     *((10 + index, shelf, 4) for index, shelf in enumerate("ABC")),
     *((13 + index * 4 + level - 1, shelf, level) for index, shelf in enumerate("DEF") for level in range(1, 5)),
     (25, GROUND_SHELF, 0),
+    # The legacy shelf/level unique key remains intact. Physical rack keys
+    # are private to this table. APIs expose the local letter on each rack.
+    *((26 + index * 4 + level - 1, shelf, level) for index, shelf in enumerate("abc") for level in range(1, 5)),
+    (38, "g", 0),
+    *((38 + level, "H", level) for level in range(1, 4)),
+    (42, "P", 0),
 )
 
 
@@ -25,6 +32,7 @@ def warehouse_now() -> datetime:
 
 class WarehouseOwner(Base):
     __tablename__ = "warehouse_owners"
+    warehouse_code: Mapped[str] = mapped_column(String(16), default="main", primary_key=True)
 
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True)
     assigned_by_id: Mapped[int] = mapped_column(ForeignKey("employees.id"))
@@ -48,8 +56,26 @@ class WarehouseItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=warehouse_now)
 
 
+class WarehouseItemSite(Base):
+    """Explicit links survive zero stock, including the period before first receipt."""
+    __tablename__ = "warehouse_item_sites"
+    item_id: Mapped[int] = mapped_column(ForeignKey("warehouse_items.id"), primary_key=True)
+    warehouse_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class WarehouseCover(Base):
+    __tablename__ = "warehouse_covers"
+    warehouse_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    version: Mapped[int]
+    updated_at: Mapped[datetime]
+
+
 class WarehousePhoto(Base):
+    binding: Mapped[str | None] = mapped_column(String(160))
     __tablename__ = "warehouse_photos"
+    warehouse_code: Mapped[str] = mapped_column(String(16), default="main")
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
@@ -65,7 +91,18 @@ class WarehousePosition(Base):
     __table_args__ = (UniqueConstraint("shelf", "level", name="uq_warehouse_position_shelf_level"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    shelf: Mapped[str] = mapped_column(String(1))
+    rack_key: Mapped[str] = mapped_column("shelf", String(1))
+
+    @hybrid_property
+    def shelf(self):
+        return {"H": "A", "P": GROUND_SHELF}.get(self.rack_key, self.rack_key.upper())
+
+    @shelf.inplace.expression
+    @classmethod
+    def _shelf_expression(cls):
+        from sqlalchemy import case, func
+        return case({"H": "A", "P": GROUND_SHELF}, value=cls.rack_key, else_=func.upper(cls.rack_key))
+
     level: Mapped[int] = mapped_column(Integer)
     label: Mapped[str] = mapped_column(String(50))
     version: Mapped[int] = mapped_column(Integer, default=0)
@@ -87,6 +124,7 @@ class WarehouseBalance(Base):
 
 class WarehouseTransaction(Base):
     __tablename__ = "warehouse_transactions"
+    warehouse_code: Mapped[str] = mapped_column(String(16), default="main")
     __table_args__ = (UniqueConstraint("actor_id", "client_id", name="uq_warehouse_transaction_client"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -106,6 +144,7 @@ class WarehouseTransaction(Base):
 
 class WarehouseTransactionPhoto(Base):
     __tablename__ = "warehouse_transaction_photos"
+    warehouse_code: Mapped[str] = mapped_column(String(16), default="main")
 
     transaction_id: Mapped[int] = mapped_column(ForeignKey("warehouse_transactions.id"), primary_key=True)
     photo_id: Mapped[str] = mapped_column(ForeignKey("warehouse_photos.id"), primary_key=True)
@@ -147,6 +186,7 @@ class WarehousePositionPhotoTask(Base):
 
 class WarehouseMovement(Base):
     __tablename__ = "warehouse_movements"
+    warehouse_code: Mapped[str] = mapped_column(String(16), default="main")
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     transaction_id: Mapped[int] = mapped_column(ForeignKey("warehouse_transactions.id"), index=True)
@@ -164,6 +204,7 @@ class WarehouseMovement(Base):
 
 class WarehouseIssue(Base):
     __tablename__ = "warehouse_issues"
+    warehouse_code: Mapped[str] = mapped_column(String(16), default="main")
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     status: Mapped[str] = mapped_column(String(12), default="open", index=True)
@@ -195,8 +236,18 @@ class WarehouseIssueLine(Base):
 
 
 def seed_positions(db: Session) -> None:
+    from sqlalchemy import text
+    # Historical movements provide evidence of use. Legacy items without movements
+    # belong to the original warehouse. Never replace an existing pause.
+    db.execute(text("INSERT OR IGNORE INTO warehouse_item_sites (item_id,warehouse_code,paused) "
+                    "SELECT DISTINCT item_id,warehouse_code,0 FROM warehouse_movements"))
+    db.execute(text("INSERT OR IGNORE INTO warehouse_item_sites (item_id,warehouse_code,paused) "
+                    "SELECT id,'main',0 FROM warehouse_items i WHERE NOT EXISTS "
+                    "(SELECT 1 FROM warehouse_item_sites s WHERE s.item_id=i.id)"))
     existing = {key for (key,) in db.query(WarehousePosition.id).all()}
     for key, shelf, level in WAREHOUSE_LAYOUT:
         if key not in existing:
             label = "地面临时储存区" if shelf == GROUND_SHELF else f"{shelf} 架第 {level} 层"
-            db.add(WarehousePosition(id=key, shelf=shelf, level=level, label=label))
+            if key >= 26:
+                label = "地面储存区" if not level else (f"第 {level} 层" if shelf == "H" else f"{shelf.upper()} 架第 {level} 层")
+            db.add(WarehousePosition(id=key, rack_key=shelf, level=level, label=label))

@@ -218,7 +218,7 @@ async function main() {
     assert(await photoTab.locator('img').evaluate(image => image.naturalWidth >= 600 && image.naturalHeight >= 420));
     await photoTab.close();
     const postedInbound = owner.page.waitForResponse(response =>
-      response.url().endsWith(prefix + '/transactions') && response.request().method() === 'POST');
+      new URL(response.url()).pathname.endsWith(prefix + '/transactions') && response.request().method() === 'POST');
     await owner.page.locator('[data-we-confirm]').click();
     await owner.page.getByRole('heading',{name:'入库成功'}).waitFor();
     const savedInbound = await json(await owner.request.get(base + prefix + '/transactions/' + (await json(await postedInbound)).id));
@@ -243,7 +243,7 @@ async function main() {
     let release, firstStarted;
     const began = new Promise(resolve => { firstStarted = resolve; });
     let uploadAttempts = 0;
-    await picker.page.route('**/api/warehouse/photos', async route => {
+    await picker.page.route('**/api/warehouse/photos?*', async route => {
       uploadAttempts++;
       if (uploadAttempts === 1) { firstStarted(); await new Promise(resolve => { release = resolve; }); }
       if (uploadAttempts === 2) return route.abort('failed');
@@ -328,13 +328,13 @@ async function main() {
     const firstStockSlot = owner.page.locator('.wh-rack-level[data-wh-id="1"]');
     assert.equal(await firstStockSlot.getAttribute('data-stock-level'),'low');
     await firstStockSlot.click();
-    await owner.page.getByRole('region',{name:'货位快捷物资'}).getByText(/全仓 1 箱 · 最低 3 箱/).waitFor();
+    await owner.page.getByRole('region',{name:'货位快捷物资'}).getByText(/本仓 1 箱 · 最低 3 箱/).waitFor();
     await open(owner,'assessment');
     await owner.page.locator('.wh-assessment-row--low').getByText('缺少',{exact:true}).waitFor();
     await owner.page.screenshot({path:path.join(artifacts,'assessment-390.png'),fullPage:true});
     await setStock(first,1,0);
     await owner.page.goto(base + '/?view=actionCenter');
-    await owner.page.getByText('物资缺货 · 立即核对',{exact:true}).waitFor();
+    await owner.page.getByText('原有仓库 · 物资缺货 · 立即核对',{exact:true}).waitFor();
     await setStock(first,1,6);
     const cleared = await json(await owner.request.get(base + '/api/action-center'));
     assert(!cleared.items.some(row => row.type === 'warehouse_followup'));
@@ -479,7 +479,7 @@ async function main() {
     for (const filename of [staleFile,copiedExifFile]) {
       await picker.page.locator('dialog [name=file]').setInputFiles(filename);
       const [rejected] = await Promise.all([
-        picker.page.waitForResponse(resp => resp.url().endsWith('/positions/4/photo-task') && resp.request().method() === 'PUT'),
+        picker.page.waitForResponse(resp => new URL(resp.url()).pathname.endsWith('/positions/4/photo-task') && resp.request().method() === 'PUT'),
         picker.page.getByRole('button',{name:'保存现场照',exact:true}).click(),
       ]);
       assert.equal(rejected.status(),409);
@@ -508,10 +508,10 @@ async function main() {
     await thumbnail.waitFor();
     await owner.page.waitForFunction(() => document.querySelector('#wh-quick-location img')?.naturalWidth);
     assert(await owner.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    assert.equal(await quickPhoto.locator('.wh-photo-position').textContent(),'B 架第 2 层');
+    assert.equal(await quickPhoto.locator('.wh-photo-position').textContent(),'原有仓库 · B 架第 2 层');
     await quickPhoto.getByRole('link',{name:'B 架第 2 层现场照片'}).click();
     await owner.page.locator('dialog .wh-photo-full img').waitFor();
-    assert.equal(await owner.page.locator('dialog .wh-photo-position').textContent(),'B 架第 2 层');
+    assert.equal(await owner.page.locator('dialog .wh-photo-position').textContent(),'原有仓库 · B 架第 2 层');
     await owner.page.getByRole('button',{name:'关闭',exact:true}).click();
     await open(owner,'in');
     await selectItem(owner.page,third,'等候卡',6,1,1);

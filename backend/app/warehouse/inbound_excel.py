@@ -12,8 +12,10 @@ from sqlalchemy.orm import Session
 
 from app.excel_export_utils import LABEL_FILL, TITLE_FILL, TITLE_FONT, configure_sheet
 from app.warehouse.models import GROUND_SHELF, WarehouseItem, WarehousePosition
+from app.warehouse.scope import WAREHOUSES, current
 from app.warehouse.schemas import EXCEL_ITEM_COLUMNS, INBOUND_BATCH_KEY, INBOUND_BATCH_PREFIX, SingleInboundInput
 from app.warehouse.service import (
+    paused_ids,
     RECEIVING_UNITS, get_item, get_position, receiving_item_candidates, receiving_item_index, receiving_name_and_unit,
     require_new_inbound_batch, warehouse_item_key,
 )
@@ -39,7 +41,7 @@ def inbound_template(db: Session) -> BytesIO:
     sheet.title = SHEET_NAME
     sheet.append((BATCH_LABEL, INBOUND_BATCH_PREFIX + uuid4().hex))
     sheet.merge_cells("B1:C1")
-    sheet.append(("每行填一个物资货位。新物资确认入库时自动建档，数量为 0 的行跳过。新到货请重新下载模板。",))
+    sheet.append((f"【{WAREHOUSES[current(db)]}】每行填一个物资货位。新物资确认入库时自动建档，数量为 0 的行跳过。新到货请重新下载模板。",))
     sheet.merge_cells("A2:C2")
     sheet.append(HEADERS)
     for column, width in zip("ABC", (34, 30, 21)):
@@ -120,7 +122,11 @@ def read_inbound_workbook(db: Session, content: bytes) -> dict:
         client_id = metadata[1].value if len(metadata) > 1 else None
         if not metadata or metadata[0].value != BATCH_LABEL or not isinstance(client_id, str) or not INBOUND_BATCH_KEY.fullmatch(client_id):
             raise HTTPException(400, "模板批次编号缺失或已改动，请重新下载模板。")
-        next(rows, ())  # The instructions occupy row 2.
+        instructions = next(rows, ())
+        hint = value_text(instructions[0].value) if instructions else ""
+        # Legacy files predate warehouse selection and belong to the original site.
+        if not hint.startswith(f"【{WAREHOUSES[current(db)]}】") and (hint.startswith("【") or current(db) != "main"):
+            raise HTTPException(400, "模板与当前仓库不一致，请切换仓库或下载本仓模板。")
         header = tuple(cell.value for cell in next(rows, ()))
         legacy = header == LEGACY_HEADERS
         if not legacy and header != (*HEADERS, None):
@@ -136,7 +142,7 @@ def read_inbound_workbook(db: Session, content: bytes) -> dict:
         book.close()
 
 
-def inbound_item(candidates: list[WarehouseItem], name: str, spec: str = "") -> dict:
+def inbound_item(candidates: list[WarehouseItem], name: str, spec: str = "", *, paused) -> dict:
     if not name or len(name) > 100 or len(spec) > 100:
         raise ValueError("请填写不超过 100 字的物资名称，旧表规格最多 100 字。")
     named_unit = next((value for value in reversed(re.findall(r"[（(]([^()（）]+)[）)]", name)) if value in RECEIVING_UNITS), "")
@@ -150,6 +156,8 @@ def inbound_item(candidates: list[WarehouseItem], name: str, spec: str = "") -> 
     if unit and active:
         active = [row for row in active if row.unit == unit]
     if len(active) == 1:
+        if active[0].id in paused:
+            raise ValueError(f"「{name}」在本仓已停用，请先恢复使用。")
         return {"item_id": active[0].id, "expected_unit": active[0].unit}
     if candidates:
         raise ValueError("同名档案有多个、已停用或单位不符，请在入库页搜索并选择准确档案。")
@@ -168,7 +176,7 @@ def single_inbound_preview(db: Session, body: SingleInboundInput) -> dict:
     else:
         catalog = receiving_item_index(db)
         try:
-            row = inbound_item(receiving_item_candidates(catalog, body.name), body.name)
+            row = inbound_item(receiving_item_candidates(catalog, body.name), body.name, paused=paused_ids(db))
             if "new_item" in row and not body.confirm_new:
                 require_full_receiving_name(catalog, name_key)
         except ValueError as exc:
@@ -184,9 +192,17 @@ def require_full_receiving_name(catalog: dict[str, list[WarehouseItem]], name_ke
 
 def parse_rows(db: Session, rows, legacy: bool) -> tuple[list[dict], int]:
     by_name = receiving_item_index(db)
+    paused = paused_ids(db)
     locations = {}
     for place in db.query(WarehousePosition):
-        for alias in (position_code(place), place.label):
+        aliases = [position_code(place), place.label]
+        if place.shelf == GROUND_SHELF:
+            aliases.extend(["地面", "地面储存区", "地面临时储存区"])
+            if current(db) == "drop":
+                aliases.append("")
+        elif current(db) == "back":
+            aliases.extend([str(place.level), f"{place.level}层"])
+        for alias in aliases:
             locations[warehouse_item_key(alias).replace(" ", "")] = place.id
 
     grouped = {}
@@ -216,13 +232,13 @@ def parse_rows(db: Session, rows, legacy: bool) -> tuple[list[dict], int]:
         elif not name:
             message = "请填写物资名称。"
         elif position_id is None:
-            message = "货位无效，请填写模板下拉中的货位。"
+            message = f"货位无效，请选择{WAREHOUSES[current(db)]}模板中的货位。"
         elif amount is None:
             message = "入库数量须为 0 至 1000000 的整数。"
         else:
             try:
                 name_key = warehouse_item_key(name)
-                item = inbound_item(receiving_item_candidates(by_name, name), name, spec)
+                item = inbound_item(receiving_item_candidates(by_name, name), name, spec, paused=paused)
                 if "new_item" in item:
                     require_full_receiving_name(by_name, name_key)
             except ValueError as exc:

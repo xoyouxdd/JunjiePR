@@ -1,17 +1,18 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.database.connection import get_db, write_transaction
+from app.database.connection import DATA_DIR, get_db, write_transaction
 from app.employee_numbers import employee_number
 from app.excel_export_utils import content_disposition
 from app.services.attachments import run_image_work
 from app.services.audit import write_audit
 from app.v2_auth import V2User, current_user
+from app.warehouse.scope import WAREHOUSES, current, using
 from app.warehouse.access import (
     active_owner_ids, can_assign, can_be_manager, can_dispatch, eligible_manager, find_candidates, is_manager, manager_people,
     person_data, require_access, require_assign, require_dispatch, require_manager,
@@ -21,14 +22,14 @@ from app.warehouse.photo_tasks import PHOTO_REPORT_ACTION, open_photo_tasks, pho
 from app.warehouse.export import inventory_workbook
 from app.warehouse.inbound_excel import MAX_FILE_BYTES, inbound_template, read_inbound_workbook, single_inbound_preview
 from app.warehouse.models import (
-    WarehouseIssue, WarehouseItem, WarehouseOwner, WarehousePhoto, WarehousePosition, WarehousePositionPhotoReuse,
+    WarehouseCover, WarehouseIssue, WarehouseItem, WarehouseItemSite, WarehouseOwner, WarehousePhoto, WarehousePosition, WarehousePositionPhotoReuse,
     WarehousePositionPhotoTask, WarehouseTransaction, WarehouseTransactionPhoto, warehouse_now,
 )
 from app.warehouse.schemas import AdjustmentInput, ArchiveItemInput, CalibrationInput, CorrectionInput, IssueInput, ItemInput, LocationMoveInput, LocationPhotoInput, LocationPhotoReportInput, LocationPhotoTaskInput, ManagerInput, PhotoId, ResolveInput, SingleInboundInput, TransactionInput
 from app.warehouse.service import (
     apply_adjustment, balances_by_item, calibrate_position, confirm_transaction, correct_transaction, get_item, get_position, get_quantity,
     get_transaction_by_client, issue_data, item_data, latest_receipt_photos, mark_posted, move_stock, new_transaction, open_issue, photo_data,
-    position_data, resolve_issue, save_current_location_photo, staged_photo, stamp, transaction_data, update_latest_photo,
+    paused_ids, position_data, resolve_issue, save_current_location_photo, staged_photo, stamp, transaction_data, update_latest_photo,
 )
 
 
@@ -36,6 +37,60 @@ router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 DB = Annotated[Session, Depends(get_db)]
 User = Annotated[V2User, Depends(current_user)]
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _cover_path(code):
+    return DATA_DIR / "warehouse-covers" / f"{code}.jpg"
+
+
+@router.get("/cover")
+def warehouse_cover(db: DB, user: User):
+    require_access(user)
+    cover = db.get(WarehouseCover, current(db))
+    if cover:
+        return Response(cover.content, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    path = _cover_path(current(db))
+    if not path.is_file():
+        raise HTTPException(404, "暂无仓库封面")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
+@router.put("/cover")
+async def update_cover(db: DB, user: User, file: Annotated[UploadFile, File()], version: Annotated[int, Form(ge=0)]):
+    await run_in_threadpool(require_manager, db, user)
+    content = await run_image_work(jpeg_bytes, file)
+    return await run_in_threadpool(_save_cover, db, user, content, version)
+
+
+def _save_cover(db, user, content, version):
+    with write_transaction(db):
+        require_manager(db, user)
+        code = current(db)
+        row = db.get(WarehouseCover, code)
+        if (row.version if row else 0) != version:
+            raise HTTPException(409, "封面已由其他负责人更新，请刷新后核对")
+        if not row:
+            row = WarehouseCover(warehouse_code=code)
+            db.add(row)
+        row.version, row.content, row.updated_at = version + 1, content, warehouse_now()
+        write_audit(db, user.employee, "更新仓库封面", "warehouse_cover", code, after={"version": version + 1})
+        db.commit()
+    return {"version": version + 1}
+
+
+def warehouse_choices(db, user):
+    choices = []
+    versions = dict(db.query(WarehouseCover.warehouse_code, WarehouseCover.version).all())
+    for code, name in WAREHOUSES.items():
+        with using(db, code):
+            choices.append({"code": code, "name": name, "manage": is_manager(db, user),
+                            "cover": user.base_role.code != "ADMIN" and (code in versions or _cover_path(code).is_file()),
+                            "cover_version": versions.get(code, 0),
+                            "positions": [{"id": p.id, "label": p.label, "version": p.version,
+                                           "shelf": p.shelf, "level": p.level,
+                                           "kind": "ground" if not p.level else "shelf"}
+                                          for p in db.query(WarehousePosition).order_by(WarehousePosition.id)]})
+    return choices
 
 
 def sync_inventory_alerts(db: Session, items: set[int]) -> None:
@@ -47,35 +102,57 @@ def sync_inventory_alerts(db: Session, items: set[int]) -> None:
 
 
 @router.get("/bootstrap")
-def bootstrap(db: DB, user: User):
-    from app.warehouse.assessment import WarehouseThreshold, stock_level
+def bootstrap(db: DB, user: User, network: bool = False):
+    from app.warehouse.assessment import WarehouseThreshold, stock_level, opened_dates
 
     require_access(user)
+    from app.warehouse.transfers import hold_delay
+    if network:
+        # One snapshot prevents a concurrent direct transfer from appearing twice or disappearing.
+        sites = []
+        with db.begin_nested():
+            items = db.query(WarehouseItem).filter_by(active=True).order_by(WarehouseItem.name).all()
+            for code in WAREHOUSES:
+                with using(db, code):
+                    bins = balances_by_item(db)
+                    sites.append({"warehouse": code, "hold_ms": hold_delay(db),
+                                  "positions": [position_data(db, row) for row in db.query(WarehousePosition)],
+                                  "items": [item_data(item, bins.get(item.id, [])) for item in items]})
+            from app.warehouse.transfers import transit_totals
+            return {"sites": sites, "transit": transit_totals(db)}
     # Keep each position's balance, physical photo and pending state in the same read snapshot.
     with db.begin_nested():
         manager = is_manager(db, user)
         locations = balances_by_item(db)
         catalog = db.query(WarehouseItem).order_by(WarehouseItem.category, WarehouseItem.name, WarehouseItem.spec)
         items = catalog.all() if manager else catalog.filter(WarehouseItem.active.is_(True)).all()
-        active_ids = {item.id for item in items if item.active}
+        paused = paused_ids(db)
+        linked = {i for i, in db.query(WarehouseItemSite.item_id).filter_by(warehouse_code=current(db))}
+        active_ids = {item.id for item in items if item.active and item.id not in paused}
         recent_photos = latest_receipt_photos(db, active_ids)
         settings = {row.item_id: row for row in db.query(WarehouseThreshold).filter(WarehouseThreshold.item_id.in_(active_ids))}
+        opened = opened_dates(db, active_ids)
         item_rows = []
         for item in items:
+            if not manager and item.id in paused:
+                continue
             data = item_data(item, locations.get(item.id, []))
+            data.update(archived=not item.active, active=item.id in active_ids, paused=item.id in paused, linked=item.id in linked)
             rule = settings.get(item.id)
             data.update(
-                stock_level=stock_level(data["total"], rule) if item.active and item.opened_at else "unset",
+                opened_at=stamp(opened.get(item.id)),
+                stock_level=stock_level(data["total"], rule) if item.id in active_ids and (item.id in opened or rule) else "unset",
                 minimum=rule.minimum if rule is not None else None,
                 receipt_photo=recent_photos.get(item.id),
             )
             item_rows.append(data)
         pending_photos = {task.position_id for task in open_photo_tasks(db)}
         return {
+            "warehouse": current(db), "warehouses": warehouse_choices(db, user),
             "operator": {"id": user.id, "name": user.name},
-            "permissions": {"manage_assignments": can_assign(user), "manage_warehouse": manager, "dispatch": can_dispatch(user) if user.base_role.code != "ADMIN" else user.delegated("dispatch"), "read_inventory": True, "export_inventory": user.delegated("stock_export") if user.base_role.code=="ADMIN" else manager},
+            "permissions": {"manage_assignments": can_assign(user), "manage_warehouse": manager, "dispatch": can_dispatch(user) if user.base_role.code != "ADMIN" else user.delegated("dispatch"), "read_inventory": True, "export_inventory": (current(db) == "main" and user.delegated("stock_export")) if user.base_role.code=="ADMIN" else manager},
             "photo_task_count": len(pending_photos) if can_dispatch(user) else 0,
-            "now": stamp(warehouse_now()),
+            "now": stamp(warehouse_now()), "hold_ms": hold_delay(db),
             "managers": person_data(db, manager_people(db)),
             "positions": [{**position_data(db, row), "needs_photo": row.id in pending_photos} for row in db.query(WarehousePosition).order_by(
                 WarehousePosition.shelf, WarehousePosition.level.desc())],
@@ -84,15 +161,24 @@ def bootstrap(db: DB, user: User):
 
 
 @router.get("/inventory/export.xlsx")
-def export_inventory(db: DB, user: User):
-    if not user.delegated("stock_export"):
+def export_inventory(db: DB, user: User, all_warehouses: bool = False):
+    from app.warehouse.export import combined_workbook
+    if not (current(db) == "main" and user.delegated("stock_export")):
         require_manager(db, user)
     now = warehouse_now()
     suffix = now.strftime("%Y%m%d_%H%M%S")
+    snapshot = now.strftime("%Y-%m-%d %H:%M:%S")
+    title = WAREHOUSES[current(db)]
+    if all_warehouses:
+        codes = [row["code"] for row in warehouse_choices(db, user) if row["manage"] or (row["code"] == "main" and user.delegated("stock_export"))]
+        book = combined_workbook(db, snapshot, codes)
+        title = "授权仓库汇总"
+    else:
+        book = inventory_workbook(db, snapshot)
     return StreamingResponse(
-        inventory_workbook(db, now.strftime("%Y-%m-%d %H:%M:%S")),
+        book,
         media_type=XLSX_MEDIA_TYPE,
-        headers={"Content-Disposition": content_disposition(f"warehouse_inventory_{suffix}.xlsx", f"物资库存_{suffix}.xlsx"),
+        headers={"Content-Disposition": content_disposition(f"warehouse_inventory_{suffix}.xlsx", f"{title}_物资库存_{suffix}.xlsx"),
                  "Cache-Control": "private, no-store"},
     )
 
@@ -133,9 +219,9 @@ def add_manager(body: ManagerInput, db: DB, user: User):
         require_assign(user)
         if not can_be_manager(db, body.employee_id):
             raise HTTPException(422, "仅可安排在职且账号有效的 TALEAD、LEAD 及以上人员")
-        if db.get(WarehouseOwner, body.employee_id) is None:
+        if db.get(WarehouseOwner, (current(db), body.employee_id)) is None:
             db.add(WarehouseOwner(employee_id=body.employee_id, assigned_by_id=user.id))
-            write_audit(db, user.employee, "安排仓库负责人", "warehouse_owner", body.employee_id)
+            write_audit(db, user.employee, "安排仓库负责人", "warehouse_owner", body.employee_id, after={"warehouse": current(db)})
         db.commit()
     return {"managers": person_data(db, manager_people(db))}
 
@@ -146,7 +232,7 @@ def remove_manager(employee_id: int, db: DB, user: User):
 
     with write_transaction(db):
         require_assign(user)
-        row = db.get(WarehouseOwner, employee_id)
+        row = db.get(WarehouseOwner, (current(db), employee_id))
         if row is not None:
             active = active_owner_ids(db)
             eligible = active - {employee_id}
@@ -159,7 +245,7 @@ def remove_manager(employee_id: int, db: DB, user: User):
             release_owner_alerts(db, employee_id)
             if eligible:
                 release_owner_photo_tasks(db, employee_id, min(eligible))
-            write_audit(db, user.employee, "撤下仓库负责人", "warehouse_owner", employee_id)
+            write_audit(db, user.employee, "撤下仓库负责人", "warehouse_owner", employee_id, before={"warehouse": current(db)})
         db.commit()
     return {"managers": person_data(db, manager_people(db))}
 
@@ -176,12 +262,43 @@ def create_item(body: ItemInput, db: DB, user: User):
     return item_data(item, [])
 
 
+def check_shared_catalog(db, user, item_id, *, archive=False):
+    from app.warehouse.models import WarehouseBalance, WarehouseIssueLine, WarehouseMovement
+    from app.warehouse.transfers import WarehouseTransfer
+    from app.warehouse.assessment import WarehouseThreshold
+
+    if db.query(WarehouseTransfer).filter_by(item_id=item_id).filter(WarehouseTransfer.remaining > 0).first():
+        raise HTTPException(409, "请先处理此物资的在途调拨")
+    for code in WAREHOUSES:
+        if code == current(db):
+            continue
+        with using(db, code):
+            if archive and db.query(WarehouseBalance).filter_by(item_id=item_id).filter(WarehouseBalance.quantity > 0).first():
+                raise HTTPException(409, f"{WAREHOUSES[code]}仍有库存，不能归档共享物资")
+            pending = db.query(WarehouseIssue).join(WarehouseIssueLine).filter(
+                WarehouseIssueLine.item_id == item_id, WarehouseIssue.status != "closed").first()
+            if archive and pending:
+                raise HTTPException(409, "其他仓库还有待核对记录")
+            if (pending or db.get(WarehouseItemSite, (item_id, code)) or db.query(WarehouseMovement.id).filter_by(item_id=item_id).first()
+                    or db.query(WarehouseThreshold).filter_by(item_id=item_id).first()) and not is_manager(db, user):
+                raise HTTPException(403, "共享档案须由同时管理相关仓库的负责人维护")
+
+
+def sync_catalog_alerts(db, item_id):
+    db.flush()
+    for code in WAREHOUSES:
+        with using(db, code):
+            sync_inventory_alerts(db, {item_id})
+            db.flush()
+
+
 @router.put("/items/{item_id}")
 def edit_item(item_id: int, body: ItemInput, db: DB, user: User):
     from app.warehouse.service import save_item
 
     with write_transaction(db):
         require_manager(db, user)
+        check_shared_catalog(db, user, item_id)
         previous = get_item(db, item_id)
         if previous.active and not body.active:
             raise HTTPException(409, "请使用归档操作并确认本人的员工号")
@@ -194,6 +311,29 @@ def edit_item(item_id: int, body: ItemInput, db: DB, user: User):
     return item_data(item, balances_by_item(db).get(item_id, []))
 
 
+@router.post("/items/{item_id}/pause")
+def pause_item(item_id: int, body: ArchiveItemInput, db: DB, user: User):
+    from app.warehouse.transfers import open_transfers
+
+    with write_transaction(db):
+        require_manager(db, user)
+        if employee_number(body.employee_no).casefold() != employee_number(user.employee.employee_no).casefold():
+            raise HTTPException(422, "请输入当前登录账号本人的员工号")
+        item = get_item(db, item_id, active=True)
+        site = db.get(WarehouseItemSite, (item_id, current(db)))
+        if not site:
+            raise HTTPException(409, "物资尚未在本仓使用")
+        if any(r["quantity"] or r["reported"] for r in balances_by_item(db).get(item_id, [])):
+            raise HTTPException(409, "请先处理本仓余量和待核对记录")
+        if any(row["item_id"] == item_id for row in open_transfers(db)):
+            raise HTTPException(409, "请先完成涉及本仓的调拨")
+        site.paused = True
+        sync_inventory_alerts(db, {item_id})
+        write_audit(db, user.employee, "本仓停用物资", "warehouse_item", item_id, after={"warehouse": current(db)})
+        db.commit()
+    return {"paused": True}
+
+
 @router.post("/items/{item_id}/archive")
 def archive_item(item_id: int, body: ArchiveItemInput, db: DB, user: User):
     from app.warehouse.service import save_item
@@ -204,40 +344,60 @@ def archive_item(item_id: int, body: ArchiveItemInput, db: DB, user: User):
             raise HTTPException(422, "请输入当前登录账号本人的员工号")
         item = get_item(db, item_id)
         if item.active:
+            check_shared_catalog(db, user, item_id, archive=True)
             before = item_data(item, [])
             update = ItemInput(name=item.name, spec=item.spec, category=item.category, unit=item.unit,
                                aliases=item.aliases, active=False)
             save_item(db, update, item)
             write_audit(db, user.employee, "归档仓库物资", "warehouse_item", item.id, before=before, after=item_data(item, []))
-            sync_inventory_alerts(db, {item.id})
+            sync_catalog_alerts(db, item.id)
         db.commit()
     return item_data(item, balances_by_item(db).get(item_id, []))
 
 
-@router.post("/items/{item_id}/restore")
-def restore_item(item_id: int, db: DB, user: User):
+@router.post("/items/{item_id}/restore-local")
+def restore_local(item_id: int, db: DB, user: User):
+    return restore_item(item_id, db, user, local=True)
+
+
+@router.post("/items/{item_id}/restore-global")
+def restore_global(item_id: int, db: DB, user: User):
+    return restore_item(item_id, db, user, local=False)
+
+
+def restore_item(item_id, db, user, *, local):
     with write_transaction(db):
         require_manager(db, user)
         item = get_item(db, item_id)
+        site = db.get(WarehouseItemSite, (item_id, current(db)))
+        if local != item.active or (local and (not site or not site.paused)):
+            raise HTTPException(409, "物资状态已变化，请刷新后核对恢复范围")
+        if local:
+            site.paused = False
+            sync_inventory_alerts(db, {item_id})
+            write_audit(db, user.employee, "本仓恢复物资", "warehouse_item", item.id, after={"warehouse": current(db)})
         if not item.active:
+            check_shared_catalog(db, user, item_id)
             item.active = True
             write_audit(db, user.employee, "恢复仓库物资", "warehouse_item", item.id, after=item_data(item, []))
-            sync_inventory_alerts(db, {item.id})
+            sync_catalog_alerts(db, item.id)
         db.commit()
-    return item_data(item, balances_by_item(db).get(item_id, []))
+    return {"restored": "local" if local else "global"}
 
 
 @router.post("/photos")
-async def upload_photo(db: DB, user: User, file: Annotated[UploadFile, File()], captured_at: Annotated[str, Form(max_length=45)] = ""):
+async def upload_photo(db: DB, user: User, file: Annotated[UploadFile, File()], *, captured_at: Annotated[str, Form(max_length=45)] = "",
+                       binding: Annotated[str, Form(min_length=3, max_length=160, pattern=r"^(position|task|inbound|outbound|transfer|issue):\S.*$")]):
     await run_in_threadpool(require_dispatch, user)
     content = await run_image_work(jpeg_bytes, file)
-    return await run_in_threadpool(_save_photo, db, user, content, captured_at)
+    return await run_in_threadpool(_save_photo, db, user, content, captured_at, binding)
 
 
-def _save_photo(db: Session, user: V2User, content: bytes, captured_at: str):
+def _save_photo(db: Session, user: V2User, content: bytes, captured_at: str, binding: str):
     with write_transaction(db):
         require_dispatch(user)
         row = stage_photo(db, user, content, captured_at)
+        row.binding = binding
         db.commit()
     return photo_data(row)
 
@@ -248,6 +408,8 @@ def read_photo(photo_id: PhotoId, db: DB, user: User):
     row = db.get(WarehousePhoto, photo_id)
     if row is None:
         raise HTTPException(404, "照片不存在")
+    if row.warehouse_code != current(db):
+        raise HTTPException(404, "照片不属于当前仓库")
     if row.owner_id != user.id:
         can_read = row.attached_at is not None and (is_manager(db, user) or db.query(
             WarehouseTransactionPhoto.photo_id,
@@ -276,7 +438,7 @@ def replace_location_photo(position_id: int, body: LocationPhotoInput, db: DB, u
             return {**data, "photo_reused": True}
         previous = db.get(WarehousePhoto, position.latest_photo_id) if position.latest_photo_id else None
         same_upload = previous is not None and body.photo_id == previous.id and previous.owner_id == user.id
-        photo = previous if same_upload and position.latest_photo_version == position.version else staged_photo(db, body.photo_id, user)
+        photo = previous if same_upload and position.latest_photo_version == position.version else staged_photo(db, body.photo_id, user, f"position:{position_id}")
         if previous and position.latest_photo_version == position.version and previous.content == photo.content:
             if not same_upload:
                 db.add(WarehousePositionPhotoReuse(photo_id=photo.id, position_id=position_id, owner_id=user.id))
@@ -311,7 +473,7 @@ def complete_photo_task(position_id: int, body: LocationPhotoTaskInput, db: DB, 
             raise HTTPException(409, "此货位补照待办已结束，请刷新查看")
         if body.version != position.version or body.requested_at != task.requested_at.isoformat():
             raise HTTPException(409, "货位或待办已更新，请重新打开并拍摄最新现场")
-        photo = staged_photo(db, body.photo_id, user)
+        photo = staged_photo(db, body.photo_id, user, f"task:{position_id}:{body.version}")
         cutoff = max(task.requested_at, position.updated_at or task.requested_at)
         if photo.captured_at < cutoff:
             raise HTTPException(409, "照片早于该货位最新变化，请拍摄现在的货位")
@@ -444,7 +606,7 @@ def report_issue(body: IssueInput, db: DB, user: User):
         require_dispatch(user)
         get_item(db, body.item_id, active=True)
         get_position(db, body.position_id)
-        photo = staged_photo(db, body.photo_id, user) if body.photo_id else None
+        photo = staged_photo(db, body.photo_id, user, f"issue:{body.item_id}:{body.position_id}") if body.photo_id else None
         book = get_quantity(db, (body.item_id, body.position_id))
         actual = 0 if body.reason == "missing" and body.observed_quantity is None else body.observed_quantity
         row = open_issue(db, user, warehouse_now(), reason=body.reason, note=body.note, photo=photo,

@@ -14,8 +14,9 @@ from app.v2_auth import V2User
 from app.v2_models import Employee
 from app.warehouse.photo_retention import record_location_photo
 from app.warehouse.photo_tasks import close_photo_task, photo_covers_open_task, request_location_photo, sync_open_photo_version
+from app.warehouse.scope import current as warehouse_code, position_ids as warehouse_positions
 from app.warehouse.models import (
-    GROUND_SHELF, SHELF_ZONES, UNKNOWN_PHOTO_TIME, WAREHOUSE_TZ, WarehouseBalance, WarehouseIssue, WarehouseIssueLine, WarehouseItem,
+    WarehouseItemSite, GROUND_SHELF, SHELF_ZONES, UNKNOWN_PHOTO_TIME, WAREHOUSE_TZ, WarehouseBalance, WarehouseIssue, WarehouseIssueLine, WarehouseItem,
     WarehouseMovement, WarehousePhoto, WarehousePosition, WarehousePositionPhotoRevision, WarehouseTransaction, WarehouseTransactionPhoto, warehouse_now,
 )
 from app.warehouse.schemas import INBOUND_BATCH_KEY, AdjustmentInput, Attachment, CalibrationInput, CorrectionInput, ItemInput, LocationMoveInput, ResolveInput, TransactionInput
@@ -25,14 +26,30 @@ def stamp(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def paused_ids(db):
+    return {key for key, in db.query(WarehouseItemSite.item_id).filter_by(
+        warehouse_code=warehouse_code(db), paused=True)}
+
+
+def link_item(db, item_id):
+    code = warehouse_code(db)
+    if not db.get(WarehouseItemSite, (item_id, code)):
+        db.add(WarehouseItemSite(item_id=item_id, warehouse_code=code))
+
+
 def get_item(db: Session, item_id: int, *, active: bool = False) -> WarehouseItem:
     item = db.get(WarehouseItem, item_id)
+    site = db.get(WarehouseItemSite, (item_id, warehouse_code(db))) if active else None
+    if site and site.paused:
+        raise HTTPException(409, "物资在本仓已停用，请先在物资档案恢复使用")
     if item is None or (active and not item.active):
         raise HTTPException(404, "物资不存在或已停用")
     return item
 
 
 def get_position(db: Session, position_id: int) -> WarehousePosition:
+    if position_id not in warehouse_positions(warehouse_code(db)):
+        raise HTTPException(422, "请选择当前仓库的货位")
     position = db.get(WarehousePosition, position_id)
     if position is None:
         raise HTTPException(404, "货位不存在")
@@ -47,7 +64,7 @@ def get_quantity(db: Session, key: tuple[int, int]) -> int:
 def photo_data(photo: WarehousePhoto) -> dict:
     captured = None if photo.captured_at == UNKNOWN_PHOTO_TIME else photo.captured_at
     return {"id": photo.id, "captured_at": stamp(captured), "updated_at": stamp(photo.uploaded_at),
-            "updated_by": photo.owner_name, "url": f"/api/warehouse/photos/{photo.id}"}
+            "updated_by": photo.owner_name, "url": f"/api/warehouse/photos/{photo.id}" + (f"?warehouse={photo.warehouse_code}" if photo.warehouse_code != "main" else "")}
 
 
 def position_data(db: Session, row: WarehousePosition) -> dict:
@@ -65,11 +82,15 @@ def balances_by_item(db: Session) -> dict[int, list[dict]]:
     open_lines = {(item_id, position_id) for item_id, position_id in db.query(
         WarehouseIssueLine.item_id, WarehouseIssueLine.position_id,
     ).join(WarehouseIssue).filter(WarehouseIssue.status != "closed").all()}
+    from app.warehouse.transfers import reserved_by_bin
+    held = reserved_by_bin(db)
     result = defaultdict(list)
     for balance in db.query(WarehouseBalance).order_by(WarehouseBalance.position_id).all():
         key = (balance.item_id, balance.position_id)
         result[balance.item_id].append({"position_id": balance.position_id, "quantity": balance.quantity,
-                                        "reported": key in open_lines})
+                                        "reported": key in open_lines,
+                                        "reserved": held.get(key, 0),
+                                        "available": max(0, balance.quantity - held.get(key, 0))})
         open_lines.discard(key)
     for item_id, position_id in sorted(open_lines):
         result[item_id].append({"position_id": position_id, "quantity": 0, "reported": True})
@@ -117,6 +138,7 @@ def receiving_item_index(db: Session) -> dict[str, list[WarehouseItem]]:
 
 
 def save_item(db: Session, body: ItemInput, item: WarehouseItem | None = None) -> WarehouseItem:
+    creating = item is None
     name_key, spec_key = warehouse_item_key(body.name), warehouse_item_key(body.spec)
     duplicate = db.query(WarehouseItem.id).filter_by(name_key=name_key, spec_key=spec_key).scalar()
     if duplicate is not None and (item is None or item.id != duplicate):
@@ -141,6 +163,9 @@ def save_item(db: Session, body: ItemInput, item: WarehouseItem | None = None) -
     item.aliases = list(dict.fromkeys(alias for alias in body.aliases if alias))
     item.active = body.active
     db.flush()
+    if creating:
+        link_item(db, item.id)
+        db.flush()
     return item
 
 
@@ -162,9 +187,10 @@ def require_versions(db: Session, versions: dict[int, int], keys: set[tuple[int,
                                   **fresh_state(db, keys, changed)})
 
 
-def staged_photo(db: Session, photo_id: str, user: V2User) -> WarehousePhoto:
+def staged_photo(db: Session, photo_id: str, user: V2User, binding: str) -> WarehousePhoto:
     row = db.get(WarehousePhoto, photo_id)
-    if row is None or row.owner_id != user.id or row.attached_at is not None:
+    if (row is None or row.owner_id != user.id or row.attached_at is not None
+            or row.warehouse_code != warehouse_code(db) or row.binding != binding):
         raise HTTPException(409, {"code": "PHOTO_UNAVAILABLE", "message": "照片尚未上传完成或已使用，请重新上传此照片",
                                   "photo_id": photo_id})
     return row
@@ -256,6 +282,10 @@ def add_movement(db: Session, tx: WarehouseTransaction, item_id: int, position_i
         after = before + delta
         if after < 0:
             raise HTTPException(409, "当前余量不足，无法完成入账")
+        if delta < 0:
+            from app.warehouse.transfers import reserved_quantity
+            if after < reserved_quantity(db, item_id, position_id):
+                raise HTTPException(409, "部分库存正在调拨，请核对可用余量")
         if balance is None:
             balance = WarehouseBalance(item_id=item_id, position_id=position_id)
             db.add(balance)
@@ -263,6 +293,10 @@ def add_movement(db: Session, tx: WarehouseTransaction, item_id: int, position_i
     item = get_item(db, item_id)
     if item.opened_at is None and kind in {"opening", "inbound", "direct", "adjustment", "receipt"}:
         item.opened_at = now
+    if db.get(WarehouseItemSite, (item_id, warehouse_code(db))) is None:
+        link_item(db, item_id)
+    elif db.get(WarehouseItemSite, (item_id, warehouse_code(db))).paused:
+        raise HTTPException(409, "物资在本仓已停用，请先恢复使用")
     movement = WarehouseMovement(transaction_id=tx.id, item_id=item_id, position_id=position_id,
                                  kind=kind, delta=delta, quantity_before=before, quantity_after=after,
                                  usage_delta=usage_delta, direct_quantity=direct_quantity,
@@ -440,7 +474,9 @@ def transaction_photo_selection(db: Session, user: V2User, body: TransactionInpu
     if invalid or len(picked) != len(photos) or len({row.photo_id for row in photos}) != len(photos) or picked != required:
         raise HTTPException(422, {"code": "MISSING_PHOTOS", "message": "请为每种入库物资拍一张照片" if inbound else "请为每个实际取货层拍一张照片",
                                   "missing": sorted(required - picked)})
-    return [(attachment, staged_photo(db, attachment.photo_id, user)) for attachment in photos]
+    return [(link, staged_photo(db, link.photo_id, user,
+                                f"{body.kind}:{body.client_id}:{link.item_id if inbound else link.position_id}"))
+            for link in photos]
 
 
 def attach_transaction_photos(db: Session, tx: WarehouseTransaction, photos: list[tuple[Attachment, WarehousePhoto]], now: datetime) -> None:
@@ -571,6 +607,11 @@ def confirm_transaction(db: Session, user: V2User, body: TransactionInput, now: 
         # The transaction route holds the warehouse writer lock across this check and posting.
         require_new_inbound_batch(db, body.client_id)
 
+    # Legacy actor/client uniqueness spans all sites, including stale browser retries.
+    table = WarehouseTransaction.__table__
+    if db.query(table.c.id).filter(table.c.client_id == body.client_id,
+                                 table.c.actor_id == user.id).first():
+        raise HTTPException(409, "原单已在其他仓库办理，请核对仓库")
     original = body
     body = resolve_inbound_items(db, body)
     quantities, receipts = validate_transaction(db, body)
@@ -585,6 +626,13 @@ def confirm_transaction(db: Session, user: V2User, body: TransactionInput, now: 
                                   "item_ids": sorted({key[0] for key in insufficient}),
                                   **fresh_state(db, keys, {key[1] for key in insufficient})})
 
+    if original is not body:
+        # A new inbound item has a temporary negative ID until confirmation.
+        for raw, resolved in zip(original.photos, body.photos):
+            if raw.item_id != resolved.item_id:
+                photo = staged_photo(db, raw.photo_id, user, f"inbound:{body.client_id}:{raw.item_id}")
+                if photo.binding:
+                    photo.binding = f"inbound:{body.client_id}:{resolved.item_id}"
     photos = transaction_photo_selection(db, user, body, quantities, receipts)
     tx = new_transaction(db, user, body.kind, now, transaction_input=body)
     if original is not body:
@@ -675,7 +723,7 @@ def calibrate_position(db: Session, user: V2User, position_id: int, body: Calibr
     require_no_pending_outbound(db, position_id, set(counts))
     for item_id in counts:
         get_item(db, item_id, active=True)
-    photo = staged_photo(db, body.photo_id, user) if body.photo_id else None
+    photo = staged_photo(db, body.photo_id, user, f"position:{position_id}") if body.photo_id else None
     checkpoint = position.updated_at
 
     tx = new_transaction(db, user, "calibration", now, reason=body.reason)

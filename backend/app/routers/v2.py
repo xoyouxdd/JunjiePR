@@ -5,7 +5,7 @@ Endpoints live in per-domain modules; this module only mounts them under
 """
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.routers import (
     admin_accounts,
@@ -45,6 +45,8 @@ from app.guest_letters.access import router as guest_letter_access_router
 from app.guest_letters.exports import router as guest_letter_export_router
 from app.warehouse.assessment import router as warehouse_assessment_router
 from app.warehouse.core import router as warehouse_router
+from app.warehouse.scope import bind_warehouse
+from app.warehouse.transfers import router as transfer_router
 
 
 router = APIRouter(prefix="/api", tags=["v2"])
@@ -82,8 +84,8 @@ for _module in (
 ):
     router.include_router(_module.router)
 
-router.include_router(warehouse_router)
-router.include_router(warehouse_assessment_router)
+for warehouse_api in (warehouse_router, warehouse_assessment_router, transfer_router):
+    router.include_router(warehouse_api, dependencies=[Depends(bind_warehouse)])
 router.include_router(guest_letter_router)
 router.include_router(guest_letter_access_router)
 router.include_router(guest_letter_export_router)

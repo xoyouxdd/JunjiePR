@@ -90,11 +90,11 @@ def post(client, path, content):
     return assert_json(client.post(PREFIX + path, json=content))
 
 
-def picture(client, color="gold", captured_at=None):
+def picture(client, color="gold", captured_at=None, *, warehouse="main", binding="position:1"):
     output = BytesIO()
     Image.new("RGB", (640, 480), color).save(output, "JPEG", quality=80)
     data = {"captured_at": captured_at} if captured_at else None
-    return assert_json(client.post(PREFIX + "/photos", data=data, files={
+    return assert_json(client.post(PREFIX + "/photos", params={"warehouse":warehouse}, data={**(data or {}), "binding":binding}, files={
         "file": ("fixture.jpg", output.getvalue(), "image/jpeg"),
     }))["id"]
 
@@ -121,7 +121,7 @@ def outbound(client, key, lines, locations, *, reported=None, hold=False):
     return {
         "client_id": key, "kind": "outbound", "lines": lines,
         "position_versions": versions(client, *locations),
-        "photos": [{"position_id": pos, "photo_id": picture(client, "#" + sha256(f"{key}:{pos}".encode()).hexdigest()[:6])}
+        "photos": [{"position_id": pos, "photo_id": picture(client, "#" + sha256(f"{key}:{pos}".encode()).hexdigest()[:6], binding=f"outbound:{key}:{pos}")}
                    for pos in locations],
         "discrepancies": reported or [], "hold_if_insufficient": hold,
     }
@@ -146,7 +146,7 @@ def test_inbound_direct_use_outbound_grouping_stale_and_retry(trial):
         "client_id": "arrive-split", "kind": "inbound",
         "lines": [line(first, 1, 4), line(first, 2, 3)],
         "receipts": [{"item_id": first, "received": 10, "expected_unit": "箱", "direct_quantity": 3, "direct_destination": "现场"}],
-        "photos": [{"item_id": first, "photo_id": picture(owner)}],
+        "photos": [{"item_id": first, "photo_id": picture(owner, binding=f"inbound:arrive-split:{first}")}],
         "position_versions": versions(owner, 1, 2),
     }
     assert picker.post(PREFIX + "/transactions", json=inbound).status_code == 403
@@ -232,7 +232,7 @@ def test_inbound_excel_import_reports_rows_and_posts_the_batch_only_once(trial):
     }
     assert owner.post(PREFIX + "/transactions", json=body).status_code == 422
     assert item_stock(owner, first)["total"] == 1
-    plans = [(client, {**body, "photos": [{"item_id": item, "photo_id": picture(client)} for item in (first, second)]})
+    plans = [(client, {**body, "photos": [{"item_id": item, "photo_id": picture(client, binding=f"inbound:{body['client_id']}:{item}")} for item in (first, second)]})
              for client in (owner, peer)]
 
     def confirm(plan):
@@ -266,7 +266,7 @@ def test_first_receipt_creates_catalog_only_when_confirmed_and_keeps_idempotency
             "lines":[line(row["item_id"],1,4)], "receipts":[{"item_id":row["item_id"], "received":4, "expected_unit":row["expected_unit"]}]}
     assert owner.post(PREFIX + "/transactions", json=body).status_code == 422
     assert get(owner, "/bootstrap")["items"] == []
-    body["photos"] = [{"item_id":row["item_id"], "photo_id":picture(owner)}]
+    body["photos"] = [{"item_id":row["item_id"], "photo_id":picture(owner, binding=f"inbound:first-receipt:{row['item_id']}")}]
     posted = post(owner, "/transactions", body)
     assert post(owner, "/transactions", body)["id"] == posted["id"]
     item_id = posted["lines"][0]["item_id"]
@@ -410,13 +410,13 @@ def test_older_photo_uploaded_later_stays_with_its_order(trial):
     item_id = add_item(owner, "货位照片检验", 8)
     old_versions = versions(picker, 1)
     now = warehouse_now()
-    new_photo = picture(picker, "gold")
+    new_photo = picture(picker, "gold", binding="outbound:new-photo:1")
     recent = {
         "client_id": "new-photo", "kind": "outbound", "lines": [line(item_id, 1, 1)],
         "position_versions": old_versions, "photos": [{"position_id": 1, "photo_id": new_photo}],
     }
     new_order = post(picker, "/transactions", recent)
-    old_photo = picture(picker, "green", (now - timedelta(minutes=5)).isoformat() + "+08:00")
+    old_photo = picture(picker, "green", (now - timedelta(minutes=5)).isoformat() + "+08:00", binding="outbound:older-photo:1")
     older = {
         **recent, "client_id": "older-photo", "photos": [{"position_id": 1, "photo_id": old_photo}],
     }
@@ -440,7 +440,7 @@ def test_photo_storage_limit_with_high_detail_image(trial):
     Image.frombytes("RGB", (width, height), Random(26).randbytes(width * height * 3)).save(source, "PNG")
     original = source.getvalue()
     assert len(original) > 5 * 1024 * 1024
-    photo = assert_json(owner.post(PREFIX + "/photos", files={"file": ("detailed.png", original, "image/png")}))
+    photo = assert_json(owner.post(PREFIX + "/photos", data={"binding":"position:1"}, files={"file": ("detailed.png", original, "image/png")}))
     stored = owner.get(photo["url"])
     assert stored.is_success and stored.headers["content-type"] == "image/jpeg"
     assert len(stored.content) <= MAX_STORED_BYTES
@@ -476,7 +476,7 @@ def test_expanded_layout_keeps_legacy_stock_and_supports_calibration_and_excel(t
     calibration = {
         "client_id": "ground-calibration", "version": ground["version"], "reason": "地面临时区清点",
         "items": [{"item_id": first, "quantity": 4}, {"item_id": second, "quantity": 2}],
-        "photo_id": picture(owner),
+        "photo_id": picture(owner, binding=f"position:{position_id}"),
     }
     route = f"/positions/{position_id}/calibration"
     assert picker.post(PREFIX + route, json=calibration).status_code == 403
@@ -537,7 +537,7 @@ def test_deferred_receipt_groups_current_photos_and_closes_only_covered_position
     owner, picker, peer, staff = (clients[key] for key in ("owner", "picker", "peer", "staff"))
     first = add_item(owner, "补照纸袋")
     second = add_item(owner, "补照卡片")
-    photo_early = picture(picker)
+    photo_early = picture(picker, binding="task:1:1")
 
     # Import a generated workbook through the same endpoint used by the receiving page.
     import_route = PREFIX + "/inbound/import"
@@ -590,7 +590,7 @@ def test_deferred_receipt_groups_current_photos_and_closes_only_covered_position
     updated = tasks()
     assert set(updated) == {1, 4} and updated[1]["version"] > initial[1]["version"]
     assert updated[4] == initial[4]
-    assert submit_photo(1, initial[1], picture(picker)).status_code == 409
+    assert submit_photo(1, initial[1], picture(picker, binding=f"task:1:{initial[1]['version']}")).status_code == 409
 
     held = post(picker, "/transactions", outbound(picker, "pending-photo-out", [line(first, 1, 7)], [1], hold=True))
     assert held["status"] == "pending" and set(tasks()) == {1, 4}
@@ -607,12 +607,13 @@ def test_deferred_receipt_groups_current_photos_and_closes_only_covered_position
     monkeypatch.setattr(photo_tasks, "warehouse_now", lambda: next_shift)
     owner_alert = next(row for row in assert_json(owner.get("/api/action-center"))["items"]
                        if row["type"] == "warehouse_photo_followup")
-    assert owner_alert["title"] == "交班待补货位照" and owner_alert["count"] == 1
+    assert owner_alert["title"] == "原有仓库 · 交班待补货位照" and owner_alert["count"] == 1
+    assert owner_alert["warehouse"] == "main"
     assert all(row["type"] != "warehouse_photo_followup"
                for row in assert_json(picker.get("/api/action-center"))["items"])
 
     before = item_stock(owner, first)["total"]
-    supplemental = submit_photo(4, tasks()[4], picture(picker))
+    supplemental = submit_photo(4, tasks()[4], picture(picker, binding=f"task:4:{tasks()[4]['version']}"))
     assert assert_json(supplemental)["photo"]["updated_by"]
     assert tasks() == {} and item_stock(owner, first)["total"] == before
     post(picker, "/positions/1/photo-task/report", {"photo_id": current["id"], "note": "货位标识未入镜"})
@@ -654,7 +655,7 @@ def test_inbound_whole_shelf_photo_reuses_receipt_and_updates_only_the_selected_
     owner = clients["owner"]
     item = add_item(owner, "整层收货用卡")
     started_at = warehouse_now().isoformat() + "+08:00"
-    evidence = picture(owner)
+    evidence = picture(owner, binding=f"inbound:receipt-whole-shelf:{item}")
     payload = {
         "kind": "inbound", "client_id": "receipt-whole-shelf",
         "receipts": [{"item_id": item, "received": 3, "expected_unit": "箱"}],
@@ -671,7 +672,7 @@ def test_inbound_whole_shelf_photo_reuses_receipt_and_updates_only_the_selected_
     assert locations[4]["photo"] is None and item_stock(owner, item)["total"] == 3
 
     # An earlier image remains evidence on the new receipt, but cannot replace the shelf photo.
-    older = picture(owner, captured_at=(warehouse_now() - timedelta(minutes=10)).isoformat())
+    older = picture(owner, captured_at=(warehouse_now() - timedelta(minutes=10)).isoformat(), binding=f"inbound:receipt-late-shelf:{item}")
     late = {**payload, "client_id": "receipt-late-shelf", "photos": [{**payload["photos"][0], "photo_id": older}]}
     assert post(owner, "/transactions", late)["photos"][0]["id"] == older
     locations = {row["id"]: row for row in get(owner, "/bootstrap")["positions"]}
@@ -695,7 +696,7 @@ def test_location_photo_retention_respects_replacements_age_and_open_evidence(tr
         assert position["photo"]["id"] == photo
         recent[9 - index] = (photo, position["photo"]["transaction_id"])
     # A different shelf's current picture is kept indefinitely.
-    second_shelf = picture(owner, captured_at=taken.isoformat())
+    second_shelf = picture(owner, captured_at=taken.isoformat(), binding="position:4")
     assert_json(owner.put(PREFIX + "/positions/4/photo", json={"photo_id": second_shelf}))
     retained, transaction = recent[9]
     with factory() as db:
@@ -772,7 +773,7 @@ def test_unknown_capture_time_keeps_receipt_evidence_without_setting_shelf_photo
     clients, _, _, _ = trial
     owner = clients["owner"]
     item = add_item(owner, "无时间信息的入库照片")
-    evidence = picture(owner, captured_at="unknown")
+    evidence = picture(owner, captured_at="unknown", binding=f"inbound:unknown-time-inbound:{item}")
     result = post(owner, "/transactions", {
         "kind": "inbound", "client_id": "unknown-time-inbound",
         "receipts": [{"item_id": item, "received": 1, "expected_unit": "箱"}], "lines": [line(item, 1, 1)],
@@ -851,7 +852,7 @@ def test_empty_shelf_rejects_old_photos_and_checkout_still_posts(trial):
     item = add_item(owner, "首次上架用卡")
     other = add_item(owner, "第二项用卡")
     now = warehouse_now()
-    initial = picture(owner, captured_at=(now - timedelta(days=120)).isoformat())
+    initial = picture(owner, captured_at=(now - timedelta(days=120)).isoformat(), binding=f"inbound:first-shelf-old-photo:{item}")
     payload = {"kind": "inbound", "client_id": "first-shelf-old-photo",
                "receipts": [{"item_id": item, "received": 2, "expected_unit": "箱"}],
                "lines": [line(item, 1, 2)],
@@ -861,8 +862,8 @@ def test_empty_shelf_rejects_old_photos_and_checkout_still_posts(trial):
     assert post(owner, "/transactions", payload)["id"] == saved["id"]
 
     checkout_started = warehouse_now()
-    earlier = picture(owner, captured_at=(checkout_started - timedelta(seconds=10)).isoformat())
-    latest = picture(owner)
+    earlier = picture(owner, captured_at=(checkout_started - timedelta(seconds=10)).isoformat(), binding=f"inbound:photo-after-checkout:{item}")
+    latest = picture(owner, binding=f"inbound:photo-after-checkout:{other}")
     saved = post(owner, "/transactions", {
         **payload, "client_id": "photo-after-checkout", "photo_started_at": checkout_started.isoformat() + "+08:00",
         "receipts": [{"item_id": item, "received": 2, "expected_unit": "箱"},
@@ -946,7 +947,7 @@ def test_duplicate_photo_does_not_count_as_replacement_or_close_a_new_report(tri
     post(picker, "/positions/1/photo-task/report", {"photo_id": green, "note": "需要重拍"})
     task, = get(picker, "/photo-tasks")["items"]
     repeated = picker.put(PREFIX + "/positions/1/photo-task", json={
-        "photo_id": picture(picker, "green"), "version": task["version"], "requested_at": task["requested_at"],
+        "photo_id": picture(picker, "green", binding=f"task:1:{task['version']}"), "version": task["version"], "requested_at": task["requested_at"],
     })
     assert repeated.status_code == 409 and get(picker, "/photo-tasks")["items"] == [task]
 
@@ -956,7 +957,7 @@ def test_shared_shelf_receipt_photo_move_and_zero_stock_archive(trial):
     owner, picker = clients["owner"], clients["picker"]
     item = add_item(owner, "移位验收物资")
     neighbor = add_item(owner, "留在原货位", 5, 1)
-    photo = picture(owner, "pink")
+    photo = picture(owner, "pink", binding=f"inbound:receipt-picture-only:{item}")
     received = post(owner, "/transactions", {
         "client_id": "receipt-picture-only", "kind": "inbound",
         "receipts": [{"item_id": item, "received": 3, "expected_unit": "箱"}],
@@ -1004,7 +1005,7 @@ def test_shared_shelf_receipt_photo_move_and_zero_stock_archive(trial):
     assert not archived["active"] and archived["usage_today"] == 3
     stale_edit = assert_json(owner.put(PREFIX + f"/items/{item}", json={"name": "移位验收物资", "unit": "箱", "active": True}))
     assert not stale_edit["active"]
-    restore = PREFIX + f"/items/{item}/restore"
+    restore = PREFIX + f"/items/{item}/restore-global"
     assert picker.post(restore).status_code == 403
-    assert assert_json(owner.post(restore))["active"]
+    assert assert_json(owner.post(restore))["restored"] == "global" and item_stock(owner, item)["active"]
     assert item_stock(picker, item)["stock_level"] == "empty"

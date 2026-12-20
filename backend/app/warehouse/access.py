@@ -6,6 +6,7 @@ from app.employee_numbers import employee_number_aliases
 from app.services.identity import base_roles_at, duties_at_bulk, identity_labels
 from app.v2_auth import V2User
 from app.v2_models import Employee, UserAccount
+from app.warehouse.scope import current
 from app.warehouse.models import WarehouseOwner, warehouse_now
 
 
@@ -50,9 +51,10 @@ def manager_people(db: Session) -> list[Employee]:
 
 
 def is_manager(db: Session, user: V2User) -> bool:
-    if user.delegated("stock"):
+    # Existing delegated stock grants predate the new sites. Do not extend them implicitly.
+    if current(db) == "main" and user.delegated("stock"):
         return True
-    if not can_dispatch(user) or db.get(WarehouseOwner, user.id) is None:
+    if not can_dispatch(user) or db.get(WarehouseOwner, (current(db), user.id)) is None:
         return False
     return bool(eligible_people(db, active_people(db).filter(Employee.id == user.id).all()))
 
@@ -104,4 +106,4 @@ def active_owner_ids(db: Session) -> set[int]:
 
 
 def eligible_manager(db: Session, employee_id: int) -> bool:
-    return db.get(WarehouseOwner, employee_id) is not None and can_be_manager(db, employee_id)
+    return db.get(WarehouseOwner, (current(db), employee_id)) is not None and can_be_manager(db, employee_id)

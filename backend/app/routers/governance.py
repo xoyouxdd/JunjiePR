@@ -305,24 +305,43 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
         overdue_count = reminder_queries[0].union(*reminder_queries[1:]).count()
     else:
         overdue_count = reminder_queries[0].count() if reminder_queries else 0
-    warehouse_issues, warehouse_low, warehouse_empty = warehouse_action_counts(db, user)
-    warehouse_count = warehouse_issues + warehouse_low + warehouse_empty
-    if warehouse_count:
-        summary = "、".join(f"{value} 项{label}" for label, value in (
-            ("缺货", warehouse_empty), ("低库存", warehouse_low), ("待核对", warehouse_issues),
-        ) if value)
-        task = action_center_item(
-            "warehouse_followup", "物资缺货 · 立即核对" if warehouse_empty else "物资管理待处理",
-            warehouse_count, "warehouse", "critical", f"{summary}。打开物资管理接手处理。",
-        )
-        items.append({**task, "strong_reminder": True})
-    photo_count, handover_due = photo_reminder_counts(db, user)
-    if photo_count:
-        items.append(action_center_item(
-            "warehouse_photo_followup", "交班待补货位照" if handover_due else "货位待补照",
-            photo_count, "warehouse", "warning" if handover_due else "info",
-            f"交班时仍有 {handover_due} 个货位待补拍。" if handover_due else "可直接补拍，符合条件的出库照也能自动结办。",
-        ))
+    from app.warehouse.scope import WAREHOUSES, using
+    from app.warehouse.access import can_dispatch, is_manager
+    from app.warehouse.models import WarehouseOwner
+    from app.warehouse.transfers import transfer_tasks
+
+    if can_dispatch(user):
+        codes = db.query(WarehouseOwner.warehouse_code).filter_by(employee_id=user.id).all()
+        managed_codes = {code for code, in codes}
+        for (code,) in codes:
+            with using(db, code):
+                if not is_manager(db, user):
+                    continue
+                issues, low, empty = warehouse_action_counts(db, user)
+                pending_transfers = transfer_tasks(db, managed_codes)
+                transfers = len(pending_transfers)
+                overdue = sum(t["overdue"] for t in pending_transfers)
+                count = issues + low + empty + transfers
+                if count:
+                    summary = "、".join(f"{value} 项{label}" for label, value in (
+                        ("缺货", empty), ("低库存", low), ("待核对", issues), ("调拨", transfers),
+                    ) if value)
+                    title = "物资缺货 · 立即核对" if empty else "物资管理待处理"
+                    if overdue:
+                        title = "调拨超时 · 请立即处理" if not empty else "缺货及调拨超时 · 立即核对"
+                        summary += f"（其中 {overdue} 项调拨已超 24 小时）"
+                    task = action_center_item("warehouse_followup", f"{WAREHOUSES[code]} · {title}",
+                                              count, "warehouse", "critical", summary)
+                    items.append({**task, "strong_reminder": True, "warehouse": code})
+                photo_count, handover_due = photo_reminder_counts(db, user)
+                if photo_count:
+                    label = "交班待补货位照" if handover_due else "货位待补照"
+                    task = action_center_item(
+                        "warehouse_photo_followup", f"{WAREHOUSES[code]} · {label}",
+                        photo_count, "warehouse", "warning" if handover_due else "info",
+                        f"交班时仍有 {handover_due} 个货位待补拍。" if handover_due else "可直接补拍，符合条件的出库照也能自动结办。",
+                    )
+                    items.append({**task, "warehouse": code})
     if can_view_guest_letters(user):
         from app.guest_letters.service import pending_reward_count
 

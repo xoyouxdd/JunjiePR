@@ -40,6 +40,10 @@ def _init_db_unlocked() -> None:
     from app.warehouse import assessment as warehouse_assessment  # noqa: F401
     from app.warehouse.models import seed_positions
 
+    from app.warehouse import transfers as warehouse_transfers  # noqa: F401
+    from app.warehouse.scope import migrate_warehouses
+
+    migrate_warehouses(engine)
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:

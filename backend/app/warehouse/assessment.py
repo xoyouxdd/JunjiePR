@@ -1,4 +1,4 @@
-"""Single-warehouse replenishment estimates and shared stock alerts."""
+"""Per-warehouse replenishment estimates and shared stock alerts."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -8,13 +8,15 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, func
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, func, inspect
 from sqlalchemy.orm import Session, mapped_column
 
 from app.database.connection import Base, get_db, write_transaction
 from app.date_utils import months_between, subtract_calendar_months
 from app.v2_auth import V2User, current_user
+from app.warehouse.scope import WAREHOUSES, using, current as warehouse_code
 from app.v2_models import Employee
+from app.warehouse.service import link_item, paused_ids
 from app.warehouse.access import active_owner_ids, eligible_manager, is_manager, require_access, require_manager
 from app.warehouse.models import (
     WarehouseBalance, WarehouseIssue, WarehouseIssueLine, WarehouseItem,
@@ -29,6 +31,7 @@ class WarehouseThreshold(Base):
     __tablename__ = "warehouse_thresholds"
 
     item_id = mapped_column(ForeignKey(WarehouseItem.id), primary_key=True)
+    warehouse_code = mapped_column(String(16), primary_key=True, default="main")
     minimum = mapped_column(Integer)
     yellow_upper = mapped_column(Integer)
     lead_days = mapped_column(Integer)
@@ -43,6 +46,7 @@ class WarehouseAlert(Base):
 
     id = mapped_column(Integer, primary_key=True)
     item_id = mapped_column(ForeignKey(WarehouseItem.id), nullable=False, index=True)
+    warehouse_code = mapped_column(String(16), nullable=False, default="main")
     level = mapped_column(String(12), nullable=False)
     status = mapped_column(String(24), nullable=False)
     assignee_id = mapped_column(ForeignKey(Employee.id))
@@ -51,8 +55,41 @@ class WarehouseAlert(Base):
     closed_at = mapped_column(DateTime)
 
 
-Index("ux_warehouse_alert_active", WarehouseAlert.item_id, unique=True,
+Index("ux_warehouse_alert_active", WarehouseAlert.warehouse_code, WarehouseAlert.item_id, unique=True,
       sqlite_where=WarehouseAlert.closed_at.is_(None))
+
+
+def migrate_assessment(conn) -> None:
+    """Keep old rules, assignees and alert IDs in the original warehouse."""
+    inspector = inspect(conn)
+    if inspector.has_table("warehouse_thresholds") and "warehouse_code" not in {
+        col["name"] for col in inspector.get_columns("warehouse_thresholds")
+    }:
+        conn.exec_driver_sql("ALTER TABLE warehouse_thresholds RENAME TO warehouse_thresholds_single")
+        WarehouseThreshold.__table__.create(conn)
+        fields = "item_id, minimum, yellow_upper, lead_days, safety_days, target_days, updated_by, updated_at"
+        conn.exec_driver_sql(f"INSERT INTO warehouse_thresholds ({fields}, warehouse_code) "
+                             f"SELECT {fields}, 'main' FROM warehouse_thresholds_single")
+        conn.exec_driver_sql("DROP TABLE warehouse_thresholds_single")
+    if inspector.has_table("warehouse_alerts") and "warehouse_code" not in {
+        col["name"] for col in inspector.get_columns("warehouse_alerts")
+    }:
+        conn.exec_driver_sql("ALTER TABLE warehouse_alerts ADD COLUMN warehouse_code VARCHAR(16) NOT NULL DEFAULT 'main'")
+        conn.exec_driver_sql("UPDATE warehouse_alerts SET status='closed', closed_at=datetime('now','+8 hours'), "
+                             "updated_at=datetime('now','+8 hours') WHERE closed_at IS NULL AND NOT EXISTS "
+                             "(SELECT 1 FROM warehouse_thresholds t WHERE t.item_id=warehouse_alerts.item_id "
+                             "AND t.warehouse_code='main' AND t.minimum IS NOT NULL)")
+        conn.exec_driver_sql("DROP INDEX IF EXISTS ux_warehouse_alert_active")
+        conn.exec_driver_sql("CREATE UNIQUE INDEX ux_warehouse_alert_active ON warehouse_alerts "
+                             "(warehouse_code, item_id) WHERE closed_at IS NULL")
+
+
+def opened_dates(db: Session, ids: set[int]) -> dict[int, datetime]:
+    if not ids:
+        return {}
+    return dict(db.query(WarehouseMovement.item_id, func.min(WarehouseMovement.occurred_at)).filter(
+        WarehouseMovement.item_id.in_(ids),
+    ).group_by(WarehouseMovement.item_id).all())
 
 
 class ThresholdInput(BaseModel):
@@ -78,10 +115,10 @@ def _totals(db: Session, item_ids: set[int]) -> dict[int, int]:
 
 
 def stock_level(stock: int, setting: WarehouseThreshold | None) -> str:
-    if stock <= 0:
-        return "empty"
     if setting is None or setting.minimum is None:
         return "unset"
+    if stock <= 0:
+        return "empty"
     if stock < setting.minimum:
         return "low"
     return "healthy"
@@ -100,12 +137,13 @@ def sync_alerts(db: Session, item_ids) -> None:
         WarehouseAlert.item_id.in_(ids), WarehouseAlert.closed_at.is_(None),
     )}
     now = warehouse_now()
+    paused = paused_ids(db)
     for item in items:
         alert = current.get(item.id)
         level = stock_level(stock.get(item.id, 0), settings.get(item.id))
-        if item.active and item.opened_at and level in {"empty", "low"}:
+        if item.active and item.id not in paused and (item.id in stock or item.id in settings) and level in {"empty", "low"}:
             if alert is None:
-                db.add(WarehouseAlert(item_id=item.id, level=level, status="pending", opened_at=now, updated_at=now))
+                db.add(WarehouseAlert(item_id=item.id, warehouse_code=warehouse_code(db), level=level, status="pending", opened_at=now, updated_at=now))
             elif alert.level != level:
                 alert.level = level
                 alert.updated_at = now
@@ -116,7 +154,7 @@ def sync_alerts(db: Session, item_ids) -> None:
 
 def release_owner_alerts(db: Session, employee_id: int) -> None:
     db.query(WarehouseAlert).filter(
-        WarehouseAlert.assignee_id == employee_id, WarehouseAlert.closed_at.is_(None),
+        WarehouseAlert.warehouse_code == warehouse_code(db), WarehouseAlert.assignee_id == employee_id, WarehouseAlert.closed_at.is_(None),
     ).update({
         WarehouseAlert.assignee_id: None,
         WarehouseAlert.status: "pending",
@@ -183,18 +221,25 @@ def _settings_payload(setting) -> dict:
 
 
 def assessment_payload(db: Session, now: datetime | None = None, *, include_archived: bool = False) -> dict:
+    from app.warehouse.transfers import reserved_by_item
+
     now = now or warehouse_now()
     today = now.date()
     from_30 = today - timedelta(days=30)
     from_7 = today - timedelta(days=7)
     query = db.query(WarehouseItem).order_by(WarehouseItem.name, WarehouseItem.id)
     items = query.all() if include_archived else query.filter(WarehouseItem.active.is_(True)).all()
+    paused = paused_ids(db)
+    if not include_archived:
+        items = [item for item in items if item.id not in paused]
     ids = {row.id for row in items}
     stock = _totals(db, ids)
     settings = {row.item_id: row for row in db.query(WarehouseThreshold).filter(WarehouseThreshold.item_id.in_(ids))}
     reviewed = {row[0] for row in db.query(WarehouseIssueLine.item_id).join(
         WarehouseIssue, WarehouseIssue.id == WarehouseIssueLine.issue_id,
     ).filter(WarehouseIssue.status != "closed", WarehouseIssueLine.item_id.in_(ids)).distinct()}
+    opened = opened_dates(db, ids)
+    reserved = reserved_by_item(db)
     usages = _usage_payload(db, items, now)
     changes = _stock_changes(db, ids, from_30)
     months = months_between(subtract_calendar_months(today.replace(day=1), 5), today)
@@ -202,7 +247,7 @@ def assessment_payload(db: Session, now: datetime | None = None, *, include_arch
     for item in items:
         current = stock.get(item.id, 0)
         setting = settings.get(item.id)
-        complete_from = _complete_start(item.opened_at) if item.opened_at else today
+        complete_from = _complete_start(opened[item.id]) if item.id in opened else today
         tracked = max(0, (today - complete_from).days)
         daily_rows = usages[item.id]
         summary = {month: [0, 0] for month in months}
@@ -229,9 +274,14 @@ def assessment_payload(db: Session, now: datetime | None = None, *, include_arch
         daily, coverage, suggested, quantity, reason = _estimate(
             current, tracked, out_days, item.id in reviewed, usage_30, setting,
         )
+        held = reserved.get(item.id, 0)
+        minimum = (setting.minimum or 0) if setting else 0
         rows.append({
-            "item_id": item.id, "name": item.name, "spec": item.spec, "unit": item.unit, "stock": current, "active": item.active,
-            "level": stock_level(current, setting) if item.opened_at else "unset", "days_tracked": tracked,
+            "item_id": item.id, "name": item.name, "spec": item.spec, "unit": item.unit, "stock": current, "active": item.active and item.id not in paused,
+            "level": stock_level(current, setting) if item.id in opened or setting else "unset",
+            "reserved": held,
+            "transferable": 0 if not minimum or item.id in reviewed or not item.active or item.id in paused else max(0, current - minimum - held),
+            "days_tracked": tracked,
             "days_out_of_stock": out_days, "under_review": item.id in reviewed, "usage_7": usage_7, "usage_30": usage_30,
             "direct_7": direct_7, "direct_30": direct_30, "usage_today": daily_rows[today][0],
             "direct_today": daily_rows[today][1], "daily_average": daily, "coverage_days": coverage,
@@ -256,6 +306,8 @@ def _alerts_payload(db: Session) -> dict:
     rows = db.query(WarehouseAlert, WarehouseItem).join(WarehouseItem, WarehouseItem.id == WarehouseAlert.item_id).filter(
         WarehouseAlert.closed_at.is_(None),
     ).order_by((WarehouseAlert.level == "empty").desc(), WarehouseAlert.opened_at).all()
+    from app.warehouse.transfers import reserved_by_item
+    reserved = reserved_by_item(db)
     totals = _totals(db, {item.id for _, item in rows})
     assignee_ids = {alert.assignee_id for alert, _ in rows if alert.assignee_id}
     if assignee_ids:
@@ -263,7 +315,7 @@ def _alerts_payload(db: Session) -> dict:
     names = dict(db.query(Employee.id, Employee.name).filter(Employee.id.in_(assignee_ids)).all()) if assignee_ids else {}
     return {"items": [{
         "id": alert.id, "item_id": item.id, "name": item.name, "unit": item.unit,
-        "stock": totals.get(item.id, 0), "level": alert.level,
+        "stock": totals.get(item.id, 0), "reserved": reserved.get(item.id, 0), "level": alert.level,
         "status": alert.status if not alert.assignee_id or alert.assignee_id in names else "pending",
         "assignee_id": alert.assignee_id if alert.assignee_id in names else None, "assignee_name": names.get(alert.assignee_id),
         "opened_at": alert.opened_at.isoformat(timespec="seconds") + "+08:00",
@@ -271,9 +323,69 @@ def _alerts_payload(db: Session) -> dict:
     } for alert, item in rows]}
 
 
+def replenishment_plans(db, sites):
+    """Allocate surplus once, first to empty sites. Never auto-create an order."""
+    from app.warehouse.transfers import WarehouseTransfer
+    inbound = defaultdict(int)
+    disputed = set()
+    for tx in db.query(WarehouseTransfer).filter(WarehouseTransfer.remaining > 0):
+        if tx.status == "difference":
+            disputed.add(tx.item_id)
+        else:
+            destination = tx.source if tx.status == "returning" else tx.target
+            inbound[tx.item_id, destination] += tx.remaining
+
+    grouped = defaultdict(list)
+    for site in sites:
+        for row in site["items"]:
+            if not row["active"]:
+                continue
+            grouped[row["item_id"]].append((site["warehouse"], row))
+    plans = {}
+    for item_id, entries in grouped.items():
+        needs = [(code, row) for code, row in entries if (row["minimum"] or 0) > row["stock"]]
+        if not needs:
+            continue
+        if item_id in disputed or any(row["under_review"] for _, row in entries):
+            plans[item_id] = {"review": True}
+            continue
+        supply = {code: row["transferable"] for code, row in entries if row["transferable"] > 0}
+        plan = {"moves": [], "purchase": [], "incoming": 0}
+        for target, row in sorted(needs, key=lambda pair: pair[1]["stock"]):
+            gap = row["minimum"] - row["stock"]
+            covered = min(gap, inbound[item_id, target])
+            plan["incoming"] += covered
+            gap -= covered
+            for source in sorted(supply, key=supply.get, reverse=True):
+                take = min(gap, supply[source])
+                if take:
+                    plan["moves"].append({"source": source, "target": target, "quantity": take})
+                    supply[source] -= take
+                    gap -= take
+                if not gap:
+                    break
+            if gap:
+                plan["purchase"].append({"target": target, "quantity": gap})
+        plans[item_id] = plan
+    return plans
+
+
 @router.get("/assessment")
-def get_assessment(db: Session = Depends(get_db), user: V2User = Depends(current_user), include_archived: bool = False):
+def get_assessment(db: Session = Depends(get_db), user: V2User = Depends(current_user), include_archived: bool = False, network: bool = False):
     require_access(user)
+    if network:
+        sites = []
+        with db.begin_nested():
+            now = warehouse_now()
+            for code in WAREHOUSES:
+                with using(db, code):
+                    from app.warehouse.transfers import hold_delay
+                    payload = assessment_payload(db, now, include_archived=True)
+                    payload["items"] = [row for row in payload["items"] if row["active"] or
+                                        any(row[k] for k in ("usage_30", "direct_30", "usage_7", "direct_7"))]
+                    sites.append({"warehouse": code, "hold_ms": hold_delay(db), **payload})
+            plans = replenishment_plans(db, sites)
+        return {"sites": sites, "plans": plans}
     if include_archived:
         require_manager(db, user)
     return assessment_payload(db, include_archived=include_archived)
@@ -286,11 +398,12 @@ def update_assessment(item_id: int, body: ThresholdInput, db: Session = Depends(
     with write_transaction(db):
         require_manager(db, user)
         item = db.get(WarehouseItem, item_id)
-        if not item or not item.active:
+        if not item or not item.active or item_id in paused_ids(db):
             raise HTTPException(404, "该物资已停用或不存在。")
-        row = db.get(WarehouseThreshold, item_id)
+        link_item(db, item_id)
+        row = db.get(WarehouseThreshold, (item_id, warehouse_code(db)))
         if row is None:
-            row = WarehouseThreshold(item_id=item_id)
+            row = WarehouseThreshold(item_id=item_id, warehouse_code=warehouse_code(db))
             db.add(row)
         for name, value in body.model_dump().items():
             setattr(row, name, value)
