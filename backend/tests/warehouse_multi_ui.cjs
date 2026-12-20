@@ -76,8 +76,11 @@ async function main() {
     const submit=()=>page.locator('dialog form button').last().click();
     const endpoint=(code,href)=>base+prefix+href+'?warehouse='+code;
     const candidate=(await json(await hr.request.get(base+prefix+'/manager-candidates?q=SUPTEST01'))).items[0];
+    await json(await hr.request.post(endpoint('drop','/managers'),{data:{employee_id:candidate.id}}));
     for (const code of ['main','d23','back','drop']) {
-      await json(await hr.request.post(endpoint(code,'/managers'),{data:{employee_id:candidate.id}}));
+      const snapshot=await json(await owner.request.get(endpoint(code,'/bootstrap')));
+      assert(snapshot.permissions.manage_warehouse && snapshot.permissions.receive);
+      assert.equal(snapshot.managers.length,1);
     }
     const item=await json(await owner.request.post(endpoint('main','/items'),{data:{name:'厕所卡',unit:'箱',category:'卡片'}}));
     await json(await owner.request.post(endpoint('main','/adjustments'),{data:{item_id:item.id,position_id:1,version:0,quantity:10,kind:'opening',reason:'隔离验收'}}));
@@ -125,11 +128,17 @@ async function main() {
     };
     await act('sites').click();
     await act('cover','d23').click();
+    await field('name').fill('新仓 D23');
     await upload('file');
     await page.locator('.wh-cover-preview').waitFor();
     await submit();
     await page.waitForFunction(()=>document.querySelector('[data-wh-action=site][data-wh-id=d23] img')?.naturalWidth > 0);
-    assert.equal(await act('cover','d23').innerText(),'换封面');
+    assert.match(await act('site','d23').innerText(),/新仓 D23/);
+    await act('cover','d23').click();
+    await field('name').fill('热力追踪D23仓库');
+    await submit();
+    await act('site','d23').getByText(/热力追踪D23仓库/).waitFor();
+    await page.waitForFunction(()=>document.querySelector('[data-wh-action=site][data-wh-id=d23] img')?.naturalWidth > 0);
     await snapshot('cover');
     await act('site','main').click();
     await initiate('d23',3);

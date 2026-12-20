@@ -1,3 +1,4 @@
+import unicodedata
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
@@ -12,9 +13,9 @@ from app.excel_export_utils import content_disposition
 from app.services.attachments import run_image_work
 from app.services.audit import write_audit
 from app.v2_auth import V2User, current_user
-from app.warehouse.scope import WAREHOUSES, current, using
+from app.warehouse.scope import WAREHOUSES, current, using, warehouse_name, warehouse_names
 from app.warehouse.access import (
-    active_owner_ids, can_assign, can_be_manager, can_dispatch, eligible_manager, find_candidates, is_manager, manager_people,
+    active_owner_ids, can_assign, can_receive, require_receiving, can_be_manager, can_dispatch, eligible_manager, find_candidates, is_manager, manager_people,
     person_data, require_access, require_assign, require_dispatch, require_manager,
 )
 from app.warehouse.media import jpeg_bytes, stage_photo
@@ -22,7 +23,7 @@ from app.warehouse.photo_tasks import PHOTO_REPORT_ACTION, open_photo_tasks, pho
 from app.warehouse.export import inventory_workbook
 from app.warehouse.inbound_excel import MAX_FILE_BYTES, inbound_template, read_inbound_workbook, single_inbound_preview
 from app.warehouse.models import (
-    WarehouseCover, WarehouseIssue, WarehouseItem, WarehouseItemSite, WarehouseOwner, WarehousePhoto, WarehousePosition, WarehousePositionPhotoReuse,
+    WarehouseCover, WarehouseName, WarehouseIssue, WarehouseItem, WarehouseItemSite, WarehouseOwner, WarehousePhoto, WarehousePosition, WarehousePositionPhotoReuse,
     WarehousePositionPhotoTask, WarehouseTransaction, WarehouseTransactionPhoto, warehouse_now,
 )
 from app.warehouse.schemas import AdjustmentInput, ArchiveItemInput, CalibrationInput, CorrectionInput, IssueInput, ItemInput, LocationMoveInput, LocationPhotoInput, LocationPhotoReportInput, LocationPhotoTaskInput, ManagerInput, PhotoId, ResolveInput, SingleInboundInput, TransactionInput
@@ -56,32 +57,61 @@ def warehouse_cover(db: DB, user: User):
 
 
 @router.put("/cover")
-async def update_cover(db: DB, user: User, file: Annotated[UploadFile, File()], version: Annotated[int, Form(ge=0)]):
+async def update_cover(db: DB, user: User, version: Annotated[int, Form(ge=0)],
+                       file: Annotated[UploadFile | None, File()] = None,
+                       name: Annotated[str | None, Form(max_length=64)] = None,
+                       original: Annotated[str | None, Form(max_length=64)] = None):
     await run_in_threadpool(require_manager, db, user)
-    content = await run_image_work(jpeg_bytes, file)
-    return await run_in_threadpool(_save_cover, db, user, content, version)
+    content = await run_image_work(jpeg_bytes, file) if file else None
+    return await run_in_threadpool(_save_cover, db, user, content, version, name, original)
 
 
-def _save_cover(db, user, content, version):
+def _name_key(value):
+    return "".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def _save_cover(db, user, content, version, name, original):
     with write_transaction(db):
         require_manager(db, user)
         code = current(db)
         row = db.get(WarehouseCover, code)
-        if (row.version if row else 0) != version:
-            raise HTTPException(409, "封面已由其他负责人更新，请刷新后核对")
-        if not row:
-            row = WarehouseCover(warehouse_code=code)
-            db.add(row)
-        row.version, row.content, row.updated_at = version + 1, content, warehouse_now()
-        write_audit(db, user.employee, "更新仓库封面", "warehouse_cover", code, after={"version": version + 1})
+        old = warehouse_name(db, code)
+        if (row.version if row else 0) != version or (original is not None and original != old):
+            raise HTTPException(409, "仓库资料已由其他负责人更新，请刷新后核对")
+        if original is not None and not name:
+            raise HTTPException(422, "请填写仓库名称")
+        if name is not None:
+            if original is None:
+                raise HTTPException(422, "请重新打开仓库资料")
+            name = name.strip()
+            key = _name_key(name)
+            if (not key or len(name.encode("utf-16-le")) > 48 or key in {"库存汇总", "在途物资", "history"}
+                    or name.startswith(("=", "+", "-", "@", "'")) or name.endswith("'")
+                    or any(c in ':/\\?*[]【】<>"|' or unicodedata.category(c).startswith("C") for c in name)):
+                raise HTTPException(422, "请使用 1–24 字的仓库名称，避开特殊符号及表格保留名称")
+            if any(_name_key(value) == key for other, value in warehouse_names(db).items() if other != code):
+                raise HTTPException(409, "已有同名仓库，请换一个名称")
+            if name != old:
+                db.merge(WarehouseName(warehouse_code=code, name=name))
+        if content is not None:
+            if not row:
+                row = WarehouseCover(warehouse_code=code)
+                db.add(row)
+            version += 1
+            row.version, row.content, row.updated_at = version, content, warehouse_now()
+        elif name is None:
+            raise HTTPException(422, "请选择封面或填写仓库名称")
+        if content is not None or name and name != old:
+            write_audit(db, user.employee, "更新仓库资料", "warehouse_cover", code,
+                        before={"name": old}, after={"name": name or old, "version": version})
         db.commit()
-    return {"version": version + 1}
+    return {"version": version}
 
 
 def warehouse_choices(db, user):
     choices = []
     versions = dict(db.query(WarehouseCover.warehouse_code, WarehouseCover.version).all())
-    for code, name in WAREHOUSES.items():
+    for code, name in warehouse_names(db).items():
         with using(db, code):
             choices.append({"code": code, "name": name, "manage": is_manager(db, user),
                             "cover": user.base_role.code != "ADMIN" and (code in versions or _cover_path(code).is_file()),
@@ -150,7 +180,7 @@ def bootstrap(db: DB, user: User, network: bool = False):
         return {
             "warehouse": current(db), "warehouses": warehouse_choices(db, user),
             "operator": {"id": user.id, "name": user.name},
-            "permissions": {"manage_assignments": can_assign(user), "manage_warehouse": manager, "dispatch": can_dispatch(user) if user.base_role.code != "ADMIN" else user.delegated("dispatch"), "read_inventory": True, "export_inventory": (current(db) == "main" and user.delegated("stock_export")) if user.base_role.code=="ADMIN" else manager},
+            "permissions": {"manage_assignments": can_assign(user), "manage_warehouse": manager, "receive": can_receive(db, user), "dispatch": can_dispatch(user) if user.base_role.code != "ADMIN" else user.delegated("dispatch"), "read_inventory": True, "export_inventory": (current(db) == "main" and user.delegated("stock_export")) if user.base_role.code=="ADMIN" else manager},
             "photo_task_count": len(pending_photos) if can_dispatch(user) else 0,
             "now": stamp(warehouse_now()), "hold_ms": hold_delay(db),
             "managers": person_data(db, manager_people(db)),
@@ -168,7 +198,7 @@ def export_inventory(db: DB, user: User, all_warehouses: bool = False):
     now = warehouse_now()
     suffix = now.strftime("%Y%m%d_%H%M%S")
     snapshot = now.strftime("%Y-%m-%d %H:%M:%S")
-    title = WAREHOUSES[current(db)]
+    title = warehouse_name(db, current(db))
     if all_warehouses:
         codes = [row["code"] for row in warehouse_choices(db, user) if row["manage"] or (row["code"] == "main" and user.delegated("stock_export"))]
         book = combined_workbook(db, snapshot, codes)
@@ -185,7 +215,7 @@ def export_inventory(db: DB, user: User, all_warehouses: bool = False):
 
 @router.get("/inbound/template.xlsx")
 def download_inbound_template(db: DB, user: User):
-    require_manager(db, user)
+    require_receiving(db, user)
     return StreamingResponse(
         inbound_template(db), media_type=XLSX_MEDIA_TYPE,
         headers={"Content-Disposition": content_disposition("warehouse_inbound_template.xlsx", "物资批量入库模板.xlsx"),
@@ -195,7 +225,7 @@ def download_inbound_template(db: DB, user: User):
 
 @router.post("/inbound/import")
 def preview_inbound_import(db: DB, user: User, file: Annotated[UploadFile, File()]):
-    require_manager(db, user)
+    require_receiving(db, user)
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise HTTPException(400, "请选择 .xlsx 入库模板。")
     return read_inbound_workbook(db, file.file.read(MAX_FILE_BYTES + 1))
@@ -203,7 +233,7 @@ def preview_inbound_import(db: DB, user: User, file: Annotated[UploadFile, File(
 
 @router.post("/inbound/single")
 def preview_single_inbound(body: SingleInboundInput, db: DB, user: User):
-    require_manager(db, user)
+    require_receiving(db, user)
     return single_inbound_preview(db, body)
 
 
@@ -219,9 +249,15 @@ def add_manager(body: ManagerInput, db: DB, user: User):
         require_assign(user)
         if not can_be_manager(db, body.employee_id):
             raise HTTPException(422, "仅可安排在职且账号有效的 TALEAD、LEAD 及以上人员")
-        if db.get(WarehouseOwner, (current(db), body.employee_id)) is None:
-            db.add(WarehouseOwner(employee_id=body.employee_id, assigned_by_id=user.id))
-            write_audit(db, user.employee, "安排仓库负责人", "warehouse_owner", body.employee_id, after={"warehouse": current(db)})
+        added = []
+        for code in WAREHOUSES:
+            with using(db, code):
+                if db.get(WarehouseOwner, (code, body.employee_id)) is None:
+                    db.add(WarehouseOwner(warehouse_code=code, employee_id=body.employee_id, assigned_by_id=user.id))
+                    db.flush()
+                    added.append(code)
+        if added:
+            write_audit(db, user.employee, "安排仓库负责人", "warehouse_owner", body.employee_id, after={"warehouses": added})
         db.commit()
     return {"managers": person_data(db, manager_people(db))}
 
@@ -232,20 +268,27 @@ def remove_manager(employee_id: int, db: DB, user: User):
 
     with write_transaction(db):
         require_assign(user)
-        row = db.get(WarehouseOwner, (current(db), employee_id))
-        if row is not None:
-            active = active_owner_ids(db)
-            eligible = active - {employee_id}
-            if active == {employee_id}:
-                raise HTTPException(409, "这是最后一位有效的仓库负责人，请先安排接任人再撤下")
-            db.delete(row)
-            for issue in db.query(WarehouseIssue).filter_by(status="claimed", assignee_id=employee_id):
-                issue.status = "open"
-                issue.assignee_id = None
-            release_owner_alerts(db, employee_id)
-            if eligible:
-                release_owner_photo_tasks(db, employee_id, min(eligible))
-            write_audit(db, user.employee, "撤下仓库负责人", "warehouse_owner", employee_id, before={"warehouse": current(db)})
+        removed = []
+        for code in WAREHOUSES:
+            with using(db, code):
+                row = db.get(WarehouseOwner, (code, employee_id))
+                if row is None:
+                    continue
+                active = active_owner_ids(db)
+                eligible = active - {employee_id}
+                if active == {employee_id}:
+                    raise HTTPException(409, "这是最后一位有效的仓库负责人，请先安排接任人再撤下")
+                db.delete(row)
+                for issue in db.query(WarehouseIssue).filter_by(status="claimed", assignee_id=employee_id):
+                    issue.status = "open"
+                    issue.assignee_id = None
+                release_owner_alerts(db, employee_id)
+                if eligible:
+                    release_owner_photo_tasks(db, employee_id, min(eligible))
+                db.flush()
+                removed.append(code)
+        if removed:
+            write_audit(db, user.employee, "撤下仓库负责人", "warehouse_owner", employee_id, before={"warehouses": removed})
         db.commit()
     return {"managers": person_data(db, manager_people(db))}
 
@@ -274,7 +317,7 @@ def check_shared_catalog(db, user, item_id, *, archive=False):
             continue
         with using(db, code):
             if archive and db.query(WarehouseBalance).filter_by(item_id=item_id).filter(WarehouseBalance.quantity > 0).first():
-                raise HTTPException(409, f"{WAREHOUSES[code]}仍有库存，不能归档共享物资")
+                raise HTTPException(409, f"{warehouse_name(db, code)}仍有库存，不能归档共享物资")
             pending = db.query(WarehouseIssue).join(WarehouseIssueLine).filter(
                 WarehouseIssueLine.item_id == item_id, WarehouseIssue.status != "closed").first()
             if archive and pending:
@@ -526,7 +569,7 @@ def save_transaction(body: TransactionInput, db: DB, user: User):
         if user.base_role.code == "ADMIN" and not user.delegated("stock" if body.kind == "inbound" else "dispatch"):
             raise HTTPException(403, "未授权此库存操作")
         if body.kind == "inbound":
-            require_manager(db, user)
+            require_receiving(db, user)
         else:
             require_dispatch(user)
         tx, items = confirm_transaction(db, user, body, warehouse_now())

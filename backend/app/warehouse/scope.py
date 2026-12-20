@@ -15,6 +15,16 @@ _POSITION_LINKS = (m.WarehouseBalance, m.WarehouseIssueLine, m.WarehousePosition
                    m.WarehousePositionPhotoRevision, m.WarehousePositionPhotoReuse)
 
 
+def warehouse_names(db):
+    return {**WAREHOUSES, **dict(db.query(m.WarehouseName.warehouse_code, m.WarehouseName.name)
+                                  .filter(m.WarehouseName.warehouse_code.in_(WAREHOUSES)).all())}
+
+
+def warehouse_name(db, code):
+    row = db.get(m.WarehouseName, code)
+    return row.name if row else WAREHOUSES[code]
+
+
 def position_ids(code):
     return list(_RANGES[code])
 

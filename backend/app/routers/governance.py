@@ -306,7 +306,7 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
         overdue_count = reminder_queries[0].union(*reminder_queries[1:]).count()
     else:
         overdue_count = reminder_queries[0].count() if reminder_queries else 0
-    from app.warehouse.scope import WAREHOUSES, using
+    from app.warehouse.scope import warehouse_name, using
     from app.warehouse.access import can_dispatch, is_manager
     from app.warehouse.models import WarehouseOwner
     from app.warehouse.transfers import transfer_tasks
@@ -331,14 +331,14 @@ def action_center(db: Session = Depends(get_db), user: V2User = Depends(current_
                     if overdue:
                         title = "调拨超时 · 请立即处理" if not empty else "缺货及调拨超时 · 立即核对"
                         summary += f"（其中 {overdue} 项调拨已超 24 小时）"
-                    task = action_center_item("warehouse_followup", f"{WAREHOUSES[code]} · {title}",
+                    task = action_center_item("warehouse_followup", f"{warehouse_name(db, code)} · {title}",
                                               count, "warehouse", "critical", summary)
                     items.append({**task, "strong_reminder": True, "warehouse": code})
                 photo_count, handover_due = photo_reminder_counts(db, user)
                 if photo_count:
                     label = "交班待补货位照" if handover_due else "货位待补照"
                     task = action_center_item(
-                        "warehouse_photo_followup", f"{WAREHOUSES[code]} · {label}",
+                        "warehouse_photo_followup", f"{warehouse_name(db, code)} · {label}",
                         photo_count, "warehouse", "warning" if handover_due else "info",
                         f"交班时仍有 {handover_due} 个货位待补拍。" if handover_due else "可直接补拍，符合条件的出库照也能自动结办。",
                     )

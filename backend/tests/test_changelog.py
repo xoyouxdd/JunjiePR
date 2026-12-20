@@ -34,6 +34,7 @@ ROTATION_PRESTART_NOTE = "轮岗预排与开班前调整"
 ROTATION_REVIEW_NOTE = "轮岗复盘与数据分析"
 WAREHOUSE_QUERY_NOTE = "物资查询与返回操作"
 PERSONAL_MONTH_NOTE = "个人中心月份与积分明细"
+WAREHOUSE_ACCESS_NOTE = "四仓负责人、入库权限与仓库资料"
 MULTI_SITE_NOTE = "多仓库查询与调拨"
 NAVIGATION_NOTE = "工作台返回与页面切换"
 CLEARANCE_NOTE = "热力追踪大清仓竞拍"
@@ -151,13 +152,13 @@ def test_changelog_filters_by_role() -> None:
         assert [item["summary"] for item in prestart["items"]] == [ROTATION_PRESTART_NOTE]
     assert "公告中心阅读与操作体验升级" in cm_text
     assert gsm[0]["current"] is True
-    assert [item["summary"] for item in gsm[0]["items"]] == [MULTI_SITE_NOTE]
+    assert [item["summary"] for item in gsm[0]["items"]] == [WAREHOUSE_ACCESS_NOTE]
     assert dec17_summaries(gsm) == [NAVIGATION_NOTE, CLEARANCE_MANAGER_NOTE]
     assert dec16_summaries(gsm) == [ROTATION_REVIEW_NOTE, WAREHOUSE_QUERY_NOTE]
     for role in ("TA_SUPERVISOR", "SUPERVISOR", "TA_GSM"):
         releases = visible_releases(role, set())
         expected = [NAVIGATION_NOTE, CLEARANCE_NOTE, CLEARANCE_MANAGER_NOTE, SCORE_REVIEW_NOTE] if role == "TA_GSM" else MEMBER_NOTES
-        assert [item["summary"] for item in releases[0]["items"]] == [MULTI_SITE_NOTE]
+        assert [item["summary"] for item in releases[0]["items"]] == [WAREHOUSE_ACCESS_NOTE]
         assert dec17_summaries(releases) == expected
         assert dec16_summaries(releases) == [
             ROTATION_REVIEW_NOTE, WAREHOUSE_QUERY_NOTE, PERSONAL_MONTH_NOTE,
@@ -167,7 +168,7 @@ def test_changelog_filters_by_role() -> None:
         latest = releases[0]
         assert latest["current"] is True
         expected = [NAVIGATION_NOTE, CLEARANCE_MANAGER_NOTE] if role in {"AM", "OM"} else [NAVIGATION_NOTE]
-        assert [item["summary"] for item in latest["items"]] == [MULTI_SITE_NOTE]
+        assert [item["summary"] for item in latest["items"]] == [WAREHOUSE_ACCESS_NOTE]
         assert dec17_summaries(releases) == expected
         assert dec16_summaries(releases) == [WAREHOUSE_QUERY_NOTE]
     assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is True
@@ -285,8 +286,10 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert first["release"]["version"] == APP_VERSION
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
-        assert [item["summary"] for item in first["release"]["items"]] == [MULTI_SITE_NOTE]
-        assert [item["summary"] for item in history[1]["items"]] == [
+        assert [item["summary"] for item in first["release"]["items"]] == [WAREHOUSE_ACCESS_NOTE]
+        assert history[1]["version"] == "2026.12.17.2"
+        assert [item["summary"] for item in history[1]["items"]] == [MULTI_SITE_NOTE]
+        assert [item["summary"] for item in history[2]["items"]] == [
             NAVIGATION_NOTE, CLEARANCE_MANAGER_NOTE, RANK_SEARCH_NOTE, REPORT_COMPARE_NOTE,
         ]
         previous = next(release for release in history if release["version"] == "2026.12.16.1")
@@ -303,7 +306,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         login(client, "SUPTEST01")
         supervisor = client.get("/api/changelog/announcement").json()
         assert supervisor["read"] is False
-        assert [item["summary"] for item in supervisor["release"]["items"]] == [MULTI_SITE_NOTE]
+        assert [item["summary"] for item in supervisor["release"]["items"]] == [WAREHOUSE_ACCESS_NOTE]
         history = client.get("/api/changelog").json()["releases"]
         previous = next(release for release in history if release["version"] == "2026.12.16.1")
         assert [item["summary"] for item in previous["items"]] == [

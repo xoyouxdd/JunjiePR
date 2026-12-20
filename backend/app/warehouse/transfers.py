@@ -12,7 +12,7 @@ from app.warehouse.access import active_owner_ids, require_manager
 from app.warehouse.core import DB, User, sync_inventory_alerts
 from app.warehouse.models import WarehouseTransactionPhoto, warehouse_now
 from app.warehouse.schemas import ClientId, Document, Id, PhotoId, PositiveQuantity, Quantity, Text, Version
-from app.warehouse.scope import WAREHOUSES, current, position_ids, using
+from app.warehouse.scope import warehouse_name, WAREHOUSES, current, position_ids, using
 from app.warehouse.service import (
     add_movement, get_item, get_position, get_quantity, mark_posted, new_transaction, require_no_pending_outbound,
     require_versions, save_current_location_photo, staged_photo, stamp, touch_positions,
@@ -261,7 +261,7 @@ def _post(db, user, row, kind, delta, pid, version, photo_id, now, client_id):
     checkpoint = position.updated_at
     photo = staged_photo(db, photo_id, user, f"transfer:{client_id}:{pid}")
     tx = new_transaction(db, user, kind, now,
-                         reason=f"调拨 #{row.id} · {WAREHOUSES[row.source]} → {WAREHOUSES[row.target]}")
+                         reason=f"调拨 #{row.id} · {warehouse_name(db, row.source)} → {warehouse_name(db, row.target)}")
     tx.payload = {"transfer_id": row.id, "lines": [{"item_id": row.item_id, "position_id": pid, "quantity": delta}]}
     add_movement(db, tx, row.item_id, pid, kind, delta, now)
     touch_positions(db, {pid}, now)

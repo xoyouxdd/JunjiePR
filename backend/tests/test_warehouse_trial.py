@@ -149,7 +149,8 @@ def test_inbound_direct_use_outbound_grouping_stale_and_retry(trial):
         "photos": [{"item_id": first, "photo_id": picture(owner, binding=f"inbound:arrive-split:{first}")}],
         "position_versions": versions(owner, 1, 2),
     }
-    assert picker.post(PREFIX + "/transactions", json=inbound).status_code == 403
+    assert clients["hr"].post(PREFIX + "/transactions", json=inbound).status_code == 403
+    assert picker.post(PREFIX + "/transactions", json=inbound).status_code == 409
     body = outbound(picker, "two-shelves-three-items", [line(first, 1, 2), line(second, 2, 1), line(third, 1, 1)], [1, 2])
     missing = {**body, "photos": body["photos"][:1]}
     assert picker.post(PREFIX + "/transactions", json=missing).status_code in {400, 422}
@@ -190,7 +191,8 @@ def test_inbound_excel_import_reports_rows_and_posts_the_batch_only_once(trial):
     ground = next(row for row in get(owner, "/bootstrap")["positions"] if row["kind"] == "ground")
     template_route = PREFIX + "/inbound/template.xlsx"
     upload_route = PREFIX + "/inbound/import"
-    assert picker.get(template_route).status_code == 403
+    assert clients["hr"].get(template_route).status_code == 403
+    assert picker.get(template_route).is_success
     template = owner.get(template_route)
     assert template.is_success and "attachment" in template.headers["content-disposition"]
 
@@ -214,7 +216,8 @@ def test_inbound_excel_import_reports_rows_and_posts_the_batch_only_once(trial):
     assert errors.status_code == 400
     assert [entry["row"] for entry in errors.json()["detail"]["rows"]] == [8, 9, 10, 11]
     data = xlsx(rows)
-    assert upload(picker, data).status_code == 403
+    assert upload(clients["hr"], data).status_code == 403
+    assert upload(picker, data).is_success
     assert upload(owner, template.content).status_code == 400
     preview = assert_json(upload(owner, data))
     assert preview["skipped_zero"] == 1
@@ -258,7 +261,8 @@ def test_first_receipt_creates_catalog_only_when_confirmed_and_keeps_idempotency
     clients, _, _, _ = trial
     owner, picker = clients["owner"], clients["picker"]
     request = {"name":"首批物资（箱）", "position_id":1, "quantity":4}
-    assert picker.post(PREFIX + "/inbound/single", json=request).status_code == 403
+    assert clients["hr"].post(PREFIX + "/inbound/single", json=request).status_code == 403
+    assert picker.post(PREFIX + "/inbound/single", json=request).is_success
     row = post(owner, "/inbound/single", request)
     assert row["new_item"] == {"name":request["name"], "unit":"箱", "spec":""}
     assert get(owner, "/bootstrap")["items"] == []

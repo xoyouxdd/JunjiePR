@@ -64,6 +64,12 @@ class WarehouseItemSite(Base):
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class WarehouseName(Base):
+    __tablename__ = "warehouse_names"
+    warehouse_code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64))
+
+
 class WarehouseCover(Base):
     __tablename__ = "warehouse_covers"
     warehouse_code: Mapped[str] = mapped_column(String(16), primary_key=True)
@@ -237,6 +243,13 @@ class WarehouseIssueLine(Base):
 
 def seed_positions(db: Session) -> None:
     from sqlalchemy import text
+    from app.warehouse.scope import WAREHOUSES
+    # Expand existing assignments without overwriting their original audit fields.
+    for code in WAREHOUSES:
+        db.execute(text("INSERT OR IGNORE INTO warehouse_owners "
+                        "(warehouse_code, employee_id, assigned_by_id, assigned_at) "
+                        "SELECT :code, employee_id, assigned_by_id, assigned_at FROM warehouse_owners "
+                        "ORDER BY assigned_at, warehouse_code"), {"code": code})
     # Historical movements provide evidence of use. Legacy items without movements
     # belong to the original warehouse. Never replace an existing pause.
     db.execute(text("INSERT OR IGNORE INTO warehouse_item_sites (item_id,warehouse_code,paused) "

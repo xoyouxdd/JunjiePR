@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.excel_export_utils import LABEL_FILL, TITLE_FILL, TITLE_FONT, configure_sheet
 from app.warehouse.models import GROUND_SHELF, WarehouseItem, WarehousePosition
-from app.warehouse.scope import WAREHOUSES, current
+from app.warehouse.scope import warehouse_name, WAREHOUSES, current
 from app.warehouse.schemas import EXCEL_ITEM_COLUMNS, INBOUND_BATCH_KEY, INBOUND_BATCH_PREFIX, SingleInboundInput
 from app.warehouse.service import (
     paused_ids,
@@ -37,11 +37,12 @@ def position_code(position: WarehousePosition) -> str:
 
 def inbound_template(db: Session) -> BytesIO:
     book = Workbook()
+    book.properties.identifier = "fz-warehouse:" + current(db)
     sheet = book.active
     sheet.title = SHEET_NAME
     sheet.append((BATCH_LABEL, INBOUND_BATCH_PREFIX + uuid4().hex))
     sheet.merge_cells("B1:C1")
-    sheet.append((f"【{WAREHOUSES[current(db)]}】每行填一个物资货位。新物资确认入库时自动建档，数量为 0 的行跳过。新到货请重新下载模板。",))
+    sheet.append((f"【{warehouse_name(db, current(db))}】每行填一个物资货位。新物资确认入库时自动建档，数量为 0 的行跳过。新到货请重新下载模板。",))
     sheet.merge_cells("A2:C2")
     sheet.append(HEADERS)
     for column, width in zip("ABC", (34, 30, 21)):
@@ -125,7 +126,13 @@ def read_inbound_workbook(db: Session, content: bytes) -> dict:
         instructions = next(rows, ())
         hint = value_text(instructions[0].value) if instructions else ""
         # Legacy files predate warehouse selection and belong to the original site.
-        if not hint.startswith(f"【{WAREHOUSES[current(db)]}】") and (hint.startswith("【") or current(db) != "main"):
+        identifier = book.properties.identifier or ""
+        if identifier.startswith("fz-warehouse:"):
+            matches = identifier == "fz-warehouse:" + current(db)
+        else:
+            matches = hint.startswith(f"【{WAREHOUSES[current(db)]}】") or (
+                not hint.startswith("【") and current(db) == "main")
+        if not matches:
             raise HTTPException(400, "模板与当前仓库不一致，请切换仓库或下载本仓模板。")
         header = tuple(cell.value for cell in next(rows, ()))
         legacy = header == LEGACY_HEADERS
@@ -232,7 +239,7 @@ def parse_rows(db: Session, rows, legacy: bool) -> tuple[list[dict], int]:
         elif not name:
             message = "请填写物资名称。"
         elif position_id is None:
-            message = f"货位无效，请选择{WAREHOUSES[current(db)]}模板中的货位。"
+            message = f"货位无效，请选择{warehouse_name(db, current(db))}模板中的货位。"
         elif amount is None:
             message = "入库数量须为 0 至 1000000 的整数。"
         else:

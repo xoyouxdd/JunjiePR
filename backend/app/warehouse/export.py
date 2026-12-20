@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.excel_export_utils import style_sheet
 from app.warehouse.models import WarehouseBalance, WarehouseIssue, WarehouseIssueLine, WarehouseItem, WarehousePhoto, WarehousePosition
 from app.warehouse.photo_tasks import open_photo_tasks
-from app.warehouse.scope import WAREHOUSES, current, using
+from app.warehouse.scope import warehouse_name, WAREHOUSES, current, using
 from app.warehouse.schemas import EXCEL_ITEM_COLUMNS
 
 
@@ -88,7 +88,7 @@ def _inventory_sheet(db: Session, snapshot_time: str, sheet) -> dict[int, int]:
         sheet.row_dimensions[row].height = max(sheet.row_dimensions[row].height, height)
     sheet.append([])
     sheet.merge_cells(start_row=sheet.max_row + 1, start_column=1, end_row=sheet.max_row + 1, end_column=7)
-    footer = sheet.cell(sheet.max_row, 1, f"{WAREHOUSES[current(db)]} · 库存快照时间（北京时间）  {snapshot_time}")
+    footer = sheet.cell(sheet.max_row, 1, f"{warehouse_name(db, current(db))} · 库存快照时间（北京时间）  {snapshot_time}")
     footer.font = Font(name="Microsoft YaHei", color="52647B")
     totals = defaultdict(int)
     for (item_id, _), quantity in counts.items():
@@ -120,12 +120,12 @@ def combined_workbook(db: Session, snapshot_time: str, codes) -> BytesIO:
     book = Workbook()
     summary = book.active
     summary.title = "库存汇总"
-    _append(summary, ("物资名称", "单位", *(WAREHOUSES[code] for code in codes), "在库合计", "调出在途", "含在途合计"))
+    _append(summary, ("物资名称", "单位", *(warehouse_name(db, code) for code in codes), "在库合计", "调出在途", "含在途合计"))
     with db.begin_nested():
         totals = []
         for code in codes:
             with using(db, code):
-                totals.append(_inventory_sheet(db, snapshot_time, book.create_sheet(WAREHOUSES[code])))
+                totals.append(_inventory_sheet(db, snapshot_time, book.create_sheet(warehouse_name(db, code))))
         transit = book.create_sheet("在途物资")
         _append(transit, ("调拨单", "调出仓", "调入仓", "物资名称", "单位", "剩余数量", "状态", "调出时间"))
         pending = defaultdict(int)
@@ -138,7 +138,7 @@ def combined_workbook(db: Session, snapshot_time: str, codes) -> BytesIO:
             # Only the source owns pending units until receipt. Never count both sides.
             if row.source in codes:
                 pending[row.item_id] += row.remaining
-            _append(transit, (row.id, WAREHOUSES[row.source], WAREHOUSES[row.target], row.name,
+            _append(transit, (row.id, warehouse_name(db, row.source), warehouse_name(db, row.target), row.name,
                               row.unit, row.remaining, labels.get(row.status, row.status), row.created_at))
         for item in db.query(WarehouseItem).order_by(WarehouseItem.name, WarehouseItem.id):
             amounts = [site.get(item.id, 0) for site in totals]

@@ -84,6 +84,7 @@ export async function renderWarehouse(root, context = {}) {
   const viewData = {};
   const finder = {word:'', category:'', shelf:'', location:'', item:'', selected:''};
   const active = () => isCurrent() && shell.isConnected;
+  const receive = () => Boolean(state?.permissions?.receive);
   const manager = () => Boolean(state?.permissions?.manage_warehouse);
   const hr = () => Boolean(state?.permissions?.manage_assignments);
   const dispatch = () => Boolean(state?.permissions?.dispatch ?? manager());
@@ -235,11 +236,11 @@ export async function renderWarehouse(root, context = {}) {
         <dl class="wh-overview-stats"><div><dt>在库种类</dt><dd>${fmt(items.filter(item=>item.total>0).length)}</dd></div>
           <div><dt>在用层位</dt><dd>${fmt(locationsInUse)} <span>/ ${fmt(locations().length)}</span></dd></div></dl>
         <div class="wh-module-grid" aria-label="物资管理功能">${moduleActions.map(([action,title]) => {
-          const authorized = action === 'in' ? manager() : action === 'out' ? dispatch() : canRead();
+          const authorized = action === 'in' ? receive() : action === 'out' ? dispatch() : canRead();
           return `<button type="button" class="wh-module wh-module--${action}" ${actionAttrs(action)}${authorized ? '' : ' disabled'}>
             <span class="wh-module-symbol" aria-hidden="true"><i></i></span>
             <span class="wh-module-name">${title}</span>
-            ${authorized ? '' : `<span class="wh-module-description">${action === 'in' ? '由仓库负责人办理' : '需要仓储操作权限'}</span>`}
+            ${authorized ? '' : `<span class="wh-module-description">${action === 'in' ? '负责人、GSM、AM、OM 可入库' : '需要仓储操作权限'}</span>`}
             <span class="wh-module-arrow" aria-hidden="true">↗</span></button>`;
         }).join('')}</div>
       </div>
@@ -267,7 +268,7 @@ export async function renderWarehouse(root, context = {}) {
   function ownerPanel() {
     const people = owners();
     return `<aside class="wh-owners wh-panel" aria-labelledby="wh-owner-title">
-      <div class="wh-owner-heading"><h3 id="wh-owner-title">仓库负责人</h3>${hr() ? `<button type="button" class="wh-icon-button wh-icon-button--accent" aria-label="添加仓库负责人" ${actionAttrs('owner-dialog')}>＋</button>` : `<small>${fmt(people.length)} 人</small>`}</div>
+      <div class="wh-owner-heading"><h3 id="wh-owner-title">仓库负责人 <small>四仓通用</small></h3>${hr() ? `<button type="button" class="wh-icon-button wh-icon-button--accent" aria-label="添加仓库负责人" ${actionAttrs('owner-dialog')}>＋</button>` : `<small>${fmt(people.length)} 人</small>`}</div>
       ${people.length ? `<ul class="wh-owner-list">${people.map(owner => `<li><span class="wh-owner-avatar" aria-hidden="true">${esc(Array.from(owner.name || '人')[0])}</span><div class="wh-owner-identity"><strong>${esc(owner.name)}</strong>${owner.role ? `<small>${esc(owner.role)}</small>` : ''}</div>${hr() ? button('撤下','owner-remove',owner.id) : same(owner.id,operator().id) ? '<span class="wh-owner-self">本人</span>' : ''}</li>`).join('')}</ul>` : empty('尚未安排仓库负责人')}
       ${manager() ? `<div class="wh-owner-tools">${ownerShortcut('负责人待办','tasks')}${ownerShortcut('物资档案与库存','catalog')}</div>`
         : dispatch() && state.photo_task_count ? `<div class="wh-owner-tools">${ownerShortcut('货位待补照','tasks')}</div>` : ''}
@@ -622,7 +623,7 @@ export async function renderWarehouse(root, context = {}) {
   }
 
   function ownerDialog() {
-    if (hr()) openDialog('添加仓库负责人','<form class="wh-form" data-wh-form="owner-search"><label>姓名或员工号<input type="search" name="query" autocomplete="off" required placeholder="输入姓名或员工号"></label><button class="wh-button wh-button--primary">搜索</button></form><div class="wh-person-results" data-wh-owner-results aria-live="polite"></div>');
+    if (hr()) openDialog('添加仓库负责人 · 四仓通用','<form class="wh-form" data-wh-form="owner-search"><label>姓名或员工号<input type="search" name="query" autocomplete="off" required placeholder="输入姓名或员工号"></label><button class="wh-button wh-button--primary">搜索</button></form><div class="wh-person-results" data-wh-owner-results aria-live="polite"></div>');
   }
 
   function photoReportDialog(id) {
@@ -1129,7 +1130,7 @@ export async function renderWarehouse(root, context = {}) {
 
   async function show(next, prefill) {
     if (!active()) return;
-    if (['catalog','history','in'].includes(next) && !manager()) next = 'home';
+    if ((['catalog','history'].includes(next) && !manager()) || (next === 'in' && !receive())) next = 'home';
     if (next === 'tasks' && !dispatch()) next = 'home';
     if (next === 'out' && !dispatch() || ['query','assessment'].includes(next) && !canRead()) next = 'home';
     const previous = view;
@@ -1260,13 +1261,14 @@ export async function renderWarehouse(root, context = {}) {
       return openDialog(label,`<figure class="wh-photo-full"><img src="${esc(trustedPhotoPath(photoOf(place)))}" alt="${esc(label)}"><figcaption class="wh-photo-position">${esc(label)}</figcaption></figure>`);
     }
     if (action === 'sites') return openDialog('切换仓库',`<div class="wh-site-list">${sites().map(row =>
-      `<div class="wh-site-row"><button type="button" ${actionAttrs('site',row.code)} aria-pressed="${row.code===code}">${row.cover ? `<img class="wh-cover" alt="" src="${esc(portalPath(scoped('/cover?v='+row.cover_version,row.code)))}">` : `<b class="wh-cover" aria-hidden="true">${row.code==='drop'?'地':'架'}</b>`}<span>${esc(row.name)}<small>${row.positions.length} 个货位${row.manage?' · 负责人':''}</small></span>${row.code===code?'✓':'›'}</button>${row.manage ? button(row.cover?'换封面':'加封面','cover',row.code) : ''}</div>`).join('')}</div>`);
+      `<div class="wh-site-row"><button type="button" ${actionAttrs('site',row.code)} aria-pressed="${row.code===code}">${row.cover ? `<img class="wh-cover" alt="" src="${esc(portalPath(scoped('/cover?v='+row.cover_version,row.code)))}">` : `<b class="wh-cover" aria-hidden="true">${row.code==='drop'?'地':'架'}</b>`}<span>${esc(row.name)}<small>${row.positions.length} 个货位${row.manage?' · 负责人':''}</small></span>${row.code===code?'✓':'›'}</button>${row.manage ? button('编辑','cover',row.code) : ''}</div>`).join('')}</div>`);
     if (action==='cover' && site(id)?.manage) {
       const row=site(id);
-      return openDialog(row.name+' · 封面',`<form class="wh-form" data-wh-form="cover" data-wh-id="${esc(id)}" data-version="${row.cover_version}">
-        <label>拍照或选择照片<input type="file" name="file" accept="image/*" required></label>
-        <img class="wh-cover-preview" hidden alt="新封面预览">
-        <button class="wh-button wh-button--primary">保存封面</button></form>`);
+      return openDialog('编辑仓库',`<form class="wh-form" data-wh-form="cover" data-wh-id="${esc(id)}" data-version="${row.cover_version}" data-original="${esc(row.name)}">
+        <label>仓库名称<input name="name" maxlength="24" required value="${esc(row.name)}"></label>
+        <img class="wh-cover-preview" ${row.cover ? 'src="'+esc(portalPath(scoped('/cover?v='+row.cover_version,id)))+'"' : 'hidden'} alt="仓库封面">
+        <label>${row.cover?'更换':'添加'}封面（选填）<input type="file" name="file" accept="image/*"></label>
+        <button class="wh-button wh-button--primary">保存修改</button></form>`);
     }
     if (action === 'site') return id===code ? navigation.back() : changeSite(id,view==='tasks'?'tasks':'home');
     if (['home','out','in','query','assessment','tasks','catalog','history'].includes(action)) return visit(action);
@@ -1323,10 +1325,10 @@ export async function renderWarehouse(root, context = {}) {
     if (action === 'query-item') { finder.item = control.getAttribute('aria-expanded') === 'true' ? null : id; renderQueryResults(); body.querySelector(`[data-wh-action="query-item"][data-wh-id="${CSS.escape(id)}"]`)?.focus(); return; }
     if (action === 'close-dialog' && !committing) return navigation.back();
     if (action === 'owner-dialog') { ownerDialog(); return; }
-    if (action === 'owner-add' && hr()) return commit('/managers','POST',{employee_id:Number(id)},'已添加仓库负责人。');
+    if (action === 'owner-add' && hr()) return commit('/managers','POST',{employee_id:Number(id)},'已添加四仓负责人。');
     if (action === 'owner-remove' && hr()) {
       const owner = owners().find(person => same(person.id,id));
-      if (owner) openDialog('撤下负责人',`<form class="wh-form" data-wh-form="owner-remove" data-wh-id="${esc(id)}"><p>确认撤下 ${esc(owner.name)} 的仓库负责人权限。</p><button class="wh-button wh-button--primary">确认撤下</button></form>`);
+      if (owner) openDialog('撤下负责人',`<form class="wh-form" data-wh-form="owner-remove" data-wh-id="${esc(id)}"><p>确认撤下 ${esc(owner.name)} 在全部四仓的负责人权限。</p><button class="wh-button wh-button--primary">确认撤下</button></form>`);
       return;
     }
     if (action === 'report') { reportDialog(id,locationIdValue); return; }
@@ -1370,11 +1372,22 @@ export async function renderWarehouse(root, context = {}) {
     const get = name => fields.get(name);
     if (type === 'cover' && site(id)?.manage) {
       const upload = new FormData();
-      upload.append('file',await compressWarehousePhoto(get('file')),'cover.jpg');
+      const name = get('name').trim();
+      if (!name) throw new Error('请填写仓库名称');
+      upload.append('name',name);
+      upload.append('original',form.dataset.original);
+      const file = form.elements.file.files[0];
+      if (file) upload.append('file',await compressWarehousePhoto(file),'cover.jpg');
       upload.append('version',form.dataset.version);
       const saved = await request(scoped('/cover',id),{method:'PUT',body:upload});
       if (active()) {
-        Object.assign(site(id),{cover:true,cover_version:saved.version});
+        Object.assign(site(id),{name,cover:site(id).cover || Boolean(file),cover_version:saved.version});
+        shell.querySelector('.wh-site strong').textContent = siteName(code);
+        const cached = network.find(wh=>wh.code===id);
+        if (cached) cached.name = name;
+        if (view==='query' && allSites) renderQueryResults();
+        if (view==='assessment' && allSites) await renderAssessment(()=>active() && view==='assessment' && allSites);
+        if (view==='tasks') await renderTasks(()=>active() && view==='tasks');
         return click(shell.querySelector('[data-wh-action="sites"]'));
       }
     }
@@ -1402,7 +1415,7 @@ export async function renderWarehouse(root, context = {}) {
       region.innerHTML = rows.length ? `<ul class="wh-owner-list">${rows.map(person => `<li><div><strong>${esc(person.name)}</strong><small>${[person.employee_no,person.role].filter(Boolean).map(esc).join(' · ')}</small></div>${owners().some(owner => same(owner.id,person.id)) ? tag('已安排','healthy') : button('添加','owner-add',person.id,'primary')}</li>`).join('')}</ul>` : empty('未找到符合条件的账号');
       return;
     }
-    if (type === 'owner-remove') return commit(`/managers/${encodeURIComponent(id)}`,'DELETE',undefined,'已撤下仓库负责人。');
+    if (type === 'owner-remove') return commit(`/managers/${encodeURIComponent(id)}`,'DELETE',undefined,'已撤下四仓负责人。');
     if (type === 'photo-report' || type === 'report' && get('reason') === 'photo') {
       return commit(`/positions/${encodeURIComponent(location)}/photo-task/report`,'POST',{photo_id:form.dataset.whPhoto,note:get('note')},'已报告，仓库负责人可在待办跟进。');
     }

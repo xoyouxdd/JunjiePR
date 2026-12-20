@@ -21,6 +21,20 @@ def can_dispatch(user: V2User) -> bool:
     return is_regular(user) and (user.delegated("dispatch", "stock") or any(role.active and role.code in OPERATOR_ROLES for role in (user.base_role, *user.duty_roles)))
 
 
+def can_receive(db: Session, user: V2User) -> bool:
+    if not is_regular(user):
+        return False
+    if user.base_role.code == "ADMIN":
+        return current(db) == "main" and user.delegated("stock")
+    return any(role.active and role.code in {"GSM", "AM", "OM"}
+               for role in (user.base_role, *user.duty_roles)) or is_manager(db, user)
+
+
+def require_receiving(db: Session, user: V2User) -> None:
+    if not can_receive(db, user):
+        raise HTTPException(403, "入库由仓库负责人、GSM、AM 或 OM 办理")
+
+
 def can_assign(user: V2User) -> bool:
     return is_regular(user) and user.base_role.active and user.base_role.code == "SYSTEM_ADMIN" and "SYSTEM_ADMIN" in user.permissions
 

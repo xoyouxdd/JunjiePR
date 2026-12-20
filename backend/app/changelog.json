@@ -1,4 +1,7 @@
 [
+  {"version": "2026.12.21.1", "date": "2026-12-21", "status": "candidate", "items": [
+    {"summary": "四仓负责人、入库权限与仓库资料", "detail": "添加或撤下负责人时，四个仓库同步生效。GSM、AM、OM 可直接办理入库。负责人可分别修改仓库名称和封面，待办和库存导出会显示新名称。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM", "TALEAD", "LEAD"]}
+  ]},
   {"version": "2026.12.17.2", "date": "2026-12-17", "status": "candidate", "items": [
     {"summary": "多仓库查询与调拨", "detail": "物资管理可切换仓库，分别保存出入库草稿。查物资和物资评估支持查看全部仓库。负责人可按权限办理跨仓调拨，跟进在途物资和收货差异。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM", "TALEAD", "LEAD"]}
   ]},

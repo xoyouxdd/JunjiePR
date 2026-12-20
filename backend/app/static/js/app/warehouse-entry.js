@@ -940,7 +940,7 @@ export async function renderWarehouseEntry(root, { mode, state, api, onComplete,
   mounted.set(root, controller);
   const { signal } = controller;
   const outbound = mode === 'out';
-  if (!(outbound ? state.permissions.dispatch : state.permissions.manage_warehouse)) {
+  if (!(outbound ? state.permissions.dispatch : state.permissions.receive)) {
     root.innerHTML = `<section class="we-page"><p class="we-empty">当前账号没有${outbound ? '出库' : '入库'}办理权限。</p></section>`;
     return;
   }

@@ -18,7 +18,7 @@ def test_direct_move_is_atomic_and_scoped(trial):
     url = PREFIX + "/transfers"
     assert clients["picker"].get(url).status_code == 403
     assert clients["picker"].post(url, json=direct).status_code == 403
-    assert a.post(url, json=direct).status_code == 403
+    assert a.post(url, json=direct).json()["detail"]["code"] == "HOLD_EXPIRED"
     post(hr, "/managers?warehouse=d23", {"employee_id": owner["id"]})
     reservation = {k: direct[k] for k in ("client_id", "from_position_id", "from_version", "quantity", "item_id", "target")}
     assert post(a, "/transfers/reserve", reservation)["expires_at"]
@@ -93,7 +93,8 @@ def test_transit_partial_duplicate_return_and_loss(trial):
 
     path = dispatch("send", "green")
     assert item_stock(a, item)["total"] == 6
-    assert a.get(PREFIX + "/transfers?warehouse=drop").status_code == 403
+    assert a.get(PREFIX + "/transfers?warehouse=drop").is_success
+    assert clients["picker"].get(PREFIX + "/transfers?warehouse=drop").status_code == 403
     first = receive("first", "white")
     assert a.post(PREFIX + path, json=first).status_code == 403
     assert b.post(PREFIX + path + "?warehouse=drop", json={**first, "note": ""}).status_code == 422
