@@ -232,16 +232,33 @@ function mountRecognitionDetail(host,initial,request,closeDetail,hasRotationTask
   renderPage(initial);
 }
 
+// Reorder only the existing authorized shortcuts. Preserve the board's slot
+// and the dedicated guest-letter actions, which carry their own return state.
+function workbenchShortcuts(){
+  const items=menuItems().filter(([id])=>!['actionCenter','password','logs','hrScores','circleHrAccounts','guestLetters','guestLetterManage','guestLetterManagers'].includes(id)).slice(0,6);
+  const priorities={
+    SUPERVISOR:['register','members','entries'],TA_SUPERVISOR:['register','members','entries'],
+    GSM:['entries','prRankings','register'],TA_GSM:['entries','prRankings','register'],
+    AM:['entries','prRankings','register'],OM:['entries','prRankings','register'],
+    SYSTEM_ADMIN:['circleTransfers','hrGroups','hrEmployees'],HR_CIRCLE:['hrGroups','circleTransfers','hrEmployees'],
+    HR_ADMIN:['hrGroups','circleTransfers','hrEmployees'],CM:['register','activityPoints','activities'],TR:['register','activityPoints','activities'],
+  };
+  const preferred=priorities[state.me.role_code]||[];
+  const rank=([id])=>preferred.includes(id)?preferred.indexOf(id):preferred.length;
+  const ordered=items.filter(([id])=>id!=='rotationTest').sort((a,b)=>rank(a)-rank(b));
+  return items.map(item=>item[0]==='rotationTest'?item:ordered.shift());
+}
+
 async function renderActionCenter(openPane){
   const request=beginViewRequest();
   const badgeRead=rotationBadgeRead();
   const isUpgradeReviewer=state.me.role_code==='GSM'&&has('DEDUCTION_ALL');
-  const shortcuts=menuItems().filter(([id])=>!['actionCenter','password','logs','hrScores','circleHrAccounts','guestLetters','guestLetterManage','guestLetterManagers'].includes(id)).slice(0,6);
+  const shortcuts=workbenchShortcuts();
   const guestShortcuts=`${state.me.guest_letter_manage?`<button type="button" class="workbench-shortcut" data-workbench-tab="guestLetterManage">${navIcon('guestLetterManage')}<span>游客来信管理</span><span aria-hidden="true">›</span></button>`:''}${state.me.guest_letter_access?`<button type="button" class="workbench-shortcut" data-guest-receipts>${navIcon('entries')}<span>我的领取记录</span><span aria-hidden="true">›</span></button>`:''}`;
-  const side=`<aside class="panel workbench-shortcuts"><h3>常用工作</h3><div>${shortcuts.map(([id,label])=>`<button type="button" class="workbench-shortcut" data-workbench-tab="${esc(id)}">${navIcon(id)}<span>${esc(label)}</span><span aria-hidden="true">›</span></button>`).join('')}${guestShortcuts}</div><div data-workbench-exports></div></aside>`;
+  const side=`<aside class="panel workbench-shortcuts"><div class="shortcut-heading"><h2>常用工作</h2><div data-workbench-exports></div></div><div class="shortcut-grid">${shortcuts.map(([id,label])=>`<button type="button" class="workbench-shortcut" data-workbench-tab="${esc(id)}">${navIcon(id)}<span>${esc(label)}</span><span aria-hidden="true">›</span></button>`).join('')}${guestShortcuts}</div></aside>`;
   if(!request.write(`<div class="section-gap action-center-page">
   <section class="workbench-heading">
-    <div><span class="eyebrow">${esc(state.me.role_label||state.me.role_name||'FZ工作台')}</span><h2>今日工作</h2>
+    <div><h1>今日工作</h1>
       <p><span data-workbench-month></span><strong data-action-center-total-count>—</strong> 项待处理<span class="workbench-updated" hidden> · 本次已更新</span></p></div>
     <button type="button" class="secondary" id="refreshActionCenter" title="刷新待办中心">刷新</button>
   </section>

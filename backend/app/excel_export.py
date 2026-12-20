@@ -517,6 +517,7 @@ def build_points_ranking_workbook(db: Session, data: dict, keyword: str) -> Work
         ("排名人群", population),
         ("员工搜索", keyword.strip() or "全部员工"),
         ("导出人数", data["total"]),
+        ("排名范围", f"共 {data.get('rank_total', data['total'])} 人，搜索保留原名次"),
     ])
     notes.column_dimensions["A"].width = 16
     notes.column_dimensions["B"].width = 45
@@ -580,6 +581,12 @@ def build_pr_rankings_workbook(db: Session, data: dict, category: str, *, keywor
         ws.cell(1, note_column, "备注")
         for index, row in enumerate(data["rows"], start=2):
             ws.cell(index, note_column, row.get("acting_note") or "")
+    if category == "absence":
+        # 保留原有的可选备注列位置，新增字段始终放在最后。
+        registered_column = ws.max_column + 1
+        ws.cell(1, registered_column, "原单登记天数")
+        for index, row in enumerate(data["rows"], start=2):
+            ws.cell(index, registered_column, row.get("registered_days", row["leave_days"]))
     style_sheet(ws, landscape=True)
     add_banded_table(ws, ws.dimensions, "PrRankingData")
     if category == "overall":
@@ -606,6 +613,13 @@ def build_pr_rankings_workbook(db: Session, data: dict, category: str, *, keywor
                                         ("统计口径", "仅签卡人；代录不计；已确认且未撤回的有效认可，每条计一次。"),
                                         ("景点明细", "按签卡发生景点归入景点圈，各列合计等于认可总数。"),
                                         ("范围说明", "按签卡人所属圈筛选；无所属圈的AM/OM按接收人所属圈筛选。" if data["circle_scope"] == "issuer" else "仅本圈CM/TR收到的认可，不包含其他圈记录")])
+    if "rank_total" in data:
+        append_export_context(context, [("排名范围", f"共 {data['rank_total']} 人，搜索保留原名次")])
+    if data.get("attendance_note"):
+        append_export_context(context, [("涉及月份", "、".join(data["attendance_months"])),
+                                        ("全勤口径", data["attendance_note"])])
+        context.cell(context.max_row, 2).alignment = Alignment(wrap_text=True, vertical="center")
+        context.row_dimensions[context.max_row].height = 60
     context.column_dimensions["A"].width = 24
     context.column_dimensions["B"].width = 64
     configure_sheet(context)

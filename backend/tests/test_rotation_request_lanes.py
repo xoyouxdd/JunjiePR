@@ -3,7 +3,12 @@ import asyncio
 from fastapi import APIRouter, FastAPI, Request
 import httpx
 
-from app.rotation.request_lanes import RotationRoute, rotation_slot
+from app.rotation.request_lanes import RotationRoute, request_lane, rotation_slot
+
+
+def test_review_and_analysis_share_the_history_lane():
+    assert request_lane('/api/rotation-board/review', 'GET') == 'history'
+    assert request_lane('/api/rotation-board/analytics', 'POST') == 'history'
 
 
 def test_live_reads_signals_and_confirmations_remain_available_with_queued_admin_reads():

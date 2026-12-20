@@ -15,6 +15,7 @@ from app.score_queries import month_score_employee_ids
 from app.month_closure import month_close_period_policy, month_close_work_queries, reserve_month_write
 from app.services.identity import roles_at
 from app.services.monthly_ranks import capture_month_ranks, prepare_rank_attendance
+from app.services.month_close_review import month_review
 from app.services.review_followup import PendingReview, REVIEW_REMINDER_AGE, pending_reviews_for_management, shared_review_label
 from app.services.warning_escalation import can_escalate_warning, warning_escalation_reminders
 from app.deduction_policy import lead_statement_filter
@@ -547,7 +548,9 @@ def month_close_status(
 ):
     month = parse_score_month(month)
     ensure_month_close_scope(db, user, attraction_id)
-    return month_closure_payload(db, month, attraction_id, user, include_record_links=True)
+    data = month_closure_payload(db, month, attraction_id, user, include_record_links=True)
+    data["advisories"] = month_review(db, month, attraction_id, user, data["is_closed"])
+    return data
 
 
 @router.get("/month-closes/{month}/blockers/{item_type}")

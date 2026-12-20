@@ -605,7 +605,8 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             choice = 'meal'
         elif choice == 'meal' and not options['canChoose']:
             raise ActionError('当前不满足吃饭条件或轮岗储备不足；人工安排请拖入吃饭区')
-        F.pool(eng, pid, choice, now, actor, repeat_meal=act == 'arrive' and body.get('repeat_meal') is True)
+        F.pool(eng, pid, choice, now, actor,
+               repeat_meal=act == 'arrive' and body.get('repeat_meal') is True, confirmed=True)
     elif act == 'rest_to_meal':
         if not F.rest_to_meal_source(p, now):
             raise S.ConfirmationConflict('此人当前不在可转入吃饭区的休息状态，请刷新后重试')

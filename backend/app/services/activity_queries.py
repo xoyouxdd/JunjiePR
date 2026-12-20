@@ -37,10 +37,12 @@ def auction_scope(user):
 
 
 def scoped(db, user, *, template_history=True):
-    legacy_scope = or_(Activity.template_key.is_(None), Activity.template_key != 'auction')
+    from app.services.activity_clearance import in_circle
+    legacy_scope = or_(Activity.template_key.is_(None), Activity.template_key.notin_(['auction', 'clearance']))
     public = and_(Activity.state != 'draft', or_(Activity.circles_json == '[]',
         membership(Activity.circles_json, user.employee.attraction_id)),
-        or_(legacy_scope, auction_scope(user))) if service.eligible(user) else False
+        or_(legacy_scope, and_(Activity.template_key == 'auction', auction_scope(user)),
+            and_(Activity.template_key == 'clearance', in_circle(user)))) if service.eligible(user) else False
     history = participated(user) if template_history else and_(legacy_scope, participated(user))
     return db.query(Activity).filter(or_(managed(user), history, public))
 
@@ -58,21 +60,32 @@ def auction_live(db, user, event_ids, *, history=False):
         return snapshot
 
     events = {event.id: event for event in scoped(db, user, template_history=history).filter(
-        Activity.id.in_(event_ids), Activity.template_key == 'auction', Activity.state != 'draft')}
+        Activity.id.in_(event_ids), Activity.template_key.in_(['auction', 'clearance']), Activity.state != 'draft')}
     if not events:
         return snapshot
 
     states = {event_id: {'id': event_id, 'state': event.state, 'lots': []} for event_id, event in events.items()}
-    own_bid = select(1).select_from(ActivityBid).where(ActivityBid.lot_id == ActivityLot.id,
-        ActivityBid.employee_id == user.id).exists()
-    for lot, has_bid in db.query(ActivityLot, own_bid).filter(ActivityLot.activity_id.in_(list(events))).order_by(ActivityLot.id):
-        in_scope = service.can_bid_lot(user, json.loads(lot.auction_rules_json or 'null'))
+    own_bid = select(func.max(ActivityBid.amount)).where(ActivityBid.lot_id == ActivityLot.id,
+        ActivityBid.employee_id == user.id).scalar_subquery()
+    from app.services.activity_clearance import scope, participant_count
+    clearance_scope = {e.id: scope(e, user) for e in events.values() if e.template_key == 'clearance'}
+    for event_id in clearance_scope:
+        if service.manages(events[event_id], user):
+            states[event_id]['participants'] = participant_count(db, event_id)
+    for lot, my_bid in db.query(ActivityLot, own_bid).filter(ActivityLot.activity_id.in_(list(events))).order_by(ActivityLot.id):
+        has_bid = my_bid is not None
+        event = events[lot.activity_id]
+        if event.template_key == 'clearance':
+            in_scope = clearance_scope[event.id]
+        else:
+            in_scope = service.can_bid_lot(user, json.loads(lot.auction_rules_json or 'null'))
         if not in_scope and not service.manages(events[lot.activity_id], user):
-            if not history or not (has_bid or service.has_lot_history(db, lot.id, user.id)):
+            if not history or not (has_bid or (event.template_key == 'auction' and service.has_lot_history(db, lot.id, user.id))):
                 continue
         states[lot.activity_id]['lots'].append({'id': lot.id, 'state': lot.state, 'highest_price': lot.highest_price,
             'leading': lot.highest_employee_id == user.id, 'ends_at': lot.ends_at.isoformat(),
-            'in_scope': in_scope, 'has_bid': has_bid})
+            'in_scope': in_scope, 'has_bid': has_bid, 'price': lot.price,
+            **({'my_bid': my_bid or 0} if event.template_key == 'clearance' else {})})
     snapshot['events'] = list(states.values())
     return snapshot
 

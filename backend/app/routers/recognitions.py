@@ -78,7 +78,7 @@ from app.access_policy import (
     void_operator_snapshot,
 )
 from app.http_utils import client_ip
-from app.month_closure import ensure_month_open
+from app.month_closure import employee_month_scopes, ensure_employee_month_open, ensure_month_open
 from app.idempotency import (
     existing_submission,
     normalize_request_key,
@@ -488,7 +488,7 @@ async def _create_recognition(request, recognition_date, occurred_attraction_id,
         db.flush()
         # Resolve concurrent retries before applying rules for a new card.
         remember_submission(db, user.id, "recognition", request_key, row.id, payload_digest)
-        ensure_month_open(db, row.recognition_month, target_circle.id, "新增签卡")
+        ensure_employee_month_open(db, row.recognition_month, (row.employee_id,), (target_circle.id,), "新增签卡")
         if reissue_of_id is not None and reissue_original(db, user, reissue_of_id).poc_period_type:
             raise HTTPException(400, "请使用原签卡对应的主动认可入口重新发卡")
         # The insert holds the writer, so another submission cannot pass the
@@ -855,7 +855,7 @@ def create_poc_recognition(
         db.add(row)
         db.flush()
         remember_submission(db, user.id, "poc", request_key, row.id, payload_digest)
-        ensure_month_open(db, row.recognition_month, row.home_attraction_id, "新增POC特别贡献")
+        ensure_employee_month_open(db, row.recognition_month, (row.employee_id,), (row.home_attraction_id,), "新增POC特别贡献")
         if reissue_of_id is not None:
             if not reissue_original(db, user, reissue_of_id).poc_period_type:
                 raise HTTPException(400, "请使用原签卡对应的主动认可入口重新发卡")
@@ -916,6 +916,8 @@ def plan_poc_batch(
     matches: dict[str, list[Employee]] = {}
     for employee in db.query(Employee).filter(Employee.employee_no.in_(numbers)):
         matches.setdefault(employee_number(employee.employee_no), []).append(employee)
+    scopes = employee_month_scopes(db, day.isoformat()[:7], [e.id for group in matches.values() for e in group])
+    checked_circles = set()
     records, preview_rows, errors = [], [], []
     for line in lines:
         candidates = matches.get(line.employee_no, [])
@@ -931,7 +933,10 @@ def plan_poc_batch(
             row = build_poc_recognition(
                 db, user, target.id, day, Decimal(line.points), line.period_type, line.reason, recognition_type,
             )
-            ensure_month_open(db, row.recognition_month, row.home_attraction_id, "新增POC特别贡献")
+            for circle in (row.home_attraction_id, *scopes[target.id]):
+                if circle not in checked_circles:
+                    ensure_month_open(db, row.recognition_month, circle, "新增POC特别贡献")
+                    checked_circles.add(circle)
         except HTTPException as exc:
             message = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
             errors.append({"row": line.line, "message": message})
@@ -1033,8 +1038,7 @@ def withdraw_recognition(
         raise HTTPException(403, "只有CM/TR本人、原代录人或管理员可以撤回")
     if row.status == "void":
         raise HTTPException(400, "签卡记录已经撤回")
-    employee = db.get(Employee, row.employee_id)
-    ensure_month_open(db, row.recognition_month, row.home_attraction_id or (employee.attraction_id if employee else None), "撤回签卡")
+    ensure_employee_month_open(db, row.recognition_month, (row.employee_id,), (row.home_attraction_id,), "撤回签卡")
     before = recognition_payload(row)
     role_code, role_name, permission_scope = void_operator_snapshot(db, user)
     row.voided_from_status = row.status
@@ -1194,8 +1198,7 @@ def review_recognition(record_id: int, payload: dict, request: Request, db: Sess
 def apply_recognition_review(db: Session, row: RecognitionRecord, payload: dict, request: Request, user: V2User) -> dict:
     if row.employee_id == user.id:
         raise HTTPException(403, "不能复核本人的签卡")
-    employee = db.get(Employee, row.employee_id)
-    ensure_month_open(db, row.recognition_month, row.home_attraction_id or (employee.attraction_id if employee else None), "复核签卡")
+    ensure_employee_month_open(db, row.recognition_month, (row.employee_id,), (row.home_attraction_id,), "复核签卡")
     action = str(payload.get("action") or "")
     mapping = {"confirm": "confirmed", "reject": "rejected", "restore": "pending"}
     if action not in mapping:

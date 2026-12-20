@@ -314,6 +314,33 @@ def test_expired_acting_gsm_keeps_base_supervisor_publication(client):
             db.commit()
 
 
+def test_pending_and_history_are_paged_independently_and_clamp_after_decision(client):
+    share = create(client)
+    path = f'/api/learning/{share["id"]}/revisions'
+    with SessionLocal() as db:
+        editor = db.query(Employee).filter_by(employee_no="GSMTEST01").one()
+        stamp = datetime.now()
+        for i in range(66):
+            db.add(LearningRevision(share_id=share["id"], editor_id=editor.id, base_version=1,
+                title=f"修改稿{i}", body="正文", summary="测试", status="pending" if i < 11 else "returned",
+                created_at=stamp))
+        db.commit()
+    first = ok(client.get(path))
+    assert first["pending"] == {"page": 1, "pages": 2, "total": 11}
+    assert first["history"]["total"] == 56
+    assert len(first["items"]) == 20
+    second = ok(client.get(path, params={"pending_page": 2, "history_page": 6}))
+    assert second["items"][0]["title"] == "修改稿0"
+    assert len(second["items"]) == 7
+    assert not {r["id"] for r in first["items"]} & {r["id"] for r in second["items"]}
+    rid = second["items"][0]["id"]
+    ok(client.post(f"{path}/{rid}/decision", json={"action": "reject", "reason": "核对内容", "expected_version": 1}))
+    result = ok(client.get(path, params={"pending_page": 2, "history_page": 6}))
+    assert result["pending"] == {"page": 1, "pages": 1, "total": 10}
+    assert result["history"] == {"page": 6, "pages": 6, "total": 57}
+    assert options(client)["pending_revisions"] == 10
+
+
 def test_collaborative_revision_owner_review_and_stale_version(client):
     c=client;s=create(c);id=s['id']
     login(c,'GSMTEST01')

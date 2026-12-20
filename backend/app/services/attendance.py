@@ -6,6 +6,7 @@ path retains role/sick-leave prefetch and INSERT OR IGNORE concurrency behavior.
 from __future__ import annotations
 
 from calendar import monthrange
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -51,7 +52,7 @@ def full_month_loa(db: Session, employee_id: int, month: str) -> bool:
     return loa_excludes_month(db, employee_id, month)
 
 
-def _sick_leave_date_values(rows: list[SickLeaveRecord], month: str) -> dict[date, Decimal]:
+def sick_leave_date_values(rows: list[SickLeaveRecord], month: str) -> dict[date, Decimal]:
     month_start, month_finish = month_bounds(month)
     values: dict[date, Decimal] = {}
     for row in rows:
@@ -83,7 +84,7 @@ def attendance_day_totals(
             )
             .all()
         )
-    day_values = _sick_leave_date_values(sick_rows, month)
+    day_values = sick_leave_date_values(sick_rows, month)
     actual_days = sum(day_values.values(), Decimal("0.0"))
     # LOA is neither an inferred weekday absence nor a partial score deduction.
     # If it touches this month, source records remain auditable elsewhere but
@@ -259,6 +260,9 @@ def ensure_month_attendance(
     excluded_ids = {eid for (eid,) in db.query(Employee.id).filter(
         Employee.id.in_(missing_ids), loa_month_exclusion(Employee.id, month),
     ).all()}
+    leaves_by_employee = defaultdict(list)
+    for row in sick_rows:
+        leaves_by_employee[row.employee_id].append(row)
     for employee in missing:
         end_role = end_roles.get(employee.id)
         if not attendance_scored_role(end_role, month):
@@ -267,7 +271,7 @@ def ensure_month_attendance(
             db,
             employee.id,
             month,
-            [row for row in sick_rows if row.employee_id == employee.id],
+            leaves_by_employee[employee.id],
             loa_excluded=employee.id in excluded_ids,
         )
         eligible = employee_active_on(employee, end_date) and not is_full_month_loa

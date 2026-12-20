@@ -7,11 +7,14 @@ import { toast } from './toast.js';
 const time=value=>String(value||'').replace('T',' ').slice(0,19);
 function facts(snapshot){return `<dl class="receipt-facts"><div><dt>员工</dt><dd>${esc(snapshot.employee_name)} · ${esc(snapshot.employee_no)}</dd></div><div><dt>活动 / 凭证</dt><dd>${esc(snapshot.activity)} · #${snapshot.award_id}</dd></div><div><dt>奖品</dt><dd>${esc(snapshot.prize)} × ${snapshot.quantity} · ${snapshot.cost}积点</dd></div><div><dt>发放</dt><dd>${esc(snapshot.issued_name)} · ${esc(time(snapshot.issued_at))}</dd></div></dl>`;}
 
-export async function signActivityAward(awardId){
-  const context=await api(`/api/activities/awards/${awardId}/signing`),snapshot=context.snapshot;
+export async function signActivityAward(awardId, batch=null){
+  const contexts=batch?batch.contexts:[await api(`/api/activities/awards/${awardId}/signing`)];
+  const context=contexts[0],snapshot=context.snapshot;
   const requestKey=newSubmissionKey();let cleanup;
-  try{return await formModal('本人确认领取并签字','请核对实物，只有本人收到且确认无误后再签字。',`${facts(snapshot)}
-    ${snapshot.photo_url?`<img class="receipt-prize-photo" src="${esc(portalPath(snapshot.photo_url))}" alt="${esc(snapshot.prize)}">`:''}
+  const summary=batch?`<p>${esc(snapshot.employee_name)} · ${esc(snapshot.employee_no)} · 共 ${contexts.length} 件</p>
+    ${contexts.map(({snapshot:s})=>`<div class="cs-sign-item"><b>${esc(s.lot)}</b><small>凭证 #${s.award_id} · ${s.cost} 积点 · ${esc(s.issued_name)} 发放</small></div>`).join('')}`:facts(snapshot);
+  try{return await formModal('本人确认领取并签字','请核对实物，只有本人收到且确认无误后再签字。',`${summary}
+    ${!batch&&snapshot.photo_url?`<img class="receipt-prize-photo" src="${esc(portalPath(snapshot.photo_url))}" alt="${esc(snapshot.prize)}">`:''}
     <p class="field-hint">请在下面手写签名（支持手指或触控笔）。</p>
     <canvas class="receipt-signature-pad" width="900" height="540" aria-label="本人手写签名区域"></canvas>
     <button type="button" class="secondary" data-signature-clear>清除重签</button>
@@ -34,7 +37,13 @@ export async function signActivityAward(awardId){
       },
       async onSubmit(form){
         const signature=form.signaturePayload();
-        try{await api(`/api/activities/awards/${awardId}/sign`,json('POST',{request_key:requestKey,
+        try{
+          if(batch){
+            const items=contexts.map(x=>({award_id:x.snapshot.award_id,revision:x.revision,snapshot_hash:x.snapshot_hash}));
+            await api(`/api/activities/${batch.eventId}/clearance/sign`,json('POST',{request_key:requestKey,items,accepted:true,signature}));
+            toast('本次签收已逐件归档');return;
+          }
+          await api(`/api/activities/awards/${awardId}/sign`,json('POST',{request_key:requestKey,
           revision:context.revision,snapshot_hash:context.snapshot_hash,accepted:true,signature}));toast('签收已归档');}
         finally{form.signatureUnlock();}
       }

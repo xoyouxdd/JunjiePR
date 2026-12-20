@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.access_policy import ensure_enabled_scored_target, ensure_supervisor_target_allowed
 from app.date_utils import parse_iso_date
-from app.month_closure import month_closure_scope
+from app.month_closure import employee_month_scopes, month_closure_scope
 from app.services import scoring_policies
 from app.services.identity import scoring_category
 from app.v2_auth import V2User
@@ -61,7 +61,8 @@ def preview_score(
     ).first()
     if quota or existing:
         return _result("monthly_limit", "本月已有表扬信记录，每人每月只计一次")
-    if month_closure_scope(db, month, circle.id):
+    scopes = employee_month_scopes(db, month, (employee.id,))
+    if any(month_closure_scope(db, month, cid) for cid in scopes.get(employee.id, (circle.id,))):
         return _result("blocked", "该员工的认可月份已月结")
 
     policy = scoring_policies.category(db, "recognition", scope, LETTER_CODE, on_date)

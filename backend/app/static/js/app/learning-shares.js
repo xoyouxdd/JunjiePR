@@ -112,6 +112,9 @@ export async function renderLearningShares(){
  ${drafts?`<section class="learning-drafts"><h3>仅本人可见</h3>${drafts.items.map(d=>`<article class="learning-row"><div><small>未发布 · ${esc(d.category)}</small><h3><button data-draft-open="${d.id}">${esc(d.title||'未命名草稿')}</button></h3><footer>${esc(date(d.updated_at))}</footer><button data-draft-delete="${d.id}" data-version="${d.version}">删除草稿</button></div></article>`).join('')||'<p class="field-hint">暂无草稿</p>'}<div class="learning-pagination"><button data-draft-prev ${draftPage<=1?'disabled':''}>上一页</button><span>${drafts.page} / ${drafts.pages}</span><button data-draft-next ${draftPage>=drafts.pages?'disabled':''}>下一页</button></div></section><h3>已发布资料</h3>`:''}
  <div class="learning-list">${data.items.map(a=>`<article class="learning-row"><span class="learning-document" aria-hidden="true">${a.locked?navIcon('password'):navIcon('entries')}</span><div><small>${esc(a.category||'未分类')} · V${a.version}</small><h3>${a.locked?esc(a.title):`<button data-learning-open="${a.id}">${esc(a.title)}</button>`}</h3><p>${a.locked?'正文及附件未开放':`赞 ${a.likes}${a.starred?' · 已星标':''}`}</p><footer>${esc(a.owner)} · ${esc(date(a.updated_at))}</footer>${a.pending_revisions?`<button data-learning-revisions="${a.id}">${a.pending_revisions} 份修改待确认</button>`:''}</div></article>`).join('')||empty}</div>
  <div class="learning-pagination"><button data-prev ${page<=1?'disabled':''}>上一页</button><span>${page} / ${data.pages}</span><button data-next ${page>=data.pages?'disabled':''}>下一页</button></div>`);
+ // In-place filters and history returns need stable coordinates. The normal
+ // page entrance translates the panel while the scroll anchor is measured.
+ if(listPosition||keyword||category||page>1)app.firstElementChild.style.animation='none';
  restoreListPosition();
  app.querySelector('[data-learning-search]').onsubmit=guard(async e=>{e.preventDefault();keyword=new FormData(e.currentTarget).get('keyword').trim();page=1;draftPage=1;await list();});
  app.querySelector('[data-learning-clear-search]')?.addEventListener('click',guard(()=>{keyword='';page=1;draftPage=1;return list();}));
@@ -233,9 +236,14 @@ export async function renderLearningShares(){
  app.querySelectorAll('[data-approve]').forEach(b=>b.onclick=guard(async()=>{const r=data.items.find(r=>r.id===Number(b.dataset.approve));if(!await confirmModal('批准跨圈查看',`<p>确认已核实${esc(r.employee_name)}的多资质资格，并开放${esc(r.circle)}7天查看权限？</p>`,'确认批准'))return;await api(`${url}/requests/${r.id}/decision`,json('POST',{action:'approve',expected_version:r.generation}));void refreshActionBadge();if(alive()&&seq===serial)await approvals();}));
  for(const [key,action,rows] of [['reject','reject',data.items],['revoke','revoke',grants.items]])app.querySelectorAll(`[data-${key}]`).forEach(b=>b.onclick=()=>{const r=rows.find(r=>r.id===Number(b.dataset[key]));reasonForm(action==='reject'?'退回申请':'撤销查看权限',r.employee_name,async reason=>{await api(`${url}/requests/${r.id}/decision`,json('POST',{action,reason,expected_version:r.generation}));void refreshActionBadge();if(alive())await approvals();},approvals);});
  }
- async function revisions(id){const seq=++serial,[a,data]=await Promise.all([api(url+'/'+id),api(`${url}/${id}/revisions`)]);if(!alive()||seq!==serial)return;
+ async function revisions(id,pendingPage=1,historyPage=1,focus=''){const seq=++serial,[a,data]=await Promise.all([api(url+'/'+id),api(`${url}/${id}/revisions?pending_page=${pendingPage}&history_page=${historyPage}`)]);if(!alive()||seq!==serial)return;
  const pending=data.items.filter(r=>r.status==='pending');
  const history=data.items.filter(r=>r.status!=='pending');
+ const pager=(key,info)=>info.pages>1?`<div class="learning-pagination">
+   <button type="button" data-revision-page="${key}" data-page="${info.page-1}" ${info.page<=1?'disabled':''}>上一页</button>
+   <span>${info.page} / ${info.pages}</span>
+   <button type="button" data-revision-page="${key}" data-page="${info.page+1}" ${info.page>=info.pages?'disabled':''}>下一页</button>
+ </div>`:'';
  const statusNames={published:'已发布',returned:'已退回'};
  const body=text=>frame(text?.trim()?lines(text):'<p class="field-hint">无正文</p>');
  const attachments=(assets,revisionId)=>assets.length?`<div class="learning-assets">${assets.map(asset=>
@@ -244,29 +252,41 @@ export async function renderLearningShares(){
    <button class="secondary learning-review-back" data-learning-back>‹ 文档详情</button>
    <header class="learning-review-heading"><h2>修改记录</h2><p>${esc(a.title)} · 当前 V${a.version}</p></header>
    <section class="learning-review-pending" aria-labelledby="learningPendingTitle">
-     <h3 id="learningPendingTitle">待确认稿 <span>${pending.length} 份</span></h3>
+     <h3 id="learningPendingTitle">待确认稿 <span>${data.pending.total} 份</span></h3>
      ${pending.map((r,index)=>`<details class="learning-review-item" ${index===0?'open':''}>
        <summary><strong>${esc(r.title)}</strong><span>${esc(r.editor)} · 基于 V${r.base_version}</span></summary>
        <div class="learning-review-content">
+         ${r.base_version!==a.version?'<p class="notice">公开版本已更新，需退回编辑人核对后重新提交。</p>':''}
          <p class="learning-review-note"><strong>修改说明</strong> ${esc(r.summary)}</p>
          <div class="learning-review-compare">
            <section class="learning-review-column"><h4>当前版 <span>V${a.version}</span></h4>${body(a.body)}${attachments(a.assets,0)}</section>
            <section class="learning-review-column"><h4>修改稿 <span>基于 V${r.base_version}</span></h4>${body(r.body)}${attachments(r.assets,r.id)}</section>
          </div>
          <div class="learning-review-reader"></div>
-         ${a.can_review?`<div class="learning-actions learning-review-actions"><button data-review-approve="${r.id}" class="primary">确认发布</button><button class="secondary" data-review-reject="${r.id}">退回修改</button></div>`:''}
+         ${a.can_review?`<div class="learning-actions learning-review-actions"><button data-review-approve="${r.id}" class="primary" ${r.base_version!==a.version?'disabled':''}>确认发布</button><button class="secondary" data-review-reject="${r.id}">退回修改</button></div>`:''}
        </div>
      </details>`).join('')||'<p class="field-hint">暂无待确认稿</p>'}
+     ${pager('pending',data.pending)}
    </section>
-   ${history.length?`<details class="learning-review-history"><summary><strong>已处理历史</strong><span>${history.length} 份</span></summary>
+   ${history.length?`<details class="learning-review-history" ${focus==='history'?'open':''}><summary><strong>已处理历史</strong><span>${data.history.total} 份</span></summary>
      <div class="learning-review-content">${history.map(r=>`<article class="learning-revision">
        <h3>${esc(r.title)}</h3><p>${esc(r.editor)} · 基于 V${r.base_version} · ${esc(statusNames[r.status]||r.status)}</p>
        <p>修改说明：${esc(r.summary)}</p>${body(r.body)}${attachments(r.assets,r.id)}
        ${r.reason?`<p>处理说明：${esc(r.reason)}</p>`:''}<div class="learning-review-reader"></div>
      </article>`).join('')}</div>
+     ${pager('history',data.history)}
    </details>`:''}
    <div data-learning-asset-reader></div>
  </div>`);back(()=>detail(id));
+ if(focus){
+   app.firstElementChild.style.animation='none';
+   app.querySelector('.learning-review-'+focus)?.scrollIntoView({block:'start'});
+ }
+ app.querySelectorAll('[data-revision-page]').forEach(b=>b.onclick=guard(()=>{
+   const key=b.dataset.revisionPage,next=Number(b.dataset.page);
+   return revisions(id,key==='pending'?next:data.pending.page,key==='history'?next:data.history.page,key);
+ }));
+ const reload=()=>revisions(id,data.pending.page,data.history.page,'pending');
  const reader=app.querySelector('[data-learning-asset-reader]');
  app.querySelectorAll('[data-revision-asset]').forEach(b=>b.onclick=guard(()=>{
    const [rid,aid]=b.dataset.revisionAsset.split(':').map(Number);
@@ -274,8 +294,8 @@ export async function renderLearningShares(){
    b.closest('.learning-review-content,.learning-revision').querySelector('.learning-review-reader').append(reader);
    return readAsset(a,assets.find(asset=>asset.id===aid),rid);
  }));
- app.querySelectorAll('[data-review-approve]').forEach(b=>b.onclick=guard(async()=>{if(!await confirmModal('发布修改稿','<p>已核对修改内容及附件，确认发布新版本？</p>','确认发布'))return;await api(`${url}/${id}/revisions/${b.dataset.reviewApprove}/decision`,json('POST',{action:'approve',expected_version:a.version}));if(alive()&&seq===serial)await revisions(id);}));
- app.querySelectorAll('[data-review-reject]').forEach(b=>b.onclick=()=>reasonForm('退回修改','请说明需要修改的内容。',async reason=>{await api(`${url}/${id}/revisions/${b.dataset.reviewReject}/decision`,json('POST',{action:'reject',reason,expected_version:a.version}));if(alive())await revisions(id);},()=>revisions(id)));
+ app.querySelectorAll('[data-review-approve]').forEach(b=>b.onclick=guard(async()=>{if(!await confirmModal('发布修改稿','<p>已核对修改内容及附件，确认发布新版本？</p>','确认发布'))return;await api(`${url}/${id}/revisions/${b.dataset.reviewApprove}/decision`,json('POST',{action:'approve',expected_version:a.version}));if(alive()&&seq===serial)await reload();}));
+ app.querySelectorAll('[data-review-reject]').forEach(b=>b.onclick=()=>reasonForm('退回修改','请说明需要修改的内容。',async reason=>{await api(`${url}/${id}/revisions/${b.dataset.reviewReject}/decision`,json('POST',{action:'reject',reason,expected_version:a.version}));if(alive())await reload();},reload));
  }
  async function transfer(a){const seq=++serial,data=await api(`${url}/owners?circle_id=${a.circle_id}`);if(!alive()||seq!==serial)return;draw(`<button class="secondary" data-learning-back>‹ 返回</button><h2>交接负责人</h2><p>交接后的修改稿由新负责人确认，已有待确认稿也会一并交接。</p><form class="form-stack"><label>新负责人<select name="employee_id" required><option value="">请选择本圈具备发布资格的人员</option>${data.items.map(e=>`<option value="${e.id}">${esc(e.name)} · ${esc(e.employee_no)}</option>`).join('')}</select></label><label>交接说明<textarea name="reason" required maxlength="500"></textarea></label><button class="primary" type="submit">确认交接</button></form>`);back(()=>detail(a.id));const form=app.querySelector('form');form.onsubmit=guard(async e=>{e.preventDefault();const data=new FormData(form);await api(`${url}/${a.id}/transfer`,json('POST',{employee_id:Number(data.get('employee_id')),reason:data.get('reason'),expected_version:a.version}));clearFormEdits(form);if(alive()&&form.isConnected)await detail(a.id);});}
  if(state.learningApprovals){state.learningApprovals=false;await loadOptions();if(alive())await approvals();}else await list();

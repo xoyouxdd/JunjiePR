@@ -534,13 +534,17 @@ def test_pagination_and_export_cover_every_signer_without_duplication(fixture):
         rows=first['rows']+second['rows']
         assert first['total']==second['total']==12
         assert first['pages']==second['pages']==2
-        assert [r['rank'] for r in rows]==list(range(1,13))
+        all_rows = payload(fixture, page_size=100)['rows']
+        expected = {r['employee_id']: r['rank'] for r in all_rows}
+        assert [r['rank'] for r in rows] == [expected[r['employee_id']] for r in rows]
+        assert first['rank_total'] == len(all_rows) > first['total']
         assert {r['employee_id'] for r in rows}==set(employee_ids)
         assert len({r['employee_id'] for r in rows})==len(rows)
         response=c.get('/api/pr-rankings/export',params={**BASE,'category':'gsm_leader','keyword':'分页签卡测试'})
         assert response.status_code==200,response.text
         wb=load_workbook(BytesIO(response.content))
         assert wb.active.max_row==13
+        assert [r[0] for r in list(wb.active.values)[1:]] == [r['rank'] for r in rows]
         assert {row[1] for row in list(wb.active.values)[1:]}=={r['employee_no'] for r in rows}
     finally:
         with SessionLocal() as db:

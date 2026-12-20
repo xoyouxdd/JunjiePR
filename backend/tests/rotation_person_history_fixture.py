@@ -54,6 +54,28 @@ with SessionLocal() as db:
                 db.add(row)
             else:
                 row.state_json = S._dumps(sample); row.status = sample['status']
+        # A historical overnight shift. Only the recorded snapshots exist.
+        overnight = (date.today() - timedelta(days=1)).isoformat()
+        sample = state('onpost', start=1430, continuous=1430)
+        sample['date'] = overnight
+        sample['persons'] = {'new0': dict(sample['persons']['new0'], name='夜班甲', end=1500)}
+        post = sample['lines'][0]['posts'][0]
+        post['name'] = '旧岗位'
+        capture_snapshot(db, aid, sample, S.settings_of(cfg), 1430)
+        post['name'] = '新岗位'
+        sample['lines'][1]['posts'].append(sample['lines'][0]['posts'].pop(0))
+        capture_snapshot(db, aid, sample, S.settings_of(cfg), 1442)
+        hooks = S.DbHooks(db, aid, overnight)
+        hooks.now = 1442
+        hooks.log('post_transfer', 'system', 'new0', 'B', '新岗位',
+                  {'postKey':post['key'], 'fromLine':'A', 'toLine':'B'})
+        post['occ'] = None
+        sample['persons']['new0']['state'] = 'pending'
+        capture_snapshot(db, aid, sample, S.settings_of(cfg), 1446)
+        post['open'] = False
+        capture_snapshot(db, aid, sample, S.settings_of(cfg), 1450)
+        from rotation_review_scenario import record_shift
+        record_shift(db, aid, (date.today() - timedelta(days=2)).isoformat())
         operator = db.query(Employee).filter_by(employee_no='9710040').one()
         db.add(T.RotationEvent(attraction_id=aid, work_date=today, minute=498, actor_type='system',
                                actor_name='系统', event_type='forecast_timeout', employee_no='9710000', line='A',

@@ -11,6 +11,16 @@ function exitAnimationMs(node){const read=element=>{const style=getComputedStyle
 // Lets a layer play its .is-leaving animation before it disappears; the wait follows the CSS exit duration.
 function leaveLayer(node,done){if(prefersReducedMotion()||!node.isConnected){done();return;}node.classList.add('is-leaving');setTimeout(()=>{node.classList.remove('is-leaving');done();},exitAnimationMs(node));}
 
+const openLayers=new Map();
+export function dismissTopLayer(){
+  for(const [overlay,close] of [...openLayers].reverse()){
+    if(!overlay.isConnected){openLayers.delete(overlay);continue;}
+    close(null); // Respect the same close veto as Escape, including in-flight saves.
+    return true;
+  }
+  return false;
+}
+
 function bindDialogLayer(overlay,{root,initialFocus,onClose,allowClose,remove=true,inertRoots}={}){
   const dialog=root||overlay.querySelector('[role="dialog"]')||overlay;
   const previousFocus=document.activeElement;
@@ -23,6 +33,7 @@ function bindDialogLayer(overlay,{root,initialFocus,onClose,allowClose,remove=tr
     if(closed)return value;
     if(allowClose&&allowClose()===false)return value;
     closed=true;
+    openLayers.delete(overlay);
     document.body.style.overflow=previousOverflow;
     document.removeEventListener('keydown',onKey,true);
     inertNodes.forEach(node=>{node.inert=false;});
@@ -40,6 +51,7 @@ function bindDialogLayer(overlay,{root,initialFocus,onClose,allowClose,remove=tr
     if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
     else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
   };
+  openLayers.set(overlay,close);
   document.addEventListener('keydown',onKey,true);
   (initialFocus||dialogFocusables(dialog)[0])?.focus?.();
   return {close,dialog};

@@ -125,7 +125,11 @@ def export_snapshot(db, event):
             issued_time, issued_name, ('待核对' if receipt.problem else receipt.signed_at) if receipt else '', receipt.id if receipt else '', money['refund']],
             'note': '\n'.join(notes), 'refund_reason': award.reason if award.state == 'refunded' else (
                 f'违约扣除 {default_penalty(award.cost)} 积点。{award.reason}' if award.state == 'defaulted' else '')})
-    return {'id': event.id, 'title': event.title, 'at': now(), 'rows': rows,
+        if event.template_key == 'clearance':
+            from app.services.activity_clearance import ZONES
+            rules = json.loads(lot.auction_rules_json)
+            rows[-1]['values'].extend([ZONES[rules['zone']], f"{rules['number']:02d}号"])
+    return {'id': event.id, 'title': event.title, 'at': now(), 'rows': rows, 'clearance': event.template_key == 'clearance',
         'spent': sum(row['values'][5] for row in rows), 'refund': sum(row['values'][11] for row in rows),
         'claimed': sum(row['values'][6] == '已签收' for row in rows),
         'legacy_claimed': sum(row['values'][6] == '旧核销（无签名）' for row in rows),
@@ -145,9 +149,12 @@ def build_workbook(data):
     """Use the application's existing openpyxl export stack; no runtime sidecar."""
     wb = Workbook()
     ws = wb.active
-    ws.title = '领取核销'
+    clearance = data.get('clearance')
+    headers = HEADERS + (('分区', '拍品编号') if clearance else ())
+    last = get_column_letter(len(headers))
+    ws.title = '清仓成交清单' if clearance else '领取核销'
     for row in range(1, 4):
-        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=len(HEADERS))
+        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=len(headers))
     ws['A1'] = safe(data['title'])
     ws['A1'].font = Font(name='Microsoft YaHei', size=15, bold=True, color='FFFFFF')
     ws['A1'].fill = PatternFill('solid', fgColor='1F4E78')
@@ -164,8 +171,10 @@ def build_workbook(data):
     for row in (2, 3):
         ws.cell(row, 1).font = Font(name='Microsoft YaHei', size=10, color='526477')
         ws.row_dimensions[row].height = 20
-    ws.append(list(HEADERS))
+    ws.append(list(headers))
     widths = (9, 10, 12, 16, 20, 10, 16, 21, 12, 21, 22, 10)
+    if clearance:
+        widths += (12, 12)
     edge = Side(style='thin', color='DFE6EE')
     for index, width in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(index)].width = width
@@ -196,7 +205,7 @@ def build_workbook(data):
                     for value, width in zip(record['values'], widths))
         ws.row_dimensions[index].height = max(26, lines*14)
     ws.freeze_panes = 'A5'
-    ws.auto_filter.ref = f'A4:L{max(4, ws.max_row)}'
+    ws.auto_filter.ref = f'A4:{last}{max(4, ws.max_row)}'
     ws.print_title_rows = '1:4'
     ws.print_options.horizontalCentered = True
     ws.page_setup.orientation = 'landscape'
@@ -204,5 +213,5 @@ def build_workbook(data):
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
-    ws.print_area = f'A1:L{max(4, ws.max_row)}'
+    ws.print_area = f'A1:{last}{max(4, ws.max_row)}'
     return wb

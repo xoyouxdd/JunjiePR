@@ -90,6 +90,11 @@ const engines=process.env.APPEARANCE_ENGINES?.split(',')||['chromium','webkit','
    if(engine==='chromium')await page.screenshot({path:path.join(output,'artwork-selector.png'),fullPage:true});
    await page.keyboard.press('Escape');await page.locator('[data-avatar-dialog]').waitFor({state:'detached'});await page.reload();await page.locator('#appearanceBtn').waitFor();
    assert.equal(await page.evaluate(()=>window.FZAppearance.getArtwork()),'avatar:new-zoo-clawhauser');
+   await page.locator('#app[data-view="register"] form').first().waitFor();
+   assert(await page.locator('#themeStory').isHidden());
+   await page.locator('#tabs [data-tab=home]:visible').click();
+   await page.locator('.personal-center').waitFor();
+   await page.locator('#themeStory [data-wish-scratch]').waitFor();
    await page.locator('#appearanceBtn[data-avatar-settings]').click();await page.locator('.appearance-artwork > summary').click();
    await page.locator('[data-artwork-choice=medal]').click();assert.equal(await page.getAttribute('html','data-header-artwork'),'medal');
    await page.locator('[data-skin-choice=circle]').click();assert(await page.locator('.skin-medal-art').isVisible());

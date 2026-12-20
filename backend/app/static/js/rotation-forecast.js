@@ -1026,6 +1026,12 @@ function forecastHead(line){
     guardForecastMenu(host,RT.data.day);
     host.querySelector('[data-f-sort]').onclick=()=>formBox('修改排序时间',`<label>日期<select name="day_offset">${[0,1,2].map(day=>`<option value="${day}" ${Math.floor((L.sortAt||0)/1440)===day?'selected':''}>${['本工作日','次日','后日'][day]}</option>`).join('')}</select></label><label>排序时间<input type="time" name="time" step="1" value="${forecastClock(L.sortAt||0).split(' ').at(-1)}" required></label>`,v=>forecastRun({action:'sort_time',line,...v,day_offset:Number(v.day_offset)}));
     host.querySelector('[data-f-open]').onclick=()=>forecastPostSchedule(line,true);
+    if(typeof openRotationLine==='function'&&me?.capabilities?.can_records){
+      const review=document.createElement('button');
+      review.type='button';review.className='secondary';review.textContent='查看线路历史';
+      review.onclick=()=>openRotationLine(line);
+      host.querySelector('[data-f-line]').after(review);
+    }
     host.querySelector('[data-f-close]').onclick=()=>forecastPostSchedule(line,false);
     host.querySelector('[data-f-transfer]')?.addEventListener('click',()=>forecastTransferForm(line));
     host.querySelector('[data-f-delete-post]')?.addEventListener('click',()=>rotationDeletePostPicker(emptyPosts,({post,i,key},form)=>

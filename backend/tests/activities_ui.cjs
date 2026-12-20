@@ -496,9 +496,12 @@ async function run(){
     await bidDialog.getByText('若按当前出价成交，违约将扣除 4 积点。').waitFor();
     assert(await bidDialog.getByRole('button',{name:'确认出价并冻结'}).isDisabled());
     await bidDialog.getByRole('checkbox',{name:'我已了解本拍品的成交和违约规则'}).check();
+    // The previous dialog remains in the DOM during its exit animation.
     await bidDialog.getByRole('button',{name:'确认出价并冻结'}).click();
+    await bidDialog.waitFor({state:'hidden'});
     await chair.getByText('你的出价领先').waitFor();
     await chair.getByRole('button',{name:'我要出价'}).click();
+    await bidDialog.getByRole('heading',{name:'我要出价',exact:true}).waitFor();
     assert.equal(await bidDialog.locator('[name=accepted_default_terms]').count(),0);
     await bidDialog.getByRole('button',{name:'取消',exact:true}).click();
     await bidDialog.waitFor({state:'hidden'});

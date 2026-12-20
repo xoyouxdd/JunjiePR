@@ -5,10 +5,11 @@ import { coalescedRefresh, subscribeRotationUpdates } from './rotation-updates.j
 import { logout } from './auth.js';
 import { render } from './context.js';
 import { mountDailyWish } from './daily-wish.js';
-import { bindDialogLayer, leaveLayer } from './dialogs.js';
+import { bindDialogLayer, dismissTopLayer, leaveLayer } from './dialogs.js';
 import { esc } from './format.js';
 import { app, has, state, tabs } from './state.js';
 import { backPersonal, pushPersonal, syncPersonalHistory } from './personal-history.js';
+import { confirmHistoryExit } from './submission.js';
 import { avatarMarkup, showAvatarSettings } from './avatars.js';
 import { showAppearanceSettings } from './appearance.js';
 
@@ -140,7 +141,9 @@ function mobileIdentityCard(){
 
 const NAV_FOOTER_IDS=['password'];
 
-const NAV_GROUP_DEFS=[
+// The board keeps its existing shell. Other pages share one presentation
+// taxonomy between the sidebar and the phone drawer, after authorization.
+const BOARD_GROUPS=[
   {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','quarterlyEfficiency','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
   {id:'data',label:'数据',ids:['statistics','prRankings','declarationStatistics','sickLeaveImport','hrMonthlyReport']},
   {id:'people',label:'人事',ids:['hrEmployees','circleHrAccounts','hrGroups','circleTransfers','loa']},
@@ -150,11 +153,30 @@ const NAV_GROUP_DEFS=[
   {id:'rotation',label:'轮岗',ids:['rotationTest']},
 ];
 
+const WORKSPACE_GROUPS=[
+  {label:'日常工作',ids:['announcements','home']},
+  {label:'登记与复核',ids:['review','supervisorReview','register','entries','members','quarterlyEfficiency']},
+  {label:'数据与报表',ids:['statistics','prRankings','declarationStatistics','hrMonthlyReport']},
+  {label:'人事与考勤',ids:['hrEmployees','hrGroups','circleTransfers','absence','sickLeaveImport','loa']},
+  {label:'结算与系统',ids:['monthClose','hrScores','operations','logs','circleHrAccounts','guestLetterManagers']},
+  {label:'现场与物资',ids:['warehouse']},
+  {label:'轮岗',ids:['rotationTest']},
+  {label:'学习与成长',ids:['videoLearning','learningShares']},
+  {label:'活动与来信',ids:['activities','activityPoints','activityPointsGrant','guestLetters','guestLetterManage']},
+];
+
 const mickeyHeadPath='M9.8 30.5C6.3 27.7 5.9 22.2 8.1 18.4 2.7 17.1 1.8 11.5 4.9 8.7 8.2 5.6 13.7 6.9 14.7 13.2 16.7 12.5 19.2 12.6 21.3 13.1 22 7.5 27.2 5.7 30.3 8.7 33.2 11.5 32.9 16.5 27.8 18.3 30.1 22.4 29.4 27.4 26.2 30.1 22.4 33.4 14.1 33.9 9.8 30.5Z';
 
 function navIcon(id){
   const inner={
     warehouse:'<path d="m3 8 9-5 9 5v12H3zM7 20v-9h10v9M7 14h10M7 17h10"/>',
+    activities:'<path d="M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8C4 8 4 2 8 3q3 0 4 5c8 0 8-6 4-5q-3 0-4 5"/>',
+    activityPoints:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/>',
+    activityPointsGrant:'<path d="M14 5H4v14h16v-8M15 6h6M18 3v6M8 14h5"/>',
+    quarterlyEfficiency:'<path d="M4 20h16M5 16l5-6 4 3 6-8M14 5h6v6"/>',
+    hrMonthlyReport:'<path d="M5 3h10l4 4v14H5zM14 3v5h5M9 16v-3M12 16v-6M15 16v-2"/>',
+    sickLeaveImport:'<path d="M4 6h16v15H4zM8 3v5M16 3v5M9 14h6M12 11v6"/>',
+    wish:'<path d="m10 3 2.6 6.4L19 12l-6.4 2.6L10 21l-2.6-6.4L1 12l6.4-2.6zM19 2v6M16 5h6"/>',
     guestLetters:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
     guestLetterManage:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
     guestLetterManagers:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
@@ -201,17 +223,18 @@ function navIcon(id){
   return `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner[id]||(id==='profile'?inner.hrEmployees:inner.circle)}</svg>`;
 }
 
-function groupedMenu(items){
+function groupedMenu(items,definitions){
   const byId=new Map(items.map(item=>[item[0],item]));
   const used=new Set();
   const pin=byId.get('actionCenter')||null;
   if(pin) used.add('actionCenter');
   const groups=[];
-  for(const def of NAV_GROUP_DEFS){
+  for(const def of definitions){
     const groupItems=def.ids.map(id=>byId.get(id)).filter(Boolean);
     if(!groupItems.length) continue;
     groupItems.forEach(([id])=>used.add(id));
-    groups.push({id:def.id,label:def.label,items:groupItems});
+    const pointsOnly=groupItems.every(([id])=>id==='activityPoints'||id==='activityPointsGrant');
+    groups.push({id:def.id,label:pointsOnly?'积点管理':def.label,items:groupItems});
   }
   const footer=NAV_FOOTER_IDS.map(id=>byId.get(id)).filter(Boolean);
   footer.forEach(([id])=>used.add(id));
@@ -220,12 +243,28 @@ function groupedMenu(items){
   return {pin,groups,footer};
 }
 
+function sidebarMenu(items,workspace){
+  if(!workspace)return groupedMenu(items,BOARD_GROUPS);
+  if(!items.some(([id])=>id==='rotationTest'))return groupedMenu(items,WORKSPACE_GROUPS);
+
+  // Keep exactly as many destinations ahead of the board as before. Where
+  // possible pair both learning links after it and both guest links before it.
+  const original=groupedMenu(items,BOARD_GROUPS);
+  const index=original.groups.findIndex(group=>group.id==='rotation');
+  const before=original.groups.slice(0,index).flatMap(group=>group.items);
+  const after=original.groups.slice(index+1).flatMap(group=>group.items);
+  const video=before.findIndex(([id])=>id==='videoLearning');
+  const activity=after.findIndex(([id])=>id==='activities');
+  if(video>=0&&activity>=0)[before[video],after[activity]]=[after[activity],before[video]];
+  const regroup=part=>groupedMenu(part,WORKSPACE_GROUPS).groups;
+  return {...original,groups:[...regroup(before),original.groups[index],...regroup(after)]};
+}
+
 function isTabActive(id){return id===state.tab||(id==='statistics'&&state.tab==='statisticsDetail');}
 
-function currentPageMeta(items){
+function currentPageMeta(grouped){
   if(state.tab==='changelog') return {group:'',name:'更新记录'};
-  if(state.tab==='statisticsDetail') return {group:'数据',name:'绩效明细'};
-  const grouped=groupedMenu(items);
+  if(state.tab==='statisticsDetail') return {group:'数据与报表',name:'绩效明细'};
   if(grouped.pin&&grouped.pin[0]===state.tab) return {group:'',name:grouped.pin[1]};
   for(const group of grouped.groups){
     const item=group.items.find(([id])=>id===state.tab);
@@ -233,15 +272,14 @@ function currentPageMeta(items){
   }
   const foot=grouped.footer.find(([id])=>id===state.tab);
   if(foot) return {group:'',name:foot[1]};
-  const fallback=items.find(([id])=>id===state.tab);
-  return {group:'',name:fallback?fallback[1]:''};
+  return {group:'',name:''};
 }
 
-function renderPageHeading(items){
+function renderPageHeading(grouped){
   const heading=document.getElementById('pageHeading');
   if(!heading) return;
-  const meta=currentPageMeta(items);
-  if(!meta.name){heading.hidden=true;heading.innerHTML='';return;}
+  const meta=currentPageMeta(grouped);
+  if(!meta.name||state.tab==='actionCenter'){heading.hidden=true;heading.innerHTML='';return;}
   heading.hidden=false;
   heading.innerHTML=`${meta.group?`<span class="page-heading-group">${esc(meta.group)}</span>`:''}<h1>${esc(meta.name)}</h1>`;
 }
@@ -403,36 +441,148 @@ function showAboutSystem(trigger){
   };
 }
 
+function positionLandingWish(host,landingTab){
+  const landing=state.tab===landingTab;
+  host.hidden=!landing;
+  if(!landing)return;
+  const workbench=landingTab==='actionCenter';
+  if(workbench||landingTab==='home')app.after(host);
+  else app.before(host);
+  let toggle=host.querySelector('[data-workbench-wish-toggle]');
+  if(workbench&&!toggle){
+    toggle=document.createElement('button');
+    toggle.type='button';
+    toggle.dataset.workbenchWishToggle='';
+    toggle.innerHTML=navIcon('wish')+'今日小祝福'+navIcon('chevron');
+    toggle.setAttribute('aria-expanded','false');
+    toggle.onclick=()=>toggle.setAttribute('aria-expanded',String(toggle.getAttribute('aria-expanded')!=='true'));
+    host.prepend(toggle);
+  }else if(!workbench)toggle?.remove();
+  mountDailyWish(host,state.me.id,{integrated:true});
+}
+
+function drawerGroups(overflow,tabButton,about){
+  const button=item=>tabButton(item,'mobile-more-item');
+  const section=(label,content)=>`<section class="drawer-group" aria-label="${esc(label)}"><p>${esc(label)}</p><div>${content}</div></section>`;
+  // Keep the board at the same boundary in the authorized overflow list.
+  const board=overflow.findIndex(([id])=>id==='rotationTest');
+  const part=items=>{
+    const {groups,pin}=groupedMenu(items,WORKSPACE_GROUPS);
+    return (pin?button(pin):'')+groups.map(g=>section(g.label,g.items.map(button).join(''))).join('');
+  };
+  const body=board<0?part(overflow):part(overflow.slice(0,board))+button(overflow[board])+part(overflow.slice(board+1));
+  return body+section('账号与帮助',overflow.filter(([id])=>NAV_FOOTER_IDS.includes(id)).map(button).join('')+about);
+}
+
+let syncMenuHistory;
+
+// Install only for the authenticated workbench. Subviews continue to own
+// their history within a tab. The menu never stores form values or files.
+export function enableMenuHistory(){
+  if(syncMenuHistory||!history.pushState||state.me.rotation_temporary)return;
+  const owner=state.me.id;
+  let current=null,guard=null;
+  const index=()=>window.navigation?.currentEntry?.index;
+  const stay=destination=>{
+    const delta=current.index-destination.index;
+    history.go(delta||Math.sign(current.step-destination.step)||1);
+  };
+  const target=url=>url.searchParams.has('employee_ids')?'statisticsDetail':url.searchParams.get('view');
+  function save(push,tab,step,url,extra={}){
+    const entry={...extra,workspace:{owner,tab,step}};
+    history[push?'pushState':'replaceState'](entry,'',url);
+  }
+  function menuUrl(tab){
+    const url=new URL(location.href);
+    if(url.searchParams.has('employee_ids')){
+      for(const key of ['employee_ids','kind','month','return_attraction_id','return_title','return_keyword'])url.searchParams.delete(key);
+    }
+    url.searchParams.set('view',tab);
+    return url;
+  }
+  syncMenuHistory=tab=>{
+    if(tab==='rotationTest')return; // The board uses its own document.
+    const url=new URL(location.href),entry=history.state?.workspace;
+    const sameOwner=entry?.owner===owner;
+    const step=sameOwner?entry.step:(current?.step??0);
+    try{
+      if(!current){
+        const valid=(!entry||sameOwner)&&(!target(url)||target(url)===tab);
+        save(false,tab,step,valid?url:menuUrl(tab),valid?history.state:{});
+      }else if(current.tab!==tab&&target(url)!==tab){
+        // Personal and statistics links may already have pushed their destination.
+        if(!sameOwner)save(false,current.tab,step,url,history.state);
+        save(true,tab,step+1,menuUrl(tab));
+      }
+      current={tab,step:history.state?.workspace?.step??step,index:index()};
+    }catch{
+      // A restricted webview can refuse history writes. Keep in-app navigation usable.
+      current={tab,step,index:index()};
+    }
+  };
+  window.addEventListener('popstate',event=>{
+    if(!current||state.me?.id!==owner)return;
+    const entry=event.state?.workspace;
+    const url=new URL(location.href);
+    const requested=target(url)||entry?.tab;
+    const items=menuItems();
+    const allowed=items.some(([id])=>id===(requested==='statisticsDetail'?'statistics':requested))||requested==='changelog';
+    const valid=(!entry||entry.owner===owner)&&allowed;
+    const tab=valid?requested:items.find(([id])=>id!=='rotationTest')?.[0];
+    if(!tab||tab==='rotationTest')return;
+    if(valid&&tab===current.tab&&!guard){
+      current.index=index();
+      return;
+    }
+    const destination={tab,step:entry?.step??current.step,index:index()};
+    const restore=()=>{
+      current=destination;
+      if(!valid)save(false,tab,current.step,menuUrl(tab));
+      gotoTab(tab);
+    };
+    // The URL has already moved. Cancel must traverse back to the original
+    // entry without re-rendering the edited form or truncating Forward.
+    if(guard){
+      event.stopImmediatePropagation();
+      guard.destination=destination;
+      guard.restore=restore;
+      return;
+    }
+    if(dismissTopLayer()){
+      event.stopImmediatePropagation();
+      stay(destination);
+      return;
+    }
+    const leave=confirmHistoryExit();
+    if(!leave){restore();return;}
+    event.stopImmediatePropagation();
+    guard={destination,restore};
+    leave.then(approved=>{
+      const pending=guard;
+      guard=null;
+      if(pending.destination.tab===current.tab)return;
+      if(approved){pending.restore();return;}
+      stay(pending.destination);
+    });
+  },true);
+}
+
 function renderTabs() {
   if(state.me.role_code!=='ADMIN'||state.me.admin_features.includes('news'))startAnnouncementNotifications(refreshActionBadge);
   syncRotationBadge();
   const items=menuItems(),landingTab=items[0]?.[0];
   if (!state.tab || (!items.some(i=>i[0]===state.tab) && !['statisticsDetail','changelog'].includes(state.tab))) state.tab=landingTab;
+  syncMenuHistory?.(state.tab);
   syncPersonalHistory(state.tab, gotoTab);
-  const url=new URL(location.href);
-  const leavingDetail=state.tab!=='statisticsDetail'&&url.searchParams.has('employee_ids');
-  const leavingSavedTree=state.tab!=='statistics'&&state.tab!=='statisticsDetail'&&history.state?.statisticsList;
-  if(leavingDetail||leavingSavedTree){
-    history.replaceState({statisticsExit:true},'',`${url.pathname}?view=${state.tab}`);
-  }else if(history.state?.statisticsExit&&url.searchParams.get('view')!==state.tab){
-    url.searchParams.set('view',state.tab);
-    history.replaceState(history.state,'',url);
-  }
   const wishHost=document.getElementById('themeStory');
-  if(wishHost){
-    const onLandingPage=state.tab===landingTab;
-    wishHost.hidden=!onLandingPage;
-    if(onLandingPage){
-      if(state.tab==='home')app.after(wishHost);
-      else app.before(wishHost);
-      mountDailyWish(wishHost,state.me.id,{integrated:true});
-    }
-  }
+  if(wishHost)positionLandingWish(wishHost,landingTab);
   // Presentation scope only; navigation membership and permissions stay intact.
   app.dataset.view=state.tab;
   app.toggleAttribute('data-workspace-ui',!['announcements','rotationTest'].includes(state.tab));
   const tabButton=([id,name],extraClass='')=>`<button type="button" data-tab="${id}" class="${isTabActive(id)?'active':''} ${extraClass}" ${isTabActive(id)?'aria-current="page"':''} title="${esc(name)}" aria-label="${esc(name)}">${navIcon(id)}<span class="nav-label">${esc(name)}</span>${id==='announcements'?`<b class="nav-count-badge" data-announcement-badge ${(state.me.announcement_counts?.pending||0)?'':'hidden'}>${(state.me.announcement_counts?.pending||0)>99?'99+':(state.me.announcement_counts?.pending||0)}</b>`:id==='actionCenter'?`<b class="nav-count-badge" data-action-center-badge ${state.actionBadgeTotal?'':'hidden'}>${state.actionBadgeTotal>99?'99+':state.actionBadgeTotal}</b>`:''}</button>`;
-  const grouped=groupedMenu(items);
+  const workspace=state.tab!=='rotationTest'&&!state.me.rotation_temporary;
+  const grouped=sidebarMenu(items,workspace);
+  tabs.toggleAttribute('data-grouped-nav',workspace);
   const desktopPin=grouped.pin?`<div class="nav-pin">${tabButton(grouped.pin)}</div>`:'';
   const desktopGroups=grouped.groups.map(group=>{
     const active=group.items.some(([id])=>isTabActive(id));
@@ -446,11 +596,14 @@ function renderTabs() {
   const overflowActive=overflow.some(([id])=>id===state.tab);
   const mobileTab=([id,name])=>tabButton([id,name]).replace(`<span class="nav-label">${esc(name)}</span>`,`<span class="nav-label">${esc(MOBILE_SHORT_LABELS[name]||name)}</span>`);
   const previousNavScroll=tabs.querySelector('.nav-scroll')?.scrollTop||0;
-  tabs.innerHTML=`<div class="tabs-desktop">${desktopPin}<div class="nav-scroll">${desktopGroups}</div>${desktopFooter}</div><div class="tabs-mobile has-overflow">${primary.map(mobileTab).join('')}<button type="button" data-open-more class="${overflowActive?'active':''}" aria-label="打开更多功能" title="更多">${navIcon('more')}<span class="nav-label">更多</span></button></div><div class="mobile-more-drawer" hidden><div class="mobile-more-drawer-panel" role="dialog" aria-modal="true" aria-label="更多功能"><header><strong>更多功能</strong><button type="button" class="secondary" data-close-more>关闭</button></header>${mobileIdentityCard()}${overflow.length?`<div class="mobile-more-menu" role="group" aria-label="更多功能">${overflow.map(item=>tabButton(item,'mobile-more-item')).join('')}</div>`:''}${aboutButton('secondary mobile-more-item nav-about')}<button type="button" class="secondary mobile-logout" data-mobile-logout>退出登录</button></div></div>`;
+  const mobileAbout=aboutButton('secondary mobile-more-item nav-about');
+  const drawerContent=workspace?drawerGroups(overflow,tabButton,mobileAbout):overflow.map(item=>tabButton(item,'mobile-more-item')).join('');
+  const moreMenu=`<div class="mobile-more-menu" role="group" aria-label="更多功能">${drawerContent}</div>`;
+  tabs.innerHTML=`<div class="tabs-desktop">${desktopPin}<div class="nav-scroll">${desktopGroups}</div>${desktopFooter}</div><div class="tabs-mobile has-overflow">${primary.map(mobileTab).join('')}<button type="button" data-open-more class="${overflowActive?'active':''}" aria-label="打开更多功能" title="更多">${navIcon('more')}<span class="nav-label">更多</span></button></div><div class="mobile-more-drawer" hidden><div class="mobile-more-drawer-panel" role="dialog" aria-modal="true" aria-label="更多功能"><header><strong>更多功能</strong><button type="button" class="secondary" data-close-more>关闭</button></header>${mobileIdentityCard()}${moreMenu}${workspace?'':mobileAbout}<button type="button" class="secondary mobile-logout" data-mobile-logout>退出登录</button></div></div>`;
   const nextNavScroll=tabs.querySelector('.nav-scroll');
   if(nextNavScroll&&previousNavScroll)nextNavScroll.scrollTop=previousNavScroll;
   document.body.classList.add('has-nav');
-  renderPageHeading(items);
+  renderPageHeading(grouped);
   const drawer=tabs.querySelector('.mobile-more-drawer');
   let drawerLayer=null;
   const closeDrawer=()=>{drawerLayer?.close();};

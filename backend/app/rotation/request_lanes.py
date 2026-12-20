@@ -65,6 +65,8 @@ def request_lane(path, method):
     surface, _, action = path.partition('/rotation-')[2].partition('/')
     if action == 'stream':
         return None  # Only the short authentication checks need a slot.
+    if action == 'analytics' and method == 'POST':
+        return 'history'
     if method not in ('GET', 'HEAD'):
         return 'confirm' if action in ('act', 'me/act') else 'administration'
     if action == 'confirmation' or (surface == 'board' and action == 'me'):
@@ -75,7 +77,7 @@ def request_lane(path, method):
         return 'display'
     if action == 'todo-count':
         return 'badge'
-    if action.startswith('records/') or action in ('log', 'person', 'person-insights', 'record-people'):
+    if action.startswith('records/') or action in ('log', 'person', 'person-insights', 'record-people', 'review'):
         return 'history'
     return 'administration'
 

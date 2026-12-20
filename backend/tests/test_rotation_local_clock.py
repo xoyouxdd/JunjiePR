@@ -331,7 +331,9 @@ def other_data(db, aid):
     from app.database.connection import Base
     from app.rotation.namespace import FORMAL_OPERATION_ARCHIVE
     out = {}
-    scoped = {getattr(F, name).__table__.name for name in ['RotationDay', 'RotationEvent', 'RotationSegment', 'RotationDuty', 'RotationNotice', 'RotationSnapshot']}
+    scoped = {getattr(F, name).__table__.name for name in [
+        'RotationDay', 'RotationEvent', 'RotationSegment', 'RotationDuty', 'RotationNotice',
+        'RotationSnapshot', 'RotationCapacitySample', 'RotationAnalysisDay']}
     scoped.add(FORMAL_OPERATION_ARCHIVE.name)
     for table in Base.metadata.sorted_tables:
         rows = db.execute(table.select()).mappings().all()
@@ -357,6 +359,11 @@ def test_restart_is_scoped_restores_initial_and_requires_two_confirmations(manag
         aid = db.query(F.RotationConfig).one().attraction_id
         if not db.query(F.RotationDay).filter_by(work_date='2026-11-04').first():
             db.add(F.RotationDay(attraction_id=aid, work_date='2026-11-04', status='ended', state_json='{"history":true}', version=1)); db.commit()
+        # Exercise both sides of the scope check, even when the background worker is idle.
+        for date in (DAY, '2026-11-03'):
+            db.add(F.RotationCapacitySample(attraction_id=aid, work_date=date, bucket=89, minute=445, detail_json='{}'))
+            db.add(F.RotationAnalysisDay(attraction_id=aid, work_date=date, signature='before-restart', payload='{}'))
+        db.commit()
         before = other_data(db, aid)
         prior = json.loads(db.query(F.RotationDay).filter_by(work_date=DAY).one().state_json)
     invalid = manager.post('/__local/rotation-clock', json={'action': 'restart', 'confirm_date': DAY})
@@ -366,6 +373,8 @@ def test_restart_is_scoped_restores_initial_and_requires_two_confirmations(manag
     clock(manager, 'restart', restart_token=preview['restart_token'], confirm_date=DAY)
     with SessionLocal() as db:
         assert other_data(db, aid) == before
+        assert not db.query(F.RotationCapacitySample).filter_by(attraction_id=aid, work_date=DAY, bucket=89).count()
+        assert not db.query(F.RotationAnalysisDay).filter_by(attraction_id=aid, work_date=DAY).count()
         after = json.loads(db.query(F.RotationDay).filter_by(work_date=DAY).one().state_json)
         assert after['initialDraft'] == prior['initialDraft']
         assert after['confirmationEpoch'] != prior['confirmationEpoch']

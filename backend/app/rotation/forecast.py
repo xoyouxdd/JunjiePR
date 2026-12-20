@@ -528,7 +528,7 @@ def rest_to_meal_source(p, now):
 
 
 def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, automatic=False, *,
-         scheduled_absence=None, manual_away=None):
+         scheduled_absence=None, manual_away=None, confirmed=False):
     if destination not in POOLS:
         raise ActionError('人员池不正确')
     p = eng.person(pid)
@@ -564,6 +564,19 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
                         and now < p['start'] and destination in ('pending', 'rest', 'meal'))
     if start_with_shift and destination == 'rest' and p['start'] == RELIEF_SHIFT and remaining is None:
         duration = MORNING_REST_END - RELIEF_SHIFT
+    departure = (p.get('lastDeparture') or {}) if p['state'] in WAITING_TO_REST else {}
+    if not isinstance(departure, dict):
+        departure = {}
+    origin = 'automatic' if automatic or actor == 'system' else 'adjustment'
+    if confirmed:
+        origin = 'confirmation'
+    elif p.get('exception') and getattr(actor, 'kind', None) == 'member':
+        origin = 'self_recovery'
+    transition = {'version': 1, 'from': p['state'], 'fromLine': p.get('line') or departure.get('line'),
+                  'fromPost': departure.get('post'),
+                  'origin': origin,
+                  'downAt': p.get('walkbackSince') if p['state'] in WAITING_TO_REST else None,
+                  'previousReadyAt': p.get('readyAt'), 'shift': [p['start'], p['end']]}
     old_exception = p.pop('exception', None)
     if scheduled_absence is not None:
         retain_exception_report(eng, p, old_exception)
@@ -593,7 +606,8 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
                      else manual_away or {'reason': '出圈', 'until': None})
     elif destination == 'other':
         p['manualPaused'] = True
-    detail = {'pool': destination, 'remaining': remaining}
+    transition.update(readyAt=p.get('readyAt'), breakStart=p.get('breakStart'))
+    detail = {'pool': destination, 'remaining': remaining, 'observation': transition}
     if scheduled_absence is not None:
         detail['away'] = deepcopy(p['away'])
     else:
@@ -615,8 +629,12 @@ def clear_completed_seven_badges(target, relief):
 
 
 def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_key=None, *, base=None, task_at=None):
+    from app.rotation.observations import observe_route
     line = eng.line(assignment['line'])
     change = prepare_change(line, assignment, moves, now if task_at is None else task_at)
+    observation = observe_route(eng, p, assignment, now,
+                                'manual' if manual else 'batch' if base is not None else 'confirmed',
+                                line=line, participating=len(change.participants))
     base = now if base is None else base
     # A preceding move may have a future start. Preserve nonnegative segments.
     stamp = max(base, *(eng.P[m['pid']].get('lineStart') or 0 for m in moves))
@@ -641,11 +659,20 @@ def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_ke
     filled_opening = settle_openings(line, moves, source_key)
     evidence = p.pop('exception', None)
     resolve_exception_report(eng, p, evidence, now)
-    detail = {'purpose': assignment['kind'], 'moves': moves, 'timeout': evidence, 'effectiveAt': stamp}
+    detail = {'purpose': assignment['kind'], 'moves': moves, 'timeout': evidence, 'effectiveAt': stamp,
+              'observation': observation}
     if completion:
         detail.update(push7_execution=completion, target=assignment['target'])
     if manual:
         detail['update_sort_time'] = bool(assignment.get('update_sort_time') and not filled_opening)
+        # The source was already vacated, and a reciprocal swap applied, before
+        # execute_moves. Preserve both legs for review without executing them again.
+        if assignment.get('sourceKey'):
+            detail['fromLine'] = assignment['sourceLine']
+            detail['moves'] = [{**moves[0], 'from': assignment['sourceKey']}, *moves[1:]]
+            if assignment.get('exchangedPid'):
+                detail['moves'].append({'pid': assignment['exchangedPid'], 'from': moves[0]['to'],
+                                        'to': assignment['sourceKey']})
     post_name = None
     if manual:
         target_key = next((move['to'] for move in moves if move['pid'] == p['pid']), None)
@@ -1252,6 +1279,8 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                     save_boarding_deadline(p, now + BOARDING_TIMEOUT_MINUTES)
             expires = deadline(eng, p, now)
             if assignment and now + EPS >= assignment.get('notBefore', 0) and now + EPS >= expires:
+                from app.rotation.observations import observe_route
+                observation = observe_route(eng, p, assignment, now, 'timeout')
                 # Preserve the entry post as it stood at timeout; later line edits may rename or remove it.
                 try:
                     line = eng.line(assignment['line'])
@@ -1270,7 +1299,8 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                     'pid': p['pid'], 'name': p['name'], 'at': now,
                     'line': p['exception']['assignment']['line'], 'status': 'pending',
                 })
-                eng.h.log('forecast_timeout', 'system', p['pid'], assignment['line'], entry_name, p['exception'])
+                eng.h.log('forecast_timeout', 'system', p['pid'], assignment['line'], entry_name,
+                          {**p['exception'], 'observation': observation})
         if timed_out:
             plan(eng, now)
     return initialized or before != json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
@@ -1465,6 +1495,9 @@ def manual_place(eng, pid, lid, i, mode, now, actor, *, update_sort_time=False, 
             assignment.update(kind='push7', target=target['pid'])
     before_heads = head_occupants(eng, now)
     source_key = source_line['posts'][source_i]['key'] if source_line is not None else None
+    if source_line is not None:
+        assignment.update(sourceLine=source_line['id'], sourceKey=source_key,
+                          exchangedPid=original if exchange else None)
     continuous_start = p.get('continuousStart') if p.get('state') == 'onpost' else None
     cancel_active_absences(eng, p, now, actor)
     remove(eng, p, now)

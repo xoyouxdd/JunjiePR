@@ -39,17 +39,25 @@ try{
   await page.locator('[data-category=岗位操作][aria-pressed=true]').waitFor();
   const selectedCircle=await page.locator('[data-circle][aria-pressed=true]').getAttribute('data-circle');
   const result=page.getByRole('button',{name:'查找演示 '+engine+' 1',exact:true});
-  await result.evaluate(button=>button.scrollIntoView({block:'center'}));
-  const beforeScroll=await page.evaluate(()=>window.scrollY);
-  const beforeOffset=await result.evaluate(button=>button.getBoundingClientRect().top);
-  assert(beforeScroll>0);
+  // Browser actionability checks can scroll the result again before the click.
+  await result.evaluate(button=>{
+    button.scrollIntoView({block:'center',behavior:'instant'});
+    button.addEventListener('click',()=>{
+      window.learningOpenPosition={scroll:window.scrollY,offset:button.getBoundingClientRect().top};
+    },{capture:true,once:true});
+  });
   await result.click();
+  const {scroll:beforeScroll,offset:beforeOffset}=await page.evaluate(()=>window.learningOpenPosition);
+  assert(beforeScroll>0);
   await page.locator('.learning-detail-heading h2').waitFor();
   await page.locator('[data-learning-back]').click();
   await result.waitFor();
   assert.equal(await page.locator('[data-circle][aria-pressed=true]').getAttribute('data-circle'),selectedCircle);
   assert.equal(await page.locator('[data-category=岗位操作]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.learning-search [name=keyword]').inputValue(),'查找演示 '+engine);
+  await page.waitForFunction(({button,offset,scroll})=>
+    Math.abs(button.getBoundingClientRect().top-offset)<2 && Math.abs(window.scrollY-scroll)<2,
+    {button:await result.elementHandle(),offset:beforeOffset,scroll:beforeScroll});
   assert(Math.abs(await result.evaluate(button=>button.getBoundingClientRect().top)-beforeOffset)<2);
   assert(Math.abs(await page.evaluate(()=>window.scrollY)-beforeScroll)<2);
   await page.locator('[data-learning-clear-search]').click();
@@ -164,6 +172,29 @@ try{
   assert.equal(await history.getAttribute('open'),null);
   await history.locator('summary').click();
   await history.getByText('由接任负责人确认的版本。',{exact:true}).waitFor();
+  // A later publication must not hide the preceding queue or allow stale approval.
+  const revisionsUrl=base+'/api/learning/'+supervisorShare.id+'/revisions';
+  await login('TATEST01');
+  for(let i=0;i<11;i++){
+   const response=await context.request.post(revisionsUrl,{data:{title:'待核对稿 '+i,body:'待核对',summary:'核对',expected_version:2}});
+   assert(response.ok(),await response.text());
+  }
+  await login('GSMTEST01');
+  for(let i=0;i<9;i++){
+   const response=await context.request.post(revisionsUrl,{data:{title:'发布版 '+i,body:'发布内容',summary:'更新',expected_version:2+i}});
+   assert(response.ok(),await response.text());
+  }
+  await page.setViewportSize({width:320,height:900});
+  await page.locator('[data-learning-revisions="'+supervisorShare.id+'"]').click();
+  await page.locator('[data-revision-page="pending"][data-page="2"]').click();
+  await page.locator('.learning-review-item summary').getByText('待核对稿 0',{exact:true}).waitFor();
+  assert(await page.locator('[data-review-approve]').isDisabled());
+  assert(await page.locator('[data-review-reject]').isEnabled());
+  await history.locator('summary').click();
+  await history.locator('[data-revision-page="history"][data-page="2"]').click();
+  await history.locator('[data-revision-page="history"][data-page="1"]').waitFor();
+  assert.equal(await page.locator('.learning-review-item').count(),1);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(errors,[]);await browser.close();browser=null;console.log(engine+': publishing, owner approval, supervisor-to-GSM handover, cross-circle access and PDF reading passed');
  }
 }finally{if(browser)await browser.close();if(server){server.kill();await new Promise(r=>server.once('exit',r));}}

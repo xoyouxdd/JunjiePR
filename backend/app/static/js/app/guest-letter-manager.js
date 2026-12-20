@@ -257,31 +257,45 @@ export async function renderGuestLetterManage() {
   }
 
   async function paintWarehouse(serial) {
-    const [stock, letters, drawn] = await Promise.all([
-      api(`${base}/stock`), api(`${base}/letters?page=${lettersPage}&page_size=20`), api(`${base}/ledger?status=drawn&page_size=10`),
+    const [letters, drawn] = await Promise.all([
+      api(`${base}/letters?waiting_only=true&page=${lettersPage}&page_size=20`, {cache:'no-store'}),
+      api(`${base}/ledger?status=drawn&page_size=10`),
     ]);
     if (!alive() || serial !== requestSerial) return;
+    lettersPage = letters.page;
+    const stock = letters.stock;
+    const available = Math.max(0, Number(stock.available_stock));
+    const waitingTotal = Number(letters.waiting_total);
+    const shortage = Math.max(0, waitingTotal - available);
+    const reminder = waitingTotal ? `<section class="guest-card" data-guest-restock-reminder>
+      <div class="guest-card-head"><h3>${available?'有待补发的抽奖资格':'奖池待补货'}</h3>
+        <span class="badge warn">${letters.total} 封 · ${waitingTotal} 份</span></div>
+      <p role="status">最长已等 ${letters.oldest_days} 天，当前可用 ${available} 份。${shortage?`按待补发数量还差 ${shortage} 份。`:'库存已足够，请按封补发。'}</p>
+      <div class="actions">${available?'<button type="button" class="primary" data-guest-jump="release">查看待补发来信</button>':''}
+      ${shortage?'<button type="button" class="secondary" data-guest-jump="stock">登记补货</button>':''}</div>
+    </section>` : '';
     const pending = draft.stockPending;
     const prizeNames = stock.items || [];
     const letterRows = (letters.items || []).map(letter => {
       const waiting = letter.waiting_count;
-      return `<div class="guest-admin-row"><div><strong>${esc(letter.title)}</strong><p class="field-hint">${esc(guestStamp(letter.published_at))}${waiting != null ? `　${esc(waiting)} 份待补货` : ''}</p></div>
-      ${waiting === 0 ? '' : `<button type="button" class="secondary" data-guest-release="${esc(letter.id)}" ${!stock.available_stock ? 'disabled' : ''}>按封补发</button>`}</div>`;
+      return `<div class="guest-admin-row"><div><strong>${esc(letter.title)}</strong><p class="field-hint">${esc(guestStamp(letter.published_at))} · 已等 ${letter.waiting_days} 天 · 待补发 ${waiting} 份</p></div>
+      <button type="button" class="secondary" data-guest-release="${esc(letter.id)}" ${!available ? 'disabled' : ''}>按封补发</button></div>`;
     }).join('');
     host.innerHTML = `<div class="guest-stack">
+      ${reminder}
       <section class="guest-card" aria-label="领取码核销"><div class="guest-card-head"><h3>领取码核销</h3></div><p class="field-hint">核对领取人和奖品，交付实物后确认出库。</p>
         <form class="guest-input-action" data-guest-verify><label>员工出示的领取码<input name="code" value="${esc(verifiedCode)}" autocapitalize="characters" autocomplete="off" maxlength="18" placeholder="输入 8 位领取码" required></label><button type="submit" class="primary">核验领取码</button></form>
         <div data-guest-verification aria-live="polite">${verificationMarkup(matched)}</div>
       </section>
       <section class="guest-card" aria-label="感谢信奖池"><div class="guest-card-head"><h3>感谢信奖池</h3><span class="badge">可发 ${esc(stock.available_stock || 0)} 份</span></div>
-        ${prizeNames.length ? `<div class="guest-stack">${prizeNames.map(prize => `<div class="guest-admin-row"><strong>${esc(prize.name)}</strong><small>在库 ${esc(prize.on_hand)}　已预留 ${esc(prize.reserved)}　可用 ${esc(prize.available)}</small></div>`).join('')}</div>` : '<p class="empty">奖池暂无库存</p>'}
-        ${stock.held_qualifications ? `<p class="field-hint">已有 ${esc(stock.held_qualifications)} 份资格待抽奖。</p>` : ''}
+        ${prizeNames.length ? `<div class="guest-stack">${prizeNames.map(prize => `<div class="guest-admin-row"><strong>${esc(prize.name)}</strong><small>在库 ${esc(prize.on_hand)}　已抽中待领取 ${esc(prize.reserved)}　未抽中 ${esc(prize.available)}</small></div>`).join('')}</div>` : '<p class="empty">奖池暂无库存</p>'}
+        ${stock.held_qualifications ? `<p class="field-hint">未抽中的奖品中，已有 ${esc(stock.held_qualifications)} 份留给待抽奖员工，可新发 ${available} 份资格。</p>` : ''}
         <form class="guest-form-grid" data-guest-restock><label>奖品名称<input name="name" value="${esc(pending?.name || '')}" list="guest-prize-names" maxlength="100" ${pending ? 'readonly' : ''} required></label>
           <datalist id="guest-prize-names">${prizeNames.map(prize => `<option value="${esc(prize.name)}"></option>`).join('')}</datalist>
           <label>补货数量<input name="quantity" value="${esc(pending?.quantity || '')}" type="number" min="1" max="10000" step="1" ${pending ? 'readonly' : ''} required></label>
           <div class="actions"><button type="submit" class="primary">${pending ? '核对补货结果' : '确认补货'}</button></div></form>
       </section>
-      <section class="guest-card" aria-label="待补货资格"><h3>按封补发抽奖资格</h3><p class="field-hint">补货后从原来信发放。</p><div class="guest-stack">${letterRows || '<p class="empty">暂无待处理来信</p>'}</div>${guestPager(letters, 'data-guest-letter-admin-page')}</section>
+      <section class="guest-card" aria-label="待补货资格"><h3 tabindex="-1" data-guest-release-heading>按封补发抽奖资格</h3><p class="field-hint">按等待时间从长到短排列。补货后需手动补发，提交时会重新核对在职资格与可用库存。</p><div class="guest-stack">${letterRows || '<p class="empty">暂无待补发来信</p>'}</div>${guestPager(letters, 'data-guest-letter-admin-page')}</section>
       <section class="guest-card" aria-label="已抽中待领取"><div class="guest-card-head"><h3>已抽中待领取</h3><button class="secondary" type="button" data-guest-show-drawn>全部待领取</button></div>${managerRows(drawn.items || [])}</section>
     </div>`;
   }
@@ -389,15 +403,21 @@ export async function renderGuestLetterManage() {
       if (!payload.name || !Number.isInteger(payload.quantity) || payload.quantity < 1) { toast('请填写奖品名称和有效数量', true); return; }
       void warehouseWrite(form.querySelector('[type="submit"]'), async () => {
         draft.stockPending = payload;
+        let saved = false;
         try {
           await api(`${base}/stock`, json('POST', payload));
           draft.stockPending = null;
+          saved = true;
+          lettersPage = 1;
           if (alive()) toast('补货已登记');
         } catch (error) {
           if (error.status) draft.stockPending = null;
           failure(error);
         }
         if (alive()) await show();
+        if (saved && alive() && host.querySelector('[data-guest-restock-reminder]')) {
+          host.querySelector('[data-guest-release-heading]')?.focus();
+        }
       });
     }
   });
@@ -406,6 +426,12 @@ export async function renderGuestLetterManage() {
     const button = event.target.closest('button');
     if (!button || !host.contains(button) || writeBusy) return;
     const data = button.dataset;
+    if (data.guestJump) {
+      const target = host.querySelector(data.guestJump==='release'?'[data-guest-release-heading]':'[data-guest-restock] [name=name]');
+      target?.focus({preventScroll:true});
+      target?.scrollIntoView({block:'center'});
+      return;
+    }
     if ('guestAdminRetry' in data) { void show(); return; }
     if ('guestPublishRetry' in data && draft.pending) { void sendPublication(draft.pending); return; }
     if ('guestContinue' in data) { publishResult = null; paintPublish(); return; }

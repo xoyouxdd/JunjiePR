@@ -16,7 +16,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.json_digest import json_digest
-from app.hr_monthly_report import require_report, report_data, TEMPLATES, TEMPLATE_DESCRIPTIONS, SECTIONS
+from app.hr_monthly_report import require_report, report_data, report_difference, TEMPLATES, TEMPLATE_DESCRIPTIONS, SECTIONS
+from app.services.month_close_review import settlement_dates, settlement_review
 from app.hr_monthly_pptx import build_pptx, TEMPLATE_VERSION
 from app.hr_monthly_layouts import export_report
 from app.hr_monthly_brief import brief_pages, build_brief
@@ -106,7 +107,8 @@ def preview(month: str, attraction_id: int | None = None, trend_months: int = Qu
     config = ReportOptions(month=month, attraction_id=attraction_id, trend_months=trend_months, archive_version=archive_version)
     with read_transaction(db):
         data = report_for_config(db, config, set(SECTIONS))
-    return {"report": data, "digest": digest(data)}
+        review = archive_review(db, config, data)
+    return {"report": data, "digest": digest(data), "archive_review": review}
 
 
 def report_selection(config):
@@ -167,6 +169,39 @@ def archive_scope(db, config):
     return db.query(HRMonthlyReportArchive).filter_by(month=config.month, scope_key=str(config.attraction_id or 0))
 
 
+def archive_review(db, config, data, versions=None):
+    # Live status stays outside the immutable report, slide plan and export digest.
+    version = data["archive_version"]
+    if not version:
+        return None
+    if versions is None:
+        versions = archive_versions(db, config)
+    saved = next(row.archived_at for row in versions if row.version == version)
+    names = {r["id"]: r["name"] for r in data["circles"]}
+    affected = settlement_review(settlement_dates(db, config.month), names, saved)
+    return {"latest": versions[0].version, "saved_at": saved.isoformat(timespec="seconds"),
+            "open": [names[r["id"]] for r in affected if not r["closed"]],
+            "resealed": [names[r["id"]] for r in affected if r["closed"]]}
+
+
+def archive_versions(db, config):
+    return archive_scope(db, config).with_entities(
+        HRMonthlyReportArchive.version, HRMonthlyReportArchive.archived_at
+    ).order_by(HRMonthlyReportArchive.version.desc()).all()
+
+
+@router.get("/hr-monthly-reports/compare")
+def compare_archive(month: str, archive_version: int = Query(..., ge=1),
+                    attraction_id: int | None = Query(None, ge=1),
+                    db: Session = Depends(get_db), user: V2User = Depends(current_user)):
+    require_report(user)
+    config = ReportOptions(month=month, attraction_id=attraction_id, archive_version=archive_version)
+    with read_transaction(db):
+        archived = report_for_config(db, config, set())
+        live = report_data(db, month, attraction_id, with_trend=False, attendance_change=False)
+        return report_difference(archived, live)
+
+
 def report_for_config(db, config, sections, *, legacy=False):
     archive = None
     if config.archive_version != 0:
@@ -198,11 +233,12 @@ def plan(config: ReportOptions, db: Session = Depends(get_db), user: V2User = De
     with read_transaction(db):
         # The detail view and the slide plan both come from this SQLite snapshot.
         data = report_for_config(db, config, sections, legacy=config.mode == "detail")
-        versions = archive_scope(db, config).with_entities(HRMonthlyReportArchive.version).order_by(HRMonthlyReportArchive.version.desc()).all()
+        versions = archive_versions(db, config)
+        review = archive_review(db, config, data, versions)
     removed = sorted(set(config.excellent_ids) - eligible_nominees(data)) if config.mode == "detail" else []
     safe_config = config.model_copy(update={"excellent_ids": [eid for eid in config.excellent_ids if eid not in removed]})
     result = {"archives": [row.version for row in versions], "archive_version": data["archive_version"],
-              "data_cutoff": data["data_cutoff"], "removed_nominees": removed}
+              "data_cutoff": data["data_cutoff"], "removed_nominees": removed, "archive_review": review}
     if config.mode == "detail":
         result["report"] = data
     try:

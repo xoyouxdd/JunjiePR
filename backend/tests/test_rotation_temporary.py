@@ -195,6 +195,8 @@ def test_scoped_login_and_every_non_rotation_function_is_denied():
         ok(c.get('/api/rotation-board/me'))
         for method,url in [('GET','/api/options'),('GET','/api/action-center'),('GET','/api/hr/employees'),
             ('GET','/api/rotation-board/board'),('GET','/api/rotation-board/whoami'),
+            ('GET','/api/rotation-board/review?date='+date.today().isoformat()),
+            ('POST','/api/rotation-board/analytics'),
             ('GET','/api/rotation-board/log?date='+date.today().isoformat()),('GET','/api/rotation-board/config'),
             ('POST','/api/recognitions'),('POST','/api/password'),('POST','/api/rotation-board/act')]:
             assert c.request(method,url,json={} if method=='POST' else None).status_code==403,url

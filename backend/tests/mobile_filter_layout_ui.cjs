@@ -51,6 +51,7 @@ async function main(){
           await module[spec.render]();
         },{spec,circles});
         const form=page.locator(spec.form);
+        if(spec.module==='statistics')await form.locator('.issuer-filters summary').click();
         if(spec.role==='HR_CIRCLE'){
           assert.equal(await form.locator('[name=attraction_id] option').count(),1);
           assert.deepEqual(await form.locator('[name=population] option').evaluateAll(xs=>xs.map(x=>x.value)),['frontline']);

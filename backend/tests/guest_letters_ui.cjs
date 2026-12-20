@@ -166,6 +166,25 @@ async function main() {
     }
 
     await manager.page.locator('[data-guest-manage-tab="warehouse"]').click();
+    const reminder=manager.page.locator('[data-guest-restock-reminder]');
+    await reminder.getByText(/还差 1 份/).waitFor();
+    await manager.page.getByText(/已抽中待领取 1/).waitFor();
+    assert(await manager.page.locator('[data-guest-release]').isDisabled());
+    await manager.page.setViewportSize({width:320,height:850});
+    assert(await manager.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await reminder.locator('[data-guest-jump="stock"]').click();
+    await stockForm.locator('[name="name"]').fill('浏览器测试补货');
+    await stockForm.locator('[name="quantity"]').fill('1');
+    await changeThroughUI(manager.page,'POST','/admin/stock',()=>stockForm.locator('button[type="submit"]').click());
+    await reminder.getByText(/库存已足够/).waitFor();
+    await reminder.locator('[data-guest-jump="release"]').click();
+    const sent=await changeThroughUI(manager.page,'POST',`/admin/letters/${publication.id}/release`,
+      ()=>manager.page.locator('[data-guest-release]').click());
+    assert.equal(sent.released,1);
+    await manager.page.getByText('暂无待补发来信').waitFor();
+    await manager.page.getByText(/已有 1 份留给待抽奖员工，可新发 0 份资格/).waitFor();
+    assert.equal(await reminder.count(),0);
+    await manager.page.setViewportSize({width:1280,height:850});
     const verify = manager.page.locator('[data-guest-verify]');
     await verify.locator('[name="code"]').fill(code.code);
     await changeThroughUI(manager.page, 'POST', '/admin/verify', () => verify.locator('button[type="submit"]').click());

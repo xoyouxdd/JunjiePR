@@ -207,6 +207,7 @@ def confirmation_metrics(app):
     return measured
 
 
-import uvicorn
-uvicorn.run(confirmation_metrics(app) if os.environ.get('FZ_ROTATION_CONFIRM_BENCHMARK') else app,
-            host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')
+if __name__ == '__main__':
+    import uvicorn
+    uvicorn.run(confirmation_metrics(app) if os.environ.get('FZ_ROTATION_CONFIRM_BENCHMARK') else app,
+                host='127.0.0.1', port=int(sys.argv[1]), log_level='warning')

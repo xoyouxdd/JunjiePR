@@ -578,6 +578,15 @@ function acceptLiveData(data) {
     const changed=JSON.stringify(me.capabilities)!==JSON.stringify(data.capabilities);
     Object.assign(me,data.identity||{},{capabilities:data.capabilities});
     if(changed){
+      if(!me.capabilities.can_records&&typeof rotationReview!=='undefined')rotationReview.revoke();
+      if(!me.capabilities.can_records&&typeof rotationAnalytics!=='undefined'){
+        rotationAnalytics.revoke();
+        rotationAnalytics.layout(false);
+      }
+      if(!me.capabilities.can_records&&tab==='records'){
+        if(typeof leaveRotationRecords==='function')leaveRotationRecords();
+        tab='board';
+      }
       if(tab==='week'&&!me.capabilities.can_maintain_week){
         clearInterval(weekUI.timer);weekUI.load++;weekUI.token='';weekUI.edits.clear();weekUI.doc=null;
         $app.replaceChildren();

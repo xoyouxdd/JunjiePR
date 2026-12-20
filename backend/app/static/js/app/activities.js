@@ -10,6 +10,8 @@ import { signActivityAward, viewActivityReceipt } from './activity-signature.js'
 import { gotoTab } from './navigation.js';
 import { backPersonal, personalEntry, pushPersonal, updatePersonal } from './personal-history.js';
 import { loadUiLibrary } from './ui-libraries.js';
+import { clearanceEditor } from './clearance-editor.js';
+import { clearanceCard, mountClearance, refreshClearance, tickClearance } from './activity-clearance.js';
 
 const labels={draft:'草稿',published:'已发布',completed:'已结案',cancelled:'已取消',open:'开放',settled:'已开奖 / 成交',unsold:'流拍',pending:'待开奖',ready:'待领取',claimed:'旧核销（无签名）',issued:'已发放，待签收',disputed:'签收异常',signed:'已签收',refunded:'已退款',expired:'逾期关闭',defaulted:'竞拍违约'};
 const stamp=value=>String(value||'').replace('T',' ').slice(0,16);
@@ -135,6 +137,7 @@ function lotFields(kind,ichiban=false,lot=null,eventEnd=null,auctionDates=null){
 }
 
 async function activityDialog(templateKey,draft=null){
+  if(templateKey==='clearance')return clearanceEditor(draft);
   const ichiban=templateKey==='ichiban';
   const auction=templateKey==='auction';
   const requestKey=key();
@@ -272,6 +275,7 @@ export async function renderActivities(){
   let focusedEvent=destination?.eventId||null,displayedEvent=null,returnToPending=tracked && saved.parent==='activities' && saved.screen==='activityDetail';
   let revealDestination=Boolean(destination);
   const details=new Map(),recordViews=new Map(),opened=new Set(tracked?saved.opened:[]),detailLoads=new Map();
+  const clearanceViews=new Map();
   if(focusedEvent)opened.add(focusedEvent);
   const pager=(current,total,size,kind,id='')=>{const pages=Math.max(1,Math.ceil(total/size));return `<nav class="activity-pagination" aria-label="${kind==='list'?'活动':'核销记录'}分页"><button type="button" class="secondary" data-page-kind="${kind}" data-page-event="${id}" data-page="${current-1}" ${current<=1?'disabled':''}>上一页</button><span>${current} / ${pages} · ${total}${kind==='list'?'场':'条'}</span><button type="button" class="secondary" data-page-kind="${kind}" data-page-event="${id}" data-page="${current+1}" ${current>=pages?'disabled':''}>下一页</button></nav>`;};
   const active=()=>request.isCurrent()&&host.isConnected;
@@ -355,7 +359,7 @@ export async function renderActivities(){
     const events=data.items;
     host.innerHTML=`${backLink()}<section class="panel activity-heading"><header class="activity-heading-top"><div><h2>${focusedEvent?'活动详情':'活动中心'}</h2>${data.can_create||data.can_manage?`<button type="button" class="activity-text-link" data-filter="manage" aria-pressed="${filter==='manage'}">管理活动</button>`:''}</div><button type="button" class="activity-text-link" data-my-records>我的记录 ›</button></header><div class="activity-wallet">${walletMarkup(funds)}</div></section>
       <div class="activity-toolbar"><nav class="activity-tabs" aria-label="活动筛选">${[['all','全部活动'],['mine','我的活动'],['sign',signatureMarkup(data.pending_signatures||0)]].map(([id,name])=>`<button type="button" data-filter="${id}" aria-pressed="${filter===id}">${name}</button>`).join('')}</nav><button type="button" class="activity-refresh" data-refresh aria-label="刷新" title="刷新活动"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.4 7M20 4v6h-6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-      ${filter==='manage'?`<div class="activity-manage-bar"><span>活动管理</span>${data.can_create?'<div class="activity-create-actions"><button type="button" class="secondary" data-create="ichiban">使用一番赏模板</button><button type="button" class="secondary" data-create="auction">使用拍卖模板</button><button type="button" class="primary" data-create>创建活动</button></div>':''}</div>`:''}
+      ${filter==='manage'?`<div class="activity-manage-bar"><span>活动管理</span>${data.can_create?'<div class="activity-create-actions"><button type="button" class="secondary" data-create="ichiban">使用一番赏模板</button><button type="button" class="secondary" data-create="auction">使用拍卖模板</button><button type="button" class="secondary" data-create="clearance">大清仓竞拍</button><button type="button" class="primary" data-create>创建活动</button></div>':''}</div>`:''}
       <div class="activity-events">${events.map(event=>eventMarkup(details.get(event.id)||event,funds,opened.has(event.id))).join('')||'<section class="panel empty">暂无符合条件的活动</section>'}</div>${!focusedEvent&&data.total>data.page_size?pager(page,data.total,data.page_size,'list'):''}`;
     bindBack();
     host.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{focusedEvent=null;returnToPending=false;filter=b.dataset.filter;page=1;opened.clear();load();});
@@ -418,6 +422,7 @@ export async function renderActivities(){
     bindRecordControls(root);
   }
   function eventMarkup(event,funds,open){
+    if(event.template_key==='clearance')return clearanceCard(event,open);
     const circles=esc(circleLabel(event.circle_ids)||'全员');
     const status=labels[event.state];
     const ichiban=event.template_key==='ichiban';
@@ -465,7 +470,7 @@ export async function renderActivities(){
   async function loadDetail(id){
     const generation=sequence,token={};detailLoads.set(id,token);
     const history=filter==='mine'||filter==='sign'||focusedEvent===id;
-    try{const event=await api(`/api/activities/${id}${history?'?history=true':''}`);if(!active()||generation!==sequence||detailLoads.get(id)!==token)return;details.set(id,event);if(event.manager)await loadRecords(id,false);if(active()&&generation===sequence){
+    try{const event=await api(`/api/activities/${id}${history?'?history=true':''}`);if(!active()||generation!==sequence||detailLoads.get(id)!==token)return;details.set(id,event);if(event.manager&&event.template_key!=='clearance')await loadRecords(id,false);if(active()&&generation===sequence){
       const node=host.querySelector(`details[data-event="${id}"]`);if(!node)return;
       const template=document.createElement('template');template.innerHTML=eventMarkup(event,data.balance,node.open);
       const oldRecords=node.querySelector('.activity-records'),nextBody=template.content.querySelector('.activity-event-body');
@@ -477,6 +482,12 @@ export async function renderActivities(){
       node.querySelector('.activity-event-body').replaceWith(nextBody);
       if(oldRecords){updateRecords(id);focus?.focus();}
       bindEventControls(node);
+      if(event.template_key==='clearance'){
+        const preferPickup=filter==='sign'||returnToPending||Boolean(focusedEvent&&event.lots.some(l=>l.awards.length));
+        mountClearance(nextBody,event,data.balance,clearanceViews,action,load,preferPickup,()=>{
+          if(active())host.querySelector('.activity-wallet').innerHTML=walletMarkup(data.balance);
+        });
+      }
     }}
     catch(e){if(active()&&generation===sequence&&detailLoads.get(id)===token&&e.name!=='AbortError')toast(e.message,true);}
     finally{if(detailLoads.get(id)===token)detailLoads.delete(id);}
@@ -739,7 +750,8 @@ export async function renderActivities(){
     if(!active()||document.hidden||loading||current!==sequence)return;
 
     const walletChanged=data.balance.available!==result.balance.available||data.balance.frozen!==result.balance.frozen;
-    data.balance=result.balance;
+    // Clearance panels and their bid dialogs retain this wallet between full reloads.
+    Object.assign(data.balance,result.balance);
     if(walletChanged){
       host.querySelector('.activity-wallet').innerHTML=walletMarkup(data.balance);
       updateIchibanActions(result.server_time);
@@ -754,8 +766,19 @@ export async function renderActivities(){
         needsRefresh=true;
         continue;
       }
+      const openedNow=event.server_time<event.starts_at&&event.starts_at<=result.server_time;
       event.server_time=result.server_time;
       const card=host.querySelector(`details[data-event="${event.id}"]`);
+      if(event.template_key==='clearance'){
+        const changed=walletChanged||openedNow||snapshot.participants!==event.summary?.participants||event.lots.some(l=>{
+          const next=lots.get(l.id);
+          return next.highest_price!==l.highest_price||next.leading!==l.leading||next.ends_at!==l.ends_at||next.has_bid!==l.has_bid||next.price!==l.price;
+        });
+        for(const l of event.lots)Object.assign(l,lots.get(l.id));
+        if(event.summary&&snapshot.participants!=null)event.summary.participants=snapshot.participants;
+        if(changed)refreshClearance(card,event,data.balance,clearanceViews);
+        continue;
+      }
       for(const lot of event.lots){
         Object.assign(lot,lots.get(lot.id));
         updateAuctionLot(card,event,lot);
@@ -769,8 +792,8 @@ export async function renderActivities(){
     try{
       if(!document.hidden&&!loading&&data&&filter!=='pending'){
         const expanded=[...opened].map(id=>details.get(id)).filter(event=>event?.state==='published');
-        const events=expanded.filter(event=>event.template_key==='auction'
-          &&event.lots.some(lot=>lot.state==='open'&&lot.auction_rules.starts_at<=event.server_time));
+        const events=expanded.filter(event=>['auction','clearance'].includes(event.template_key)
+          &&event.lots.some(lot=>lot.state==='open'&&(event.template_key==='clearance'||lot.auction_rules.starts_at<=event.server_time)));
         const watchingDraw=data.eligible&&expanded.some(event=>event.template_key==='ichiban'&&!event.manager&&event.in_scope
           &&event.lots.some(lot=>lot.state==='open'&&lot.remaining>0&&lot.my_count<lot.per_person
             &&event.starts_at<=event.server_time&&event.server_time<lot.ends_at));
@@ -780,10 +803,19 @@ export async function renderActivities(){
     finally{if(active())pageTimeout(pollAuctionLive,auctionLiveInterval);}
   }
 
+  function tickAuctions(){
+    if(!active())return;
+    if(!document.hidden)for(const id of opened){
+      const e=details.get(id);
+      if(e?.template_key==='clearance')tickClearance(host.querySelector(`details[data-event="${id}"][open]`),e);
+    }
+    pageTimeout(tickAuctions,1000);
+  }
   async function poll(){if(!active())return;if(canRefreshPage())await load(true);if(active())pageTimeout(poll,15000);}
   await load();
   if(active()){
     pageTimeout(poll,15000);
     pageTimeout(pollAuctionLive,auctionLiveInterval);
+    pageTimeout(tickAuctions,1000);
   }
 }

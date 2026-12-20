@@ -107,6 +107,13 @@ async function main() {
       await handle.page.locator('.wh-module').first().waitFor();
       if (view) await handle.page.locator('.wh-module[data-wh-action="' + view + '"]').click();
     };
+    const filterQuery = async (page, ...labels) => {
+      await page.locator('[data-wh-action="query-filter"]').click();
+      const dialog = page.getByRole('dialog');
+      for (const label of labels) await dialog.getByText(label,{exact:true}).click();
+      await dialog.getByRole('button',{name:'查看结果'}).click();
+      await dialog.waitFor({state:'hidden'});
+    };
 
     await open(owner);
     assert.equal(await owner.page.locator('.wh-overview .wh-rack').count(), 6);
@@ -284,18 +291,66 @@ async function main() {
     await picker.page.locator('[data-wh-field="query-word"]').fill('WC卡');
     const match = picker.page.locator('[data-wh-action="query-item"][data-wh-id="' + first + '"]');
     if (await match.getAttribute('aria-expanded') !== 'true') await match.click();
-    await picker.page.locator('.wh-bin').first().waitFor();
-    assert.equal(await picker.page.locator('.wh-bin').count(),3);
-    await picker.page.getByText('A 架第 1 层现场照片',{exact:true}).waitFor();
-    await picker.page.screenshot({path:path.join(artifacts,'query-390.png'),fullPage:true});
-    const reportAction = picker.page.locator('[data-wh-action="report"][data-wh-location="1"]');
-    await picker.page.locator('.wh-bin').filter({has:reportAction}).getByText('更多',{exact:true}).click();
+    await picker.page.locator('[data-wh-query-pick="'+first+'"]').click();
+    const stockRows = picker.page.locator('.wh-stock-row');
+    assert.equal(await stockRows.count(),3);
+    assert.deepEqual(await stockRows.locator('.wh-stock-amount').allTextContents(),['3 箱','5 箱','4 箱']);
+    assert.match(await match.innerText(),/本仓余量\s*12 箱/);
+    assert.equal(await picker.page.locator('.wh-query-receipt').count(),1);
+    await picker.page.getByRole('img',{name:'A 架第 1 层现场照片'}).waitFor();
+    for (const width of [320,390,1280]) {
+      await picker.page.setViewportSize({width,height:844});
+      assert(await picker.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll('.wh-stock-row,.wh-stock-place,.wh-goods-summary')].every(el => el.scrollWidth <= el.clientWidth+1)), 'query overflow at ' + width);
+      await picker.page.screenshot({path:path.join(artifacts,'query-'+width+'.png'),fullPage:true});
+    }
+    await picker.page.setViewportSize({width:390,height:844});
+    await picker.page.locator('.wh-query-receipt').click();
+    await picker.page.locator('dialog .wh-photo-full img').evaluate(img=>img.decode());
+    await picker.page.getByRole('button',{name:'返回货位'}).click();
+    await filterQuery(picker.page,'A 架','消耗卡片');
+    assert.equal(await stockRows.count(),2);
+    assert.match(await match.innerText(),/本货架余量\s*8 箱/);
+    await filterQuery(picker.page,'第 1 层');
+    assert.equal(await stockRows.count(),1);
+    assert.match(await match.innerText(),/本层余量\s*5 箱/);
+    await picker.page.locator('[data-wh-action=query-filter]').click();
+    await picker.page.screenshot({path:path.join(artifacts,'query-filter-390.png')});
+    await picker.page.getByRole('button',{name:'重置',exact:true}).click();
+    await picker.page.getByRole('button',{name:'关闭',exact:true}).click();
+    assert.equal(await stockRows.count(),1);
+    await filterQuery(picker.page,'重置');
+    assert.equal(await stockRows.count(),3);
+    await match.click();
+    assert.equal(await stockRows.count(),0);
+    await match.click();
+    await picker.page.getByRole('img',{name:'A 架第 1 层现场照片'}).click();
+    await picker.page.locator('dialog .wh-photo-full img').evaluate(img=>img.decode());
+    await picker.page.screenshot({path:path.join(artifacts,'query-detail-390.png')});
+    const reportAction = picker.page.locator('dialog [data-wh-action="report"][data-wh-location="1"]');
+    assert.equal(await reportAction.innerText(),'货位报错');
+    assert.equal(await picker.page.locator('dialog [data-wh-action="move"],dialog [data-wh-action="calibrate"]').count(),0);
     await reportAction.click();
     await picker.page.locator('[name=observed_quantity]').fill('4');
     await picker.page.getByRole('button',{name:'提交报错',exact:true}).click();
     await picker.page.getByText('待核对',{exact:true}).waitFor();
     const pickerTasks = await json(await picker.request.get(base + '/api/action-center'));
     assert(!pickerTasks.items.some(row => row.type === 'warehouse_followup'));
+    await picker.page.locator('[data-wh-action="out-bin"][data-wh-location="24"]').click();
+    const prefilled = picker.page.locator('[data-we-item="'+first+'"]');
+    assert.equal(await prefilled.locator('[data-we-location="0"]').inputValue(),'24');
+    await prefilled.locator('[data-we-remove-item]').click();
+
+    await open(owner,'query');
+    await owner.page.locator('[data-wh-field="query-word"]').fill('厕所卡');
+    await owner.page.locator('[data-wh-action=query-bin][data-wh-location="3"]').click();
+    await owner.page.locator('dialog').getByText('更多',{exact:true}).click();
+    assert(await owner.page.locator('dialog [data-wh-action="calibrate"][data-wh-id="3"]').isVisible());
+    await owner.page.locator('dialog [data-wh-action="move"]').click();
+    assert.equal(await owner.page.locator('dialog [name=from]').inputValue(),'3');
+    await owner.page.getByRole('button',{name:'关闭',exact:true}).click();
+    await owner.page.getByRole('button',{name:'清空搜索'}).click();
+    assert.equal(await owner.page.locator('[data-wh-field="query-word"]').inputValue(),'');
 
     await owner.page.goto(base + '/?view=actionCenter');
     await owner.page.locator('[data-action-type=warehouse_followup]').click();
@@ -395,10 +450,19 @@ async function main() {
     await workbook.saveAs(inventoryFile);
     assert.equal(fs.readFileSync(inventoryFile).subarray(0,2).toString(),'PK');
     await open(owner,'query');
-    await owner.page.locator('[data-wh-field="query-shelf"]').selectOption('G');
-    await owner.page.getByText('地面临时储存区现场照片',{exact:true}).waitFor();
-    await owner.page.locator('.wh-bin-stock').filter({hasText:'2 箱'}).waitFor();
+    await filterQuery(owner.page,'地面临时储存区');
+    await owner.page.getByRole('heading',{name:'地面临时储存区'}).waitFor();
+    await owner.page.getByRole('img',{name:'地面临时储存区现场照片'}).waitFor();
+    await owner.page.locator('.wh-stock-amount').filter({hasText:'2 箱'}).waitFor();
+    assert.equal(await owner.page.locator('.wh-query-layer .wh-photo-position:visible').count(),0);
     await owner.page.screenshot({path:path.join(artifacts,'ground-390.png'),fullPage:true});
+    await owner.page.locator('.wh-layer-item [data-wh-action=query-receipt]').click();
+    await owner.page.getByRole('button',{name:'返回货位'}).click();
+    await owner.page.locator('.wh-layer-item [data-wh-action=query-bin]').click();
+    await owner.page.locator('dialog').getByText('更多',{exact:true}).click();
+    await owner.page.locator('dialog [data-wh-action=calibrate]').click();
+    assert.equal(await owner.page.locator('dialog [name=position_id]').inputValue(),'25');
+    await owner.page.getByRole('button',{name:'关闭',exact:true}).click();
 
     const batchWorkbook = await owner.request.get(base + prefix + '/inbound/template.xlsx');
     assert(batchWorkbook.ok());
@@ -435,19 +499,41 @@ async function main() {
     await owner.page.goto(base + '/?view=actionCenter');
     await owner.page.locator('[data-action-type=warehouse_photo_followup]').click();
     await owner.page.getByRole('heading',{name:'负责人待办'}).waitFor();
-    await owner.page.locator('[data-wh-action=photo-complete][data-wh-id="4"]').waitFor();
+    await owner.page.locator('[data-wh-action=photo-complete][data-wh-id="4"]').click();
+    const taskDialog = page => page.locator('dialog[open] [data-wh-form=photo-task]');
+    const pickTaskPhoto = async (page,label,capture,file) => {
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        taskDialog(page).getByRole('button',{name:label,exact:true}).click(),
+      ]);
+      assert.equal(await chooser.element().getAttribute('accept'),'image/*');
+      assert.equal(await chooser.element().getAttribute('capture'),capture);
+      assert(!chooser.isMultiple());
+      await chooser.setFiles(file);
+      await taskDialog(page).getByRole('img',{name:'待保存的现场照'}).evaluate(img => img.decode());
+      assert(await taskDialog(page).getByRole('button',{name:'重拍',exact:true}).isVisible());
+    };
+    const ownerTask = taskDialog(owner.page);
+    await ownerTask.getByRole('button',{name:'拍照',exact:true}).waitFor();
+    assert(await ownerTask.getByRole('button',{name:'保存现场照'}).isDisabled());
+    assert(!await ownerTask.locator('input[type=file]:visible').count());
+    await owner.page.screenshot({path:path.join(artifacts,'photo-task-390.png')});
+    await owner.page.getByRole('button',{name:'关闭',exact:true}).click();
     await open(picker);
     await picker.page.getByRole('button',{name:'货位待补照',exact:true}).click();
     await picker.page.locator('[data-wh-action=photo-complete][data-wh-id="4"]').click();
-    await picker.page.locator('dialog [name=file]').setInputFiles({name:'shelf.jpg',mimeType:'image/jpeg',buffer:photo});
+    await picker.page.setViewportSize({width:320,height:640});
+    await pickTaskPhoto(picker.page,'拍照','environment',{name:'shelf.jpg',mimeType:'image/jpeg',buffer:photo});
+    assert(await picker.page.locator('dialog[open]').evaluate(node => node.scrollWidth <= node.clientWidth));
+    await picker.page.screenshot({path:path.join(artifacts,'photo-task-preview-320.png')});
     await picker.page.getByRole('button',{name:'保存现场照',exact:true}).click();
     await picker.page.getByText('现场照已更新，补照待办已完成。',{exact:true}).waitFor();
     await picker.page.getByText('暂无待补照货位',{exact:true}).waitFor();
     assert.equal((await state()).items.find(row => row.id === first).locations.find(row => row.position_id === 4).quantity,3);
 
+    await picker.page.setViewportSize({width:390,height:844});
     await open(picker,'query');
-    await picker.page.locator('[data-wh-field="query-shelf"]').selectOption('B');
-    await picker.page.locator('[data-wh-field="query-location"]').selectOption('4');
+    await filterQuery(picker.page,'B 架','第 1 层');
     await picker.page.getByRole('button',{name:'照片报错',exact:true}).click();
     await picker.page.locator('dialog [name=note]').fill('货位标识不清楚');
     await picker.page.getByRole('button',{name:'提交报错',exact:true}).click();
@@ -477,7 +563,7 @@ async function main() {
     await picker.page.getByRole('button',{name:'补拍',exact:true}).click();
     const originalShelfPhoto = (await state()).positions.find(row => row.id === 4).photo.id;
     for (const filename of [staleFile,copiedExifFile]) {
-      await picker.page.locator('dialog [name=file]').setInputFiles(filename);
+      await pickTaskPhoto(picker.page,'从相册选择',null,filename);
       const [rejected] = await Promise.all([
         picker.page.waitForResponse(resp => new URL(resp.url()).pathname.endsWith('/positions/4/photo-task') && resp.request().method() === 'PUT'),
         picker.page.getByRole('button',{name:'保存现场照',exact:true}).click(),
@@ -486,7 +572,8 @@ async function main() {
     }
     const stillPending = (await state()).positions.find(row => row.id === 4);
     assert(stillPending.needs_photo && stillPending.photo.id === originalShelfPhoto);
-    await picker.page.locator('dialog [name=file]').setInputFiles({name:'new-shelf.png',mimeType:'image/png',buffer:largePhoto});
+    await pickTaskPhoto(picker.page,'重拍','environment',{name:'new-shelf.png',mimeType:'image/png',buffer:largePhoto});
+    assert.equal(await taskDialog(picker.page).locator('[name=album]').evaluate(input => input.files.length),0);
     await picker.page.getByRole('button',{name:'保存现场照',exact:true}).click();
     await picker.page.getByText('现场照已更新，补照待办已完成。',{exact:true}).waitFor();
 
@@ -641,8 +728,119 @@ async function main() {
     await owner.page.getByText('已归档物资。',{exact:true}).waitFor();
     await owner.page.locator('details.wh-archived > summary').click();
     await owner.page.locator('details.wh-archived').getByRole('heading',{name:'纸杯',exact:true}).waitFor();
+    await owner.page.locator('[data-wh-action=history]').click();
+    await owner.page.getByRole('heading',{name:'收发与调整记录'}).waitFor();
+    await owner.page.getByRole('button',{name:'‹ 物资档案与库存'}).click();
+    await owner.page.locator('details.wh-archived[open]').waitFor();
+
+    // This fixture deliberately spans multiple screens, with a short unit and
+    // digit grouping that must remain intact even on the narrowest viewport.
+    const big = await item('入场凭证',['边界凭证'],1,12345);
+    for (const [position,amount] of [[2,1000],[5,1000000],[8,9],[12,19],[18,45],[23,10],[25,5]]) {
+      await setStock(big,position,amount,'opening');
+    }
+    const page = peer.page;
+    await open(peer,'query');
+    const query = page.locator('[data-wh-field="query-word"]');
+    const rows = page.locator('.wh-stock-row');
+    const readStock = async () => (await state()).items.find(row => row.id === big);
+    const originalStock = await readStock();
+    const writes = [];
+    page.on('request',req => {
+      if (req.url().includes(prefix+'/') && req.method() !== 'GET') writes.push(req.url());
+    });
+    await query.fill('边界凭证');
+    await page.locator('[data-wh-query-pick="'+big+'"]').click();
+    await filterQuery(page,'消耗卡片');
+    assert.equal(await rows.count(),8);
+    for (const width of [320,390,1280]) {
+      await page.setViewportSize({width,height:760});
+      const amounts = await page.locator('.wh-number').evaluateAll(nodes => nodes.map(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rect = range.getBoundingClientRect(), parent = node.parentElement.getBoundingClientRect();
+        return [node.textContent,range.getClientRects().length,rect.left >= parent.left-1 && rect.right <= parent.right+1];
+      }));
+      assert.equal(amounts.length,9);
+      assert.deepEqual(amounts.slice(0,4).map(a=>a[0]),['1,013,433','1,000','12,345','1,000,000']);
+      assert(amounts.every(([,lines,fits])=>lines===1 && fits),'stock number split or clipped at '+width);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.screenshot({path:path.join(artifacts,'stock-numbers-'+width+'.png')});
+    }
+    await page.setViewportSize({width:320,height:580});
+    const lastBin = page.locator('[data-wh-action=query-bin][data-wh-location="25"]');
+    const scrollPosition = () => page.evaluate(() => window.scrollY + document.querySelector('.app-shell').scrollTop);
+    await lastBin.evaluate(node=>node.scrollIntoView({block:'center'}));
+    const offset = await scrollPosition();
+    assert(offset>100);
+    const checkRestored = async () => {
+      await lastBin.waitFor();
+      assert.equal(await query.inputValue(),'入场凭证');
+      assert.equal(await page.locator('[data-wh-filter-count]').textContent(),'1');
+      assert.equal(await rows.count(),8);
+      await page.waitForFunction(y => Math.abs(window.scrollY + document.querySelector('.app-shell').scrollTop-y) < 3,offset);
+    };
+    await lastBin.click();
+    await page.goBack();
+    await page.locator('dialog[open]').waitFor({state:'detached'});
+    await checkRestored();
+    await lastBin.click();
+    await page.locator('dialog [data-wh-action=out-bin]').click();
+    const allocation = page.locator('[data-we-item="'+big+'"] [data-we-allocation="0"]');
+    assert.equal(await page.locator('[data-we-location="0"]').inputValue(),'25');
+    await allocation.fill('2');
+    await page.locator('[data-we-next]').click();
+    await page.locator('[data-we-edit]').waitFor();
+    await page.goBack();
+    assert.equal(await allocation.inputValue(),'2');
+    await page.goBack();
+    await checkRestored();
+    await page.locator('[data-wh-action=out-bin][data-wh-location="25"]').click();
+    assert.equal(await allocation.inputValue(),'2');
+    assert.equal(await page.locator('[data-we-location]').count(),1);
+    await page.getByRole('button',{name:'‹ 查物资'}).click();
+    await checkRestored();
+    await lastBin.click();
+    await page.locator('dialog[open]').waitFor();
+    await page.reload();
+    await checkRestored();
+    assert.equal(await page.locator('dialog[open]').count(),0);
+    await page.goBack();
+    const shelf = page.locator('.wh-floor-summary');
+    await shelf.click();
+    const quickBin = page.locator('#wh-quick-location [data-wh-action=out-bin][data-wh-id="'+big+'"]');
+    await quickBin.click();
+    await page.locator('[data-we-next]').click();
+    await page.locator('[data-we-back]').click();
+    await quickBin.waitFor();
+    assert.equal(await shelf.getAttribute('aria-expanded'),'true');
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(await readStock(),originalStock);
+
+    // A browser back during POST must not drop the result or submit again.
+    await quickBin.click();
+    await page.locator('[data-we-edit]').waitFor();
+    await attach(page,25);
+    await uploaded(page,25);
+    let allowPost;
+    const gate = new Promise(resolve=>{ allowPost=resolve; });
+    const transaction = base + prefix + '/transactions?warehouse=main';
+    await page.route(transaction,async route => { await gate; await route.continue(); },{times:1});
+    try {
+      await Promise.all([page.waitForRequest(transaction),page.locator('[data-we-confirm]').click()]);
+      await page.goBack();
+      assert(await page.locator('[data-we-back]').isDisabled());
+    } finally { allowPost(); }
+    await page.locator('[data-we-complete]').waitFor();
+    await page.route(base + prefix + '/bootstrap?warehouse=main',route=>route.abort(),{times:1});
+    await page.locator('[data-we-complete]').click();
+    await page.getByText(/库存刷新失败/).waitFor();
+    await page.goBack();
+    await quickBin.waitFor();
+    assert.equal(writes.filter(url=>url===transaction).length,1);
+    assert.equal((await readStock()).total,originalStock.total - 2);
     assert.deepEqual(errors,[]);
-    process.stdout.write('PASS warehouse UI: assignment, inbound and direct use, outbound background photo resume and stale check, deferred Excel photos and photo reports, query/discrepancy transfer, alert cycle, responsive 320/390/1280.\n');
+    process.stdout.write('PASS warehouse UI: assignment, inbound and direct use, outbound background photo resume and stale check, deferred Excel photos and photo reports, query/discrepancy transfer, alert cycle, responsive 320/390/1280, stock numbers, navigation, draft recovery, pending submission and refresh retry.\n');
     process.stdout.write('Manual shelf photo bytes: original ' + largePhoto.length + ', browser ' + uploadedPhoto.size + ', storage ' + storedSize + '.\n');
   } catch (error) {
     process.stderr.write(log.slice(-6500) + '\n');

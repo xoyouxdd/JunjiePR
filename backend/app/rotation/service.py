@@ -35,6 +35,7 @@ from app.rotation.models import (
 from app.rotation.roster import SICK_LEAVE_RE, classify
 from app.rotation.namespace import tables_for, runtime_for, runtime_for_row
 from app.database.connection import SessionLocal, read_transaction
+from app.activity_priority import rotation_priority
 from app.runtime_environment import environment_kind
 
 
@@ -722,6 +723,7 @@ def end_stale_days(db: Session, cfg: RotationConfig, attraction_id: int, today: 
         advance(db, cfg, row, state, DAY_END)
 
 
+@rotation_priority()
 def tick_attraction(attraction_id: int, *, formal=False) -> None:
     """后台每秒调用。没有运行中的轮岗时只读不写，避免和其他请求的写入冲突。"""
     with SessionLocal() as db:
@@ -772,6 +774,10 @@ def start_rotation_ticker() -> None:
                     logger.exception("formal rotation tick failed for attraction %s", attraction_id)
 
     threading.Thread(target=run, name="rotation-ticker", daemon=True).start()
+    from app.rotation.analysis_store import start_summary_worker
+    from app.rotation.observations import start_capacity_worker
+    start_capacity_worker(SessionLocal, _ticker_stop)
+    start_summary_worker(SessionLocal, _ticker_stop)
 
 
 # ---------------------------------------------------------------- 待办（测试阶段只在轮岗页显示）
@@ -1431,7 +1437,8 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit
             _record_draft_boundary(db, attraction_id, day, actor, row, action, minute)
             if row is not None:
                 # 必须先清掉当日计时，避免重新预排仍被刚撤回的本周累计影响。
-                for model in (RotationSegment, RotationNotice, RotationDuty, RotationSnapshot):
+                for model in (RotationSegment, RotationNotice, RotationDuty, RotationSnapshot,
+                              tables_for(db).RotationCapacitySample, tables_for(db).RotationAnalysisDay):
                     db.query(model).filter(model.attraction_id == attraction_id, model.work_date == day).delete(synchronize_session=False)
             if body.get("restore_initial") and prior.get("initialDraft"):
                 state = json.loads(_dumps(prior["initialDraft"]))

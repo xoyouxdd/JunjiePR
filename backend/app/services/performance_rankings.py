@@ -1,9 +1,7 @@
 """PR performance and recognition-issuer rankings, independent of HTTP routes."""
 from __future__ import annotations
-from app.employee_numbers import employee_number
-
+from collections import defaultdict
 from datetime import date
-from math import ceil
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
@@ -13,12 +11,12 @@ from sqlalchemy.orm import Session
 from app.activity_points_models import ActivityPointsEntry
 from app.date_utils import months_between, parse_iso_date
 from app.organization_queries import group_display_metadata_bulk
-from app.role_constants import FRONTLINE_CODES, GSM_CODES, LEADER_CODES
-from app.score_policy import loa_month_exclusion
+from app.role_constants import FRONTLINE_CODES, GSM_CODES
+from app.score_policy import loa_month_exclusion, score_exclusion_periods
 from app.services.activities import EARNED_POINT_KINDS
-from app.v2_models import Attraction, AttendanceMonthlyScore, DeductionRecord, DeductionType, Employee, GroupMembership, RecognitionRecord, RecognitionType, Role, SickLeaveRecord
-from app.services.attendance import ensure_month_attendance
-from app.services.issuer_rankings import issuer_ranking_payload
+from app.v2_models import Attraction, DeductionRecord, DeductionType, Employee, GroupMembership, RecognitionRecord, RecognitionType, Role, SickLeaveRecord
+from app.services.attendance import ensure_month_attendance, month_end, sick_leave_date_values
+from app.services.issuer_rankings import issuer_ranking_payload, ranked_page
 from app.services.identity import acting_period_notes, base_roles_at, identity_labels, roles_at
 
 if TYPE_CHECKING:
@@ -109,7 +107,7 @@ def pr_ranking_payload(
     sort_by: str,
     keyword: str,
     page: int,
-    page_size: int,
+    page_size: int | None,
     attraction_id: int | None = None,
     population: str = "frontline",
     *,
@@ -151,18 +149,10 @@ def pr_ranking_payload(
     if category in {"leader", "gsm_leader"}:
         return issuer_ranking_payload(db, user, start_value, end_value, category, subtype_id, keyword, page, page_size,
                                       attraction, population, supervisor_details_for=supervisor_details_for)
-    keyword_value = employee_number(keyword).lower()
     end_iso = end.isoformat()
-    # Score rankings rank one population: CM/TR, or supervisors (主管绩效排行).
-    role_codes = LEADER_CODES if category == "leader" else ({"SUPERVISOR"} if population == "supervisor" else FRONTLINE_CODES)
-    employees, role_map = ranking_employees(db, attraction_id, end_iso, role_codes, acting=category == "leader")
-    if keyword_value:
-        employees = [
-            employee for employee in employees
-            if keyword_value in employee.name.lower() or keyword_value in employee.employee_no.lower()
-        ]
+    role_codes = {"SUPERVISOR"} if population == "supervisor" else FRONTLINE_CODES
+    employees, role_map = ranking_employees(db, attraction_id, end_iso, role_codes)
     employee_ids = [employee.id for employee in employees]
-    group_labels = ranking_group_labels(db, employee_ids, end_iso) if category != "leader" else {}
     aggregates: dict[int, dict] = {employee_id: {} for employee_id in employee_ids}
     subtype_name = ""
     uncapped_ranking = False
@@ -210,45 +200,47 @@ def pr_ranking_payload(
         if subtype_id not in {None, 1, 2}:
             raise HTTPException(400, "缺勤类型无效")
         subtype_name = "违规病假" if subtype_id == 2 else ("病假" if subtype_id == 1 else "全部缺勤类型")
-        sick_rows = db.query(SickLeaveRecord).filter(
-            SickLeaveRecord.employee_id.in_(employee_ids) if employee_ids else SickLeaveRecord.employee_id == -1,
-            SickLeaveRecord.status == "active", SickLeaveRecord.leave_end_date >= start_value, SickLeaveRecord.leave_start_date <= end_value,
-        )
-        if subtype_id == 1:
-            sick_rows = sick_rows.filter(SickLeaveRecord.is_violation.is_(False))
-        elif subtype_id == 2:
-            sick_rows = sick_rows.filter(SickLeaveRecord.is_violation.is_(True))
-        sick_rows = sick_rows.all()
-        selected_months: dict[int, set[str]] = {employee_id: set() for employee_id in employee_ids}
-        for row in sick_rows:
-            data = aggregates.setdefault(row.employee_id, {})
-            data["count"] = int(data.get("count", 0)) + 1
-            data["leave_days"] = float(data.get("leave_days", 0)) + float(row.leave_days)
-            data["charged_days"] = float(data.get("charged_days", 0)) + float(row.charged_days)
-            data["recent_date"] = max(str(data.get("recent_date") or ""), row.leave_start_date)
-            selected_months.setdefault(row.employee_id, set()).add(row.attendance_month)
         months = months_between(start, end)
-        for month in months:
-            ensure_month_attendance(db, month, employee_ids)
-        if months:
-            db.commit()
-        attendance_rows = (
-            db.query(AttendanceMonthlyScore)
-            .filter(
-                AttendanceMonthlyScore.employee_id.in_(employee_ids) if employee_ids else AttendanceMonthlyScore.employee_id == -1,
-                AttendanceMonthlyScore.attendance_month.in_(months),
-            )
-            .all()
+        sick_rows = db.query(
+            SickLeaveRecord.employee_id, SickLeaveRecord.attendance_month,
+            SickLeaveRecord.leave_start_date, SickLeaveRecord.leave_end_date, SickLeaveRecord.leave_days,
+        ).filter(
+            SickLeaveRecord.employee_id.in_(employee_ids), SickLeaveRecord.attendance_month.in_(months),
+            SickLeaveRecord.status == "active", SickLeaveRecord.leave_end_date >= start_value,
+            SickLeaveRecord.leave_start_date <= end_value,
         )
-        for row in attendance_rows:
-            if row.attendance_month in selected_months.get(row.employee_id, set()):
-                aggregates[row.employee_id]["score"] = float(aggregates[row.employee_id].get("score", 0)) + float(row.sick_deduction or 0)
+        if subtype_id:
+            sick_rows = sick_rows.filter(SickLeaveRecord.is_violation.is_(subtype_id == 2))
+        # Allocate first, then clip. Restarting a half-day or a rest-day-adjusted
+        # record at the query boundary would award the same absence twice.
+        days = defaultdict(dict)
+        selected = defaultdict(set)
+        for row in sick_rows:
+            values = sick_leave_date_values([row], row.attendance_month)
+            overlap = {day: value for day, value in values.items() if start <= day <= end}
+            if not overlap:
+                continue
+            data = aggregates[row.employee_id]
+            data["count"] = data.get("count", 0) + 1
+            data["registered_days"] = data.get("registered_days", 0) + row.leave_days
+            data["recent_date"] = max(data.get("recent_date", ""), max(overlap).isoformat())
+            selected[row.attendance_month].add(row.employee_id)
+            by_day = days[row.employee_id, row.attendance_month]
+            for day, value in overlap.items():
+                by_day[day] = max(by_day.get(day, 0), value)
+        for (eid, month), values in days.items():
+            amount = sum(values.values())
+            data = aggregates[eid]
+            data["leave_days"] = data.get("leave_days", 0) + amount
+            data["charged_days"] = data.get("charged_days", 0) + min(22, amount)
+        # The bonus, threshold and cap are monthly rules. Never apportion the
+        # settlement deduction between individual dates or absence subtypes.
+        for month, ids in selected.items():
+            for eid, row in ensure_month_attendance(db, month, ids, persist=False).items():
+                data = aggregates[eid]
+                data["score"] = data.get("score", 0) + float(row.sick_deduction or 0)
     else:
         months = months_between(start, end)
-        for month in months:
-            ensure_month_attendance(db, month, employee_ids)
-        if months:
-            db.commit()
         recognition_totals = dict(
             db.query(RecognitionRecord.employee_id, text("SUM(CASE WHEN recognition_date < '2026-09-01' AND COALESCE(monthly_cap_rule_code,'') != 'configured_category' THEN fraction ELSE credited_fraction END)"))
             .filter(
@@ -274,17 +266,16 @@ def pr_ranking_payload(
             .group_by(DeductionRecord.employee_id)
             .all()
         )
-        attendance_totals = dict(
-            db.query(AttendanceMonthlyScore.employee_id, func.sum(AttendanceMonthlyScore.final_score))
-            .filter(
-                AttendanceMonthlyScore.employee_id.in_(employee_ids) if employee_ids else AttendanceMonthlyScore.employee_id == -1,
-                AttendanceMonthlyScore.attendance_month.in_(months),
-                AttendanceMonthlyScore.eligible.is_(True),
-                ~loa_month_exclusion(AttendanceMonthlyScore.employee_id, AttendanceMonthlyScore.attendance_month),
-            )
-            .group_by(AttendanceMonthlyScore.employee_id)
-            .all()
-        )
+        excluded = defaultdict(set)
+        for period in score_exclusion_periods(db, employee_ids, months[0] + "-01", month_end(months[-1])):
+            for month in months:
+                if period.starts_on[:7] <= month and (not period.ends_on or period.ends_on[:7] >= month):
+                    excluded[month].add(period.employee_id)
+        attendance_totals = defaultdict(float)
+        for month in months:
+            for eid, row in ensure_month_attendance(db, month, employee_ids, persist=False).items():
+                if row.eligible and eid not in excluded[month]:
+                    attendance_totals[eid] += float(row.final_score or 0)
         for employee_id in employee_ids:
             recognition_score = float(recognition_totals.get(employee_id) or 0)
             deduction_score = float(deduction_totals.get(employee_id) or 0)
@@ -297,11 +288,6 @@ def pr_ranking_payload(
             }
 
     result_rows = []
-    ranked_ids = [employee.id for employee in employees]
-    # Score rankings show the identity on the range end date and note any
-    # acting-duty window; the issuing ranking keeps the role used when issuing.
-    ranking_labels = identity_labels(db, ranked_ids, end_iso) if category != "leader" else {}
-    acting_notes = acting_period_notes(db, ranked_ids, start_value, end_value) if category not in {"leader", "points"} else {}
     for employee in employees:
         data = aggregates.get(employee.id, {})
         role = role_map.get(employee.id)
@@ -311,16 +297,14 @@ def pr_ranking_payload(
                 "employee_no": employee.employee_no,
                 "employee_name": employee.name,
                 **({"attraction_name": circle_names.get(employee.attraction_id, "")} if category == "points" else {}),
-                "role_name": ranking_labels.get(employee.id) or (role.name if role else "未配置"),
-                "acting_note": acting_notes.get(employee.id, ""),
-                # Supervisors have no group leader of their own.
-                "group_label": "" if category == "leader" else ("—" if population == "supervisor" else group_labels.get(employee.id, "未分组")),
+                "role_name": role.name if role else "未配置",
                 "count": int(data.get("count", 0)),
                 "uncapped_score": round(float(data.get("uncapped_score", 0)), 2),
                 "score": round(float(data.get("score", 0)), 2),
                 "recent_date": str(data.get("recent_date") or ""),
                 "leave_days": round(float(data.get("leave_days", 0)), 1),
-                "charged_days": int(data.get("charged_days", 0)),
+                "charged_days": round(float(data.get("charged_days", 0)), 1),
+                **({"registered_days": float(data.get("registered_days", 0))} if category == "absence" else {}),
                 "recognition_score": round(float(data.get("recognition_score", 0)), 2),
                 "deduction_score": round(float(data.get("deduction_score", 0)), 2),
                 "attendance_score": round(float(data.get("attendance_score", 0)), 2),
@@ -330,8 +314,6 @@ def pr_ranking_payload(
 
     if category == "overall":
         result_rows.sort(key=lambda row: (-row["total_score"], -row["recognition_score"], row["employee_no"]))
-    elif category == "leader":
-        result_rows.sort(key=lambda row: (-row["count"], -row["score"], row["employee_no"]))
     elif sort_by == "count":
         result_rows.sort(key=lambda row: (-row["count"], -row["score"], row["employee_no"]))
     elif uncapped_ranking:
@@ -340,11 +322,9 @@ def pr_ranking_payload(
         result_rows.sort(key=lambda row: (-row["score"], -row["count"], row["employee_no"]))
     for index, row in enumerate(result_rows, start=1):
         row["rank"] = index
-    total = len(result_rows)
-    offset = (page - 1) * page_size
-    return {
+    board = {
         "category": category,
-        "population": population if category != "leader" else "frontline",
+        "population": population,
         "subtype_id": subtype_id,
         "subtype_name": subtype_name,
         "uncapped_ranking": uncapped_ranking,
@@ -353,9 +333,34 @@ def pr_ranking_payload(
         "end_date": end_value,
         "attraction_id": attraction_id,
         "attraction_name": attraction.name if attraction else "全部景点圈",
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "pages": max(1, ceil(total / page_size)),
-        "rows": result_rows[offset:offset + page_size],
+        "rows": result_rows,
     }
+    if category in {"overall", "absence"}:
+        board["attendance_months"] = months
+        board["partial_month"] = start.day != 1 or end_iso != month_end(months[-1])
+        board["attendance_note"] = (
+            "加分、扣分按所选日期统计。全勤分按涉及的自然月整月计入综合分，不按天折算。"
+            if category == "overall" else
+            "区间天数按日期去重，原单天数保留整笔登记。全勤扣分按匹配月份整月合计，含其他类型和区间外缺勤，不能跨筛选相加。"
+        )
+    return board if page_size is None else ranking_result(db, board, keyword, page, page_size)
+
+
+def ranking_result(db, board, keyword, page, page_size):
+    """Enrich only visible rows, leaving the shared ranking untouched."""
+    result = {**board, **ranked_page(board["rows"], keyword, page, page_size)}
+    if not result["rows"] or board["category"] in {"leader", "gsm_leader"}:
+        return result
+    ids = [r["employee_id"] for r in result["rows"]]
+    end = board["end_date"]
+    labels = identity_labels(db, ids, end)
+    supervisor = board["population"] == "supervisor"
+    groups = {} if supervisor else ranking_group_labels(db, ids, end)
+    notes = {} if board["category"] == "points" else acting_period_notes(db, ids, board["start_date"], end)
+    visible = []
+    for row in result["rows"]:
+        eid = row["employee_id"]
+        visible.append({**row, "role_name": labels.get(eid) or row["role_name"], "acting_note": notes.get(eid, ""),
+                        "group_label": "—" if supervisor else groups.get(eid, "未分组")})
+    result["rows"] = visible
+    return result

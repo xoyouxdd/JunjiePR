@@ -35,6 +35,9 @@ def issue(db, award, event, user, reason):
         'lot': lot.name, 'prize': prize.name, 'quantity': 1, 'cost': award.cost,
         'photo_url': f'/api/activities/photos/{photo.id}' if photo else None,
         'issued_by': user.id, 'issued_name': user.name, 'issued_at': dispatch.issued_at.isoformat()}
+    if event.template_key == 'clearance':
+        photo_id = json.loads(lot.auction_rules_json)['photo_id']
+        snapshot['photo_url'] = f'/api/activities/photos/{photo_id}' if photo_id else None
     dispatch.snapshot_json = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
     award.state, award.reason = 'issued', reason
     service.audit(db, user, event, '活动奖品发放待签收', {'award_id': award.id, 'revision': dispatch.revision, 'snapshot': snapshot, 'reason': reason})

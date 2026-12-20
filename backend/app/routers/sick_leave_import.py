@@ -29,7 +29,7 @@ from app.services.identity import role_at
 from app.v2_models import AdminGrant
 from app.services.audit import write_audit
 from app.http_utils import client_ip
-from app.month_closure import ensure_month_open
+from app.month_closure import ensure_employee_month_open
 from app.access_policy import ensure_scoped_hr_employee, scoped_hr_attraction_ids
 from app.idempotency import (
     existing_submission,
@@ -552,7 +552,7 @@ def create_single_sick_leave(
         if user.base_role.code == "ADMIN":
             ensure_scoped_hr_employee(db, user, employee)
         month = start.strftime("%Y-%m")
-        ensure_month_open(db, month, employee.attraction_id, "登记单人病假")
+        ensure_employee_month_open(db, month, (employee.id,), (employee.attraction_id,), "登记单人病假")
         period = db.query(EmployeeLOAPeriod).filter(
             EmployeeLOAPeriod.employee_id == employee_id, EmployeeLOAPeriod.period_type == "LOA", EmployeeLOAPeriod.status != "cancelled",
             EmployeeLOAPeriod.starts_on <= end.isoformat(),
@@ -669,8 +669,6 @@ def commit_sick_leave_import(payload: dict, request: Request, db: Session = Depe
         replaced_record_count = 0
         replaced_manual_count = 0
         scope = scoped_hr_attraction_ids(db, user)
-        for attraction_id in scope if scope is not None else (None,):
-            ensure_month_open(db, month, attraction_id, "覆盖月度病假")
         loa_periods = db.query(EmployeeLOAPeriod).filter(
             EmployeeLOAPeriod.employee_id.in_(validation_ids),
             EmployeeLOAPeriod.period_type == "LOA",
@@ -694,7 +692,10 @@ def commit_sick_leave_import(payload: dict, request: Request, db: Session = Depe
         affected_employees = {employee.id: employee for employee in db.query(Employee).filter(Employee.id.in_(affected_ids)).all()} if affected_ids else {}
         for employee in affected_employees.values():
             ensure_scoped_hr_employee(db, user, employee)
-            ensure_month_open(db, month, employee.attraction_id, "覆盖月度病假")
+        # Missing rows are covered too. Check all original circles before any changes.
+        circles = set(scope or ())
+        circles.update(row.attraction_id_snapshot for row in old_rows)
+        ensure_employee_month_open(db, month, affected_ids, circles, "覆盖月度病假")
         replaced_record_count = len(old_rows)
         replaced_manual_count = sum(row.import_source != "monthly_transaction_import" for row in old_rows)
         absent_employee_count = len({row.employee_id for row in old_rows} - {row["employee_id"] for row in preview["matched"] + preview["loa_protected"]})

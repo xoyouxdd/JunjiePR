@@ -19,7 +19,7 @@ import { renderCircleTransfers, renderHrGroups, renderHrScores, renderLogs, rend
 import { renderHrEmployees } from './app/hr-employees.js';
 import { renderMembers } from './app/members.js';
 import { renderHrMonthlyReport } from './app/monthly-report.js';
-import { gotoTab, menuItems, refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
+import { enableMenuHistory, gotoTab, menuItems, refreshActionBadge, renderTabs, renderUserBadge } from './app/navigation.js';
 import { renderActionCenter, renderChangelog, renderOperations } from './app/operations.js';
 import { renderPrRankings } from './app/rankings.js';
 import { renderRegister } from './app/registration.js';
@@ -130,7 +130,8 @@ async function initializeApp(){
     const params=statisticsDetailContext(),view=params.get('view'),items=menuItems();
     if(items.some(([id])=>id===view)||view==='changelog')state.tab=view;
     if(params.has('employee_ids')&&items.some(([id])=>id==='statistics'))state.tab='statisticsDetail';
-    if(history.state?.statisticsExit)bindStatisticsHistory();
+    enableMenuHistory();
+    if(history.state?.statisticsExit||history.state?.statisticsList)bindStatisticsHistory();
     applyCircleTheme();
     installScreenWatermark();
     installPageBindHint();

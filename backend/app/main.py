@@ -34,6 +34,7 @@ from app.runtime_environment import environment_kind, environment_label, validat
 from app.recognition_timing import RecognitionTimingMiddleware
 from app.request_timing import RequestTimingMiddleware
 from app.workbench_reads import WorkbenchReadGate
+from app.activity_priority import ActivityAdmission
 from app.static_compression import StaticTextGZipMiddleware
 from app.http_utils import client_ip
 
@@ -245,6 +246,10 @@ async def reject_cross_site_state_changes(request: Request, call_next):
             if actual != expected:
                 return JSONResponse(status_code=403, content={"detail": "跨站请求已被拒绝"})
     return await call_next(request)
+
+
+# Mount outside the HTTP middleware stack. Only the activity routes are queued.
+app.add_middleware(ActivityAdmission)
 
 
 @app.on_event("startup")

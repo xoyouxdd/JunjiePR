@@ -149,6 +149,43 @@ let homeRankCleanup=null;
 let homeAvatarCleanup=null;
 let homeMemoryCleanup=null;
 let homeProfileCleanup=null;
+function personalScoreExplanation(d,summary,frontline){
+  const explain=d.score_explanation;
+  if(!explain)return '';
+  const notes=[];
+  const attendance=explain.attendance;
+  if(explain.excluded){
+    notes.push('该月有 LOA 或 STA 免计分记录，整月不计分。签卡仍保留，原始分值不计入成绩。');
+  }else{
+    if(explain.detail_mismatch){
+      notes.push('现有签卡明细与当月汇总不完全一致，请以显示的月度成绩为准，必要时联系 HR 核对。');
+    }else{
+      if(explain.cap_count||explain.other_adjustment){
+        notes.push(`已确认签卡原分合计 ${fmt(explain.original)} 分。`);
+        if(explain.cap_count)notes.push(`${Number(explain.cap_count)} 张受类别次数或分值上限影响，合计 ${fmt(explain.cap_reduction)} 分未计入。`);
+        if(explain.other_adjustment)notes.push(`其他计分调整 ${explain.other_adjustment<0?'+':'−'}${fmt(Math.abs(explain.other_adjustment))} 分。`);
+      }
+      if(explain.other_zero)notes.push(`另有 ${Number(explain.other_zero)} 张已确认签卡计入 0 分，可在记录中核对。`);
+    }
+    notes.push(`认可实际计入 ${fmt(d.recognition_score)} 分。`);
+    if(!frontline){
+      if(attendance){
+        if(!attendance.eligible)notes.push('该月不具备全勤计分资格。');
+        else if(attendance.days)notes.push(`缺勤 ${Number(attendance.days)} 天，按 ${Number(attendance.charged_days)} 天计扣，未获全勤奖励。全勤分由基础 ${fmt(attendance.base)} 分调整为 ${fmt(attendance.final)} 分。`);
+        else notes.push(`全勤分由基础 ${fmt(attendance.base)} 分和奖励 ${fmt(attendance.bonus)} 分组成。`);
+      }
+      notes.push(`综合分 ${fmt(d.recognition_score)} ＋ ${fmt(d.attendance_score)} − ${fmt(d.deduction_score)} ＝ ${fmt(d.total_score)} 分。缺勤扣减已计入全勤分。`);
+    }
+  }
+  if(summary.pending)notes.push(`${Number(summary.pending)} 张待复核，暂未计分。`);
+  if(summary.rejected)notes.push(`${Number(summary.rejected)} 张复核未通过，未计分。`);
+  return `<section class="personal-score-explanation" aria-label="计分说明">
+    <strong>${explain.sealed?'月结封存成绩':'计分说明'}</strong>
+    ${notes.map(note=>`<p>${esc(note)}</p>`).join('')}
+    ${d.records?.length?'<button type="button" class="secondary" data-score-records>核对签卡记录</button>':''}
+  </section>`;
+}
+
 async function renderHome(){
   homeProfileCleanup?.();homeProfileCleanup=null;
   homeMemoryCleanup?.();homeMemoryCleanup=null;
@@ -186,7 +223,7 @@ async function renderHome(){
   const frontline=['CM','TR','TA_SUPERVISOR'].includes(state.me.base_role_code||state.me.role_code);
   const scoreTitle=(isHistoricalMonth?'当月':'本月')+(frontline?'认可':'PR');
   const recognitionScore=d.recognition_score??Object.values(d.category_scores||{}).reduce((n,v)=>n+Number(v||0),0);
-  const cats=['安全','礼仪','包容','效率','演出',...['效率加分','TA主管效率加分'].filter(name=>Object.hasOwn(d.category_scores||{},name))];
+  const cats=[...new Set(['安全','礼仪','包容','效率','演出',...Object.keys(d.category_scores||{})])];
   const homeReadOnly=isHistoricalMonth||Boolean(d.month_closed);
   const monthStatus=homeMonthOptions.find(option=>option.month===selectedMonth)?.status_label||(d.month_closed?'已月结':'待月结');
   const summary=d.recognition_summary||{
@@ -196,6 +233,11 @@ async function renderHome(){
     rejected:(d.records||[]).filter(r=>r.status==='rejected').length,
   };
   const summaryMarkup=`<p class="home-recognition-summary" aria-label="${esc(selectedMonthLabel)}签卡汇总"><span>已计分<strong>${esc(summary.credited)}</strong>张</span>${summary.pending?`<span class="home-recognition-pending">待复核<strong>${esc(summary.pending)}</strong>张</span>`:''}${summary.uncredited?`<span>已确认未计分<strong>${esc(summary.uncredited)}</strong>张</span>`:''}${summary.rejected?`<span>不通过<strong>${esc(summary.rejected)}</strong>张</span>`:''}</p>`;
+  const recordCards=(d.records||[]).map((record,index)=>{
+    const display=d.score_explanation?.excluded&&record.status==='confirmed'
+      ? {...record,credited_fraction:0,monthly_cap_reason:'该月免计分，签卡仅作记录。'} : record;
+    return recognitionCard(display,index,homeReadOnly);
+  }).join('');
   const memoryAvailable=memoryEligible(state.me),attendanceAvailable=medalCollectionAvailable(selectedMonth);
   const personalActions=`<div class="personal-honor-tabs" role="tablist" aria-label="荣誉与回忆">${d.monthly_rank_available===true?'<button type="button" role="tab" class="home-honor-entry" id="homeRankView" aria-label="查看我的月度勋章" aria-selected="false" aria-expanded="false" aria-controls="homeRankContent"><span class="personal-tile-icon" aria-hidden="true">'+navIcon('prRankings')+'</span><strong>月度勋章</strong><small data-rank-label>查看当月</small></button>':''}${memoryAvailable?'<button type="button" role="tab" class="home-memory-entry" id="homeMemoryView" aria-selected="false" aria-expanded="false" aria-controls="homeMemoryContent"><span class="personal-tile-icon" aria-hidden="true">'+navIcon('learningShares')+'</span><strong>月度回忆</strong><small>收藏认可</small></button>':''}${attendanceAvailable?'<button type="button" role="tab" id="homeAttendanceView" aria-selected="false" aria-expanded="false" aria-controls="homeAttendanceContent"><span class="personal-tile-icon" aria-hidden="true">'+navIcon('monthClose')+'</span><strong>全勤勋章</strong><small>查看当月</small></button>':''}</div>`;
   if(!request.write(`<div class="personal-center">
@@ -216,8 +258,9 @@ async function renderHome(){
               <div><span>认可加分</span><strong>${fmt(recognitionScore)}</strong></div>
               ${frontline?'':`<div><span>全勤分</span><strong>${fmt(d.attendance_score)}</strong></div><div><span>扣分</span><strong>${fmtDeduction(d.deduction_score)}</strong></div>`}
             </div>
-            <div class="member-score-items">${cats.map(x=>`<div class="member-score-item"><span>${homeScoreIcon(x)}${x}</span><strong>${fmt(d.category_scores?.[x])}</strong></div>`).join('')}</div>
+            <div class="member-score-items">${cats.map(x=>`<div class="member-score-item"><span>${homeScoreIcon(x)}${esc(x)}</span><strong>${fmt(d.category_scores?.[x])}</strong></div>`).join('')}</div>
             ${frontline?'':'<p class="field-hint">PR = 认可加分 + 全勤分 − 扣分</p>'}
+            ${personalScoreExplanation(d,summary,frontline)}
           </details>
         </section>
         <div id="activityPoints" class="personal-points"></div>
@@ -226,7 +269,7 @@ async function renderHome(){
         <section class="personal-mail"><div class="personal-mail-title"><h2>来信与认可</h2></div>
           <div data-personal-mail-slot><div id="recognitionInbox"></div></div>
           ${state.me.guest_letter_access ? '<div id="guestLetterHomeEntry"></div>' : ''}
-          <section class="personal-records"><details><summary><span class="personal-row-icon">${navIcon('entries')}</span><span>我的认可<small>${esc(selectedMonthLabel)}的签卡记录</small></span><span class="personal-record-count">${esc((d.records||[]).length)} 张</span></summary>${summaryMarkup}<div class="mobile-records">${(d.records||[]).length?d.records.map((r,i)=>recognitionCard(r,i,homeReadOnly)).join(''):`<div class="empty">${isHistoricalMonth?`${selectedMonthLabel}暂无签卡`:'本月暂无签卡'}</div>`}</div></details></section>
+          <section class="personal-records"><details><summary><span class="personal-row-icon">${navIcon('entries')}</span><span>我的认可<small>${esc(selectedMonthLabel)}的签卡记录</small></span><span class="personal-record-count">${esc((d.records||[]).length)} 张</span></summary>${summaryMarkup}<div class="mobile-records">${(d.records||[]).length?recordCards:`<div class="empty">${isHistoricalMonth?`${selectedMonthLabel}暂无签卡`:'本月暂无签卡'}</div>`}</div></details></section>
         </section>
         <section class="panel personal-keepsakes"><div class="personal-section-heading"><h2>荣誉与回忆</h2><span>${esc(selectedMonthLabel)}</span></div>${personalActions}<p class="personal-honor-placeholder" hidden></p><div id="homeRankContent" class="panel personal-rank-content" role="tabpanel" aria-labelledby="homeRankView" hidden></div><div id="homeMemoryContent" role="tabpanel" aria-labelledby="homeMemoryView" hidden></div>${attendanceAvailable?'<div id="homeAttendanceContent" role="tabpanel" aria-labelledby="homeAttendanceView" hidden></div>':''}</section>
       </div>
@@ -235,6 +278,13 @@ async function renderHome(){
   mountRecognitionInbox(document.getElementById('recognitionInbox'),document.getElementById('homeRecognitionContext'),request,state.me.name);
   void mountGuestLetterHome(document.getElementById('guestLetterHomeEntry'),request);
   mountActivityPoints(document.getElementById('activityPoints'),request);
+  app.querySelector('[data-score-records]')?.addEventListener('click',()=>{
+    const records=app.querySelector('.personal-records details');
+    if(!request.isCurrent()||!records)return;
+    records.open=true;
+    records.querySelector('summary').focus({preventScroll:true});
+    records.scrollIntoView({block:'center'});
+  });
   if(guestRecognition){
     const index=(d.records||[]).findIndex(row=>Number(row.id)===Number(guestRecognition.id));
     const records=app.querySelector('.personal-records details');

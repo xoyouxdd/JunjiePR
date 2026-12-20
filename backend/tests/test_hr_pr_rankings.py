@@ -81,6 +81,7 @@ def test_points_export_matches_all_circles_page_and_background_download(client):
                  r['attraction_name'], r['group_label'], r['score']) for r in page['rows']]
     assert list(sheet.iter_rows(min_row=5, values_only=True)) == expected
     assert ('员工搜索', '排名合成') in list(direct['导出说明'].values)
+    assert [r[0] for r in direct['导出说明'].values][-2:] == ['导出人数', '排名范围']
 
     circle = next(r for r in page['rows'] if r['attraction_name'] == '矮人迷宫')
     with SessionLocal() as db:
@@ -156,6 +157,103 @@ def workbook(response):
     return load_workbook(BytesIO(response.content))
 
 
+def test_search_retains_position_and_reuses_the_authorized_board(client, monkeypatch):
+    from app.data_cache import invalidate_data_caches
+    from app.routers import statistics
+    login(client, "GSMTEST01")
+    invalidate_data_caches()
+    original = statistics.pr_ranking_payload
+    calls = []
+
+    def observed(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(statistics, "pr_ranking_payload", observed)
+    for category in ("overall", "recognition", "deduction", "absence", "points"):
+        params = {**BASE, "category": category}
+        url = "/api/pr-rankings"
+        data = client.get(url, params=params).json()
+        person = next(r for r in data["rows"] if r["employee_no"].startswith("9600") and r["rank"] > 1)
+        count = len(calls)
+        params["keyword"] = person["employee_no"]
+        result = client.get(url, params=params).json()
+        assert len(calls) == count
+        assert result["total"] == 1 and result["rank_total"] == data["total"]
+        assert result["rows"] == [person]
+        wb = workbook(client.get(url + "/export", params=params))
+        assert wb.active["A5" if category == "points" else "A2"].value == person["rank"]
+        wb.close()
+    invalidate_data_caches()
+    count = len(calls)
+    assert client.get(url, params=params).status_code == 200
+    assert len(calls) == count + 1
+
+
+def test_absence_clips_before_summing_and_reports_monthly_basis(client, monkeypatch):
+    from app.data_cache import invalidate_data_caches
+    from app.v2_models import SickLeaveRecord, AttendanceMonthlyScore
+    login(client, "GSMTEST01")
+    url = "/api/pr-rankings"
+    with SessionLocal() as db:
+        eid = db.query(Employee).filter_by(employee_no="9600000").one().id
+        for start, end, days, violation in [
+            ("2026-04-03", "2026-04-05", 2.5, False),
+            ("2026-04-16", "2026-04-16", 1, True),
+            ("2026-05-01", "2026-05-02", 1, False),
+        ]:
+            db.add(SickLeaveRecord(employee_id=eid, attendance_month=start[:7], leave_start_date=start,
+                leave_end_date=end, leave_days=days, charged_days=days, is_violation=violation,
+                submitted_by=eid, submitted_by_name="隔离数据"))
+        for month in ("2026-04", "2026-05"):
+            db.add(AttendanceMonthlyScore(employee_id=eid, attendance_month=month, eligible=True,
+                                          sick_deduction=3, final_score=9))
+        db.commit()
+        before = db.query(AttendanceMonthlyScore).count()
+    invalidate_data_caches()
+
+    def get(start, end, category="absence", **extra):
+        result = client.get(url, params={"start_date": start, "end_date": end, "category": category,
+                                          "keyword": "9600000", **extra})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    row = get("2026-04-04", "2026-04-04")["rows"][0]
+    assert row["registered_days"] == 2.5
+    assert (row["count"], row["leave_days"], row["recent_date"]) == (1, 1, "2026-04-04")
+    data = get("2026-04-05", "2026-05-02", subtype_id=1)
+    row = data["rows"][0]
+    assert (row["count"], row["leave_days"], row["charged_days"], row["score"]) == (2, 1.5, 1.5, 6)
+    assert data["partial_month"] and "整月" in data["attendance_note"]
+    assert get("2026-05-02", "2026-05-02")["rows"][0]["count"] == 0
+    assert get("2026-04-01", "2026-04-30", subtype_id=2)["rows"][0]["leave_days"] == 1
+    overall = get("2026-04-30", "2026-05-01", "overall")
+    assert overall["attendance_months"] == ["2026-04", "2026-05"]
+    assert overall["rows"][0]["attendance_score"] == 18
+    common = ["排名", "员工号", "工号状态", "姓名", "角色", "小组"]
+    absence_headers = common + ["缺勤类型", "登记次数", "缺勤天数", "计费天数", "扣减全勤分", "最近一次缺勤"]
+    params = {"start_date": "2026-04-05", "end_date": "2026-04-05", "keyword": "9600000"}
+    for category in ("overall", "absence"):
+        wb = workbook(client.get(url + "/export", params={**params, "category": category}))
+        assert "整月" in dict(wb["导出说明"].values)["全勤口径"]
+        if category == "absence":
+            assert list(next(wb.active.values)) == absence_headers + ["原单登记天数"]
+            assert wb.active["I2"].value == wb.active["J2"].value == 0.5
+            assert wb.active["M2"].value == 2.5
+        else:
+            assert list(next(wb.active.values)) == common + ["加分", "扣分", "全勤分", "综合分"]
+        wb.close()
+    monkeypatch.setattr("app.services.performance_rankings.acting_period_notes",
+                        lambda db, ids, start, end: {eid: "含 TA 主管期间得分"})
+    wb = workbook(client.get(url + "/export", params={**params, "category": "absence"}))
+    assert list(next(wb.active.values)) == absence_headers + ["备注", "原单登记天数"]
+    assert wb.active["M2"].value == "含 TA 主管期间得分"
+    assert wb.active["N2"].value == 2.5
+    wb.close()
+    with SessionLocal() as db:
+        assert db.query(AttendanceMonthlyScore).count() == before
+
+
 @pytest.mark.parametrize('account',ACCOUNTS)
 def test_hr_queries_and_exports_match_gsm_for_own_circle(client,account):
     c=client;login(c,account)
@@ -182,6 +280,9 @@ def test_hr_queries_and_exports_match_gsm_for_own_circle(client,account):
                 # recipients, while the manager context covers all signer venues.
                 assert list(hr_wb.active.values)==list(gsm_wb.active.values)
                 assert any('仅本圈CM/TR' in str(row) for row in hr_wb['导出说明'].values)
+                assert [r[0] for r in hr_wb['导出说明'].values][6:12] == [
+                    '导出人数', None, '被认可人群', '统计口径', '景点明细', '范围说明',
+                ]
             else:
                 assert [list(s.values) for s in hr_wb]==[list(s.values) for s in gsm_wb]
             assert me['employee_no'] in hr_wb.properties.description
@@ -229,16 +330,17 @@ def test_hr_cannot_access_supervisor_performance_by_any_entry(client,account):
 
 def test_old_supervisor_cache_cannot_bypass_current_hr_restrictions(client):
     from time import monotonic
-    from app.routers import statistics
+    from app import data_cache
     c=client;login(c,'HR-HEAT');me=c.get('/api/me').json()
-    key=(me['id'],('HR_CIRCLE',),BASE['start_date'],BASE['end_date'],'overall',None,'score','',1,20,me['attraction_id'],'supervisor')
-    with statistics._pr_ranking_cache_lock:
-        statistics._pr_ranking_response_cache[key]=(monotonic()+600,b'{"old_supervisor_data":true}')
+    board=(me['id'],('HR_CIRCLE',),0,BASE['start_date'],BASE['end_date'],'overall',None,'score',me['attraction_id'],'supervisor')
+    key=(board,'',1,20)
+    with data_cache._pr_ranking_cache_lock:
+        data_cache._pr_ranking_response_cache[key]=(monotonic()+600,b'{"old_supervisor_data":true}')
     try:
         response=c.get('/api/pr-rankings',params={'start_date':BASE['start_date'],'end_date':BASE['end_date'],'population':'supervisor'})
         assert response.status_code==403 and 'old_supervisor_data' not in response.text
     finally:
-        with statistics._pr_ranking_cache_lock:statistics._pr_ranking_response_cache.pop(key,None)
+        with data_cache._pr_ranking_cache_lock:data_cache._pr_ranking_response_cache.pop(key,None)
 
 
 @pytest.mark.parametrize('category',['leader','gsm_leader'])

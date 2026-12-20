@@ -118,8 +118,14 @@ async function renderMonthClose(){
     const remaining=checklist.reduce((sum,row)=>sum+Number(row.count),0);
     const allowedTabs=new Set(menuItems().map(([id])=>id));
     const checklistRows=checklist.map(row=>monthCloseChecklistRow(row,allowedTabs)).join('')||'<li>暂无待核对项目</li>';
+    const reminders=(data.advisories||[]).map(row=>
+      `<li class="notice"><strong>${esc(row.title)}</strong><p>${esc(row.message)}</p>${
+        row.target&&allowedTabs.has(row.target)?`<button type="button" class="secondary" data-month-target="${esc(row.target)}">前往核对</button>`:''}</li>`
+    ).join('');
     const status=data.is_closed?`<span class="badge danger">已月结</span> ${esc(data.closed_by_name||'')} · ${esc(data.closed_at||'')}`:'<span class="badge ok">未月结</span>';
     result.innerHTML=`<h2 tabindex="-1">${monthHeading(data)}</h2><p>${status}</p>${data.is_closed?`<p>关闭原因：${esc(data.close_reason||'未填写')}</p><p>实际生效范围：<strong>${esc(reopenScope)}</strong></p>${data.reopen_block_reason?`<p class="notice">${esc(data.reopen_block_reason)}</p>`:''}`:`<p>以下项目全部为 0 后才可关闭月结。</p>`}${!data.is_closed&&data.close_block_reason?`<p class="notice">${esc(data.close_block_reason)}</p>`:''}<h3>月结检查清单</h3><p class="field-hint" role="status">${returning?'已刷新 · ':''}剩余 ${remaining} 项</p><ul class="month-close-checklist">${checklistRows}</ul><div data-month-detail-host></div><div class="actions">${!data.is_closed&&data.can_close?'<button type="button" class="primary" data-month-close>确认关闭月结</button>':''}${data.is_closed&&data.can_reopen?`<button type="button" class="warn" data-month-reopen>${globalReopen?'临时开放全部景点圈月结':'临时开放月结'}</button>`:''}</div>`;
+    if(reminders)result.querySelector('[data-month-detail-host]').insertAdjacentHTML('afterend',
+      `<section data-month-advisories><h3>核对提醒</h3><p class="field-hint">以下提醒不计入剩余项，不影响月结操作。</p><ul class="month-close-checklist">${reminders}</ul></section>`);
     if(returning)result.querySelector('h2').focus();
 
     let detailSequence=0;

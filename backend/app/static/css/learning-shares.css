@@ -101,3 +101,24 @@
 }
 @media (max-width: 600px) {.learning-library{padding:18px 14px}.learning-circles{gap:10px}.learning-circles button{font-size:var(--fs-base)}.learning-watermarks span{font-size:var(--fs-xs)}.learning-reading-content{padding:14px}.learning-pdf{height:480px}.learning-row{gap:11px;padding:12px 0}.learning-heading h2{font-size:var(--fs-2xl)}.learning-heading-actions>button,.learning-search button{padding-inline:9px}.learning-categories button{padding-inline:9px}}
 @media print {.learning-library .learning-watermarks{display:grid!important;print-color-adjust:exact}}
+
+#app .learning-library .learning-heading{margin-bottom:6px}
+#app .learning-library .learning-personal>summary{min-height:44px;padding-inline:12px}
+#app .learning-library .learning-search{margin:12px 0 10px}
+#app .learning-library .learning-search button{width:auto;min-height:44px}
+#app .learning-library .learning-categories{margin:8px 0;gap:6px}
+#app .learning-library .learning-categories button{width:auto;padding:7px 12px;min-height:44px;font-size:var(--fs-base);border-radius:9px}
+#app .learning-library .learning-categories button[aria-pressed="false"]{background:var(--surface-soft);color:var(--text-label);border:1px solid var(--line)}
+#app .learning-library .learning-categories button[aria-pressed="true"]{background:var(--primary);color:var(--text-on-dark);border:1px solid var(--primary)}
+#app .learning-library .learning-list .learning-row{gap:12px;padding:13px 0;border-color:var(--line)}
+#app .learning-library .learning-list .learning-row h3{margin:0;line-height:1.45}
+#app .learning-library .learning-list .learning-row :is(small,p,footer){color:var(--text-secondary);font-size:var(--fs-sm)}
+#app .learning-library .learning-list .learning-row :is(p,footer){display:inline;margin:0}
+#app .learning-library .learning-list .learning-row footer::before{content:' · ';white-space:pre}
+#app .learning-library .learning-list .learning-document{background:var(--surface-tint);color:var(--primary-dark)}
+@media(max-width:600px){
+  #app .learning-library .learning-categories button{padding:7px 9px}
+  #app .learning-library .learning-list .learning-row{gap:9px}
+  #app .learning-library .learning-list .learning-document{padding:9px}
+  #app .learning-library .learning-heading-actions{gap:6px}
+}

@@ -436,16 +436,42 @@ def create_revision(db,user,id,data):
 
 
 @router.get('/{id}/revisions')
-def revisions(id: int, db: Session = Depends(get_db), user: V2User = Depends(member)):
-    row=db.get(Share,id);domain.require_read(db,user,row)
-    if not domain.editing(user,row.circle_id):raise HTTPException(403,'没有修改记录查看权限')
-    q=db.query(Revision).filter_by(share_id=id)
-    if row.owner_id!=user.id and not domain.management(user,row.circle_id):q=q.filter_by(editor_id=user.id)
-    rows=q.order_by(Revision.created_at.desc()).limit(50).all()
-    names={e.id:e.name for e in db.query(Employee).filter(Employee.id.in_({r.editor_id for r in rows}))}
-    return {'items':[{'id':r.id,'editor':names[r.editor_id],'base_version':r.base_version,'title':r.title,'body':r.body,'category':r.category,
-        'assets':[{'id':a.id,'filename':a.filename,'media_type':a.media_type} for a in db.query(Asset).filter(Asset.id.in_(json.loads(r.assets)))],
-        'summary':r.summary,'status':r.status,'reason':r.reason,'created_at':r.created_at} for r in rows]}
+def revisions(id: int, db: Session = Depends(get_db), user: V2User = Depends(member),
+              pending_page: int = 1, history_page: int = 1):
+    row = db.get(Share, id)
+    domain.require_read(db, user, row)
+    if not domain.editing(user, row.circle_id):
+        raise HTTPException(403, '没有修改记录查看权限')
+    q = db.query(Revision).filter_by(share_id=id)
+    if row.owner_id != user.id and not domain.management(user, row.circle_id):
+        q = q.filter_by(editor_id=user.id)
+
+    counts = dict(q.with_entities(Revision.status, func.count(Revision.id)).group_by(Revision.status).all())
+    size = 10
+
+    def section(condition, total, requested):
+        pages = max(1, (total + size - 1) // size)
+        page = min(max(1, requested), pages)
+        rows = (q.filter(condition).order_by(Revision.created_at.desc(), Revision.id.desc())
+                .offset((page - 1) * size).limit(size).all()) if total else []
+        return rows, {"page": page, "pages": pages, "total": total}
+
+    pending_count = counts.get("pending", 0)
+    waiting, pending = section(Revision.status == "pending", pending_count, pending_page)
+    past, history = section(Revision.status != "pending", sum(counts.values()) - pending_count, history_page)
+    rows = waiting + past
+    names = dict(db.query(Employee.id, Employee.name).filter(
+        Employee.id.in_({r.editor_id for r in rows})).all()) if rows else {}
+    attachments = {r.id: json.loads(r.assets) for r in rows}
+    ids = {aid for values in attachments.values() for aid in values}
+    assets = {a.id: {"id": a.id, "filename": a.filename, "media_type": a.media_type}
+              for a in db.query(Asset.id, Asset.filename, Asset.media_type).filter(Asset.id.in_(ids))} if ids else {}
+    return {"pending": pending, "history": history, "items": [
+        {"id": r.id, "editor": names.get(r.editor_id, "原编辑人"), "base_version": r.base_version,
+         "title": r.title, "body": r.body, "category": r.category,
+         "assets": [assets[aid] for aid in attachments[r.id] if aid in assets],
+         "summary": r.summary, "status": r.status, "reason": r.reason, "created_at": r.created_at}
+        for r in rows]}
 
 
 @router.get('/{id}/revisions/{revision_id}/assets/{asset_id}')

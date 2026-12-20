@@ -40,6 +40,15 @@ async function verifyLanding(browser, role, width) {
     await story.waitFor();
     assert.equal(await page.locator('#app').getAttribute('data-view'), landingTab);
     assert.equal(await story.locator('[data-wish-scratch]').count(), 1);
+    const toggle=story.locator('[data-workbench-wish-toggle]');
+    if(isFrontline)assert.equal(await toggle.count(),0);
+    else{
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      assert(await story.locator('[data-wish-scratch]').isHidden());
+      assert(await story.evaluate(el=>el.previousElementSibling.id==='app'));
+      await toggle.click();
+      assert(await story.locator('[data-wish-scratch]').isVisible());
+    }
     if(['CM','GSM'].includes(role)||(width > 760&&role === 'SYSTEM_ADMIN')){
       await story.locator('[data-wish-reveal]').click();
       await story.locator('[data-wish-favorite]').click();

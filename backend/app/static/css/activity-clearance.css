@@ -1,0 +1,146 @@
+/* The clearance template shares the activity shell and its light/dark surface tokens. */
+.activities-page .activity-create-actions,.activities-page .activity-manage-bar {display:flex;flex-wrap:wrap;gap:8px}
+.activities-page .activity-manage-bar>span {white-space:nowrap}
+.activities-page .activity-create-actions button {padding:8px 12px;white-space:normal}
+.cs-event,.cs-stack,.cs-group,.cs-picker,.cs-config,.cs-sign-item,.cs-fields,.cs-product,.cs-summary,.cs-numbers {min-width:0;overflow-wrap:anywhere}
+.cs-row button,[data-clearance-editor] .activity-actions button {width:auto}
+.cs-tabs button {flex:1}
+.cs-stack .cs-numbers {scroll-margin-top:120px}
+.cs-stack .cs-numbers .cs-paging {display:flex;justify-content:center;gap:5px}
+.cs-stack .cs-paging button {padding:6px;font-size:12px;width:auto}
+.cs-event .cs-product:has(.cs-numbers) {grid-column:1/-1;grid-template-columns:minmax(125px,1fr) 2fr;align-items:center}
+.cs-event .cs-product:has(.cs-numbers) .cs-numbers {grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px}
+.cs-event .cs-product:has(.cs-numbers) .cs-paging {grid-column:1/-1}
+.cs-event .activity-event-body,.cs-stack,.cs-picker,.cs-product-copy,.cs-fields,.cs-sign-item,.cs-summary,.cs-numbers {display:grid;gap:12px}
+.cs-event .activity-event-body {display:block}
+.cs-event .activity-card-copy,.cs-banner strong {width:48%;max-width:480px}
+.cs-banner,.activities-page .activity-event.cs-event>summary {
+  display:flex;align-items:center;justify-content:flex-start;min-height:155px;padding:18px 22px;
+  background:#111844 linear-gradient(90deg,#101742 0%,#101742e0 21%,#10174200 54%);
+  background-image:linear-gradient(90deg,#0e163efc 0%,#101944b8 34%,transparent 61%),url('../images/activity-clearance.jpg');
+  background-size:cover,auto 100%;background-position:center,right center;background-repeat:no-repeat;
+  color:#fff6dc;list-style:none;
+}
+.activities-page .activity-event.cs-event[open]>summary {min-height:clamp(165px,23vw,258px);padding-inline:clamp(18px,4vw,44px)}
+.activities-page .activity-event.cs-event>summary .activity-card-copy {display:grid;align-content:center;flex:none;gap:6px;padding:0}
+.activities-page .activity-event.cs-event>summary .activity-card-copy b,.cs-banner strong {
+  color:#fff9e6;font-size:clamp(20px,2vw,26px);line-height:1.3;overflow-wrap:anywhere;white-space:normal;text-shadow:0 2px 6px #0b103f;
+}
+.activities-page .activity-event.cs-event[open]>summary .activity-card-copy b {font-size:clamp(22px,3vw,36px)}
+.activities-page .activity-event.cs-event>summary small {color:#ffe1a1;font-weight:600}
+.cs-event .activity-card-cta-label {color:#7bf2de;font-size:13px}
+.cs-banner {border-radius:14px;min-height:146px}
+.cs-banner strong {font-size:26px}
+.cs-row {display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-width:0}
+.cs-between {justify-content:space-between}
+.cs-fields {grid-template-columns:repeat(3,minmax(0,1fr))}
+.cs-fields.two {grid-template-columns:repeat(2,minmax(0,1fr))}
+.cs-stack :is(label,input,select,textarea),.cs-stack * {min-width:0;max-width:100%}
+.cs-stack :is(label,small),.cs-rules {line-height:1.6}
+.cs-stack small,.cs-sign-item small {display:block;color:var(--muted);font-size:13px}
+.cs-stack :is(h3,p),.cs-rules p {margin:0}
+.cs-stack h3 {font-size:16px;line-height:1.45}
+.cs-stack button,.cs-row button,.cs-row a {min-height:39px;height:auto;white-space:normal;padding:8px 12px;font-size:14px}
+.cs-row input {flex:1 1 150px}
+.cs-stack :is(.cs-group,.cs-config),.cs-person {background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:13px}
+.cs-group+.cs-group {margin-top:9px}
+.cs-stack [data-cs-status]:empty,.cs-reprice:empty {display:none}
+.cs-clock {display:block;line-height:1.45;font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}
+.cs-clock[data-level=soon],.cs-clock[data-level=last] {width:fit-content;border-radius:6px;padding:2px 6px;background:#fff1d7;color:#904100}
+.cs-clock[data-level=last] {background:#ffe1de;color:#a5231e}
+.cs-stack .cs-notice,.cs-reprice {display:grid;gap:5px;border-radius:12px;padding:12px 14px;color:#822e1d;background:#ffeedf;font-size:14px;overflow-wrap:anywhere}
+.cs-notice .cs-row button {width:auto;font-size:13px}
+.cs-stack .cs-notice button.cs-link {color:#722d16}
+.cs-badge {display:inline-grid;place-items:center;padding:1px 5px;min-width:19px;background:#bc3025;color:white;border-radius:12px;font-size:12px}
+.cs-budget {font-size:13px;color:var(--text-secondary);padding:2px 0}
+.cs-budget b {font-size:16px;color:var(--primary)}
+.cs-meters {display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:5px 0}
+.cs-meter>div {display:flex;align-items:baseline;justify-content:space-between;gap:4px;flex-wrap:wrap;font-size:13px}
+.cs-meter b {font-size:18px;font-variant-numeric:tabular-nums}
+.cs-meter progress {appearance:none;display:block;height:9px;width:100%;border:none;overflow:hidden;border-radius:8px;background:var(--line);margin-top:6px;accent-color:var(--meter)}
+.cs-meter.actual {--meter:#078678}
+.cs-meter.estimate {--meter:#d9891f}
+.cs-meter progress::-webkit-progress-bar {background:var(--line)}
+.cs-meter progress::-webkit-progress-value {background:var(--meter)}
+.cs-meter progress::-moz-progress-bar {background:var(--meter)}
+@media(max-width:520px){
+ .cs-meters {grid-template-columns:1fr;gap:10px}
+ .cs-event .cs-budget .cs-link {padding:5px 2px;min-height:35px}
+ .cs-event .cs-notice .cs-row button {padding:7px}
+}
+.cs-stack summary {font-weight:650;cursor:pointer;line-height:1.6}
+.cs-stack summary+div {margin-top:12px}
+.cs-config .cs-picker {gap:6px}
+.cs-config [data-options]:empty,.cs-picker [data-picked]:empty {display:none}
+.cs-thumb {width:72px;height:72px;object-fit:contain;border-radius:8px}
+.cs-rules {display:grid;gap:10px;font-size:14px}
+.cs-rules strong,.cs-stack .cs-alert {color:var(--danger,#b64625)}
+.cs-stack .cs-good {color:var(--success,#168461);font-weight:650}
+.cs-claim,.cs-summary,.cs-sign-item {padding:12px 14px;background:color-mix(in srgb,var(--primary) 7%,var(--panel));border-radius:12px;line-height:1.6}
+.cs-summary {gap:4px}
+.cs-event .cs-link {background:none;border:none;padding:4px 0;color:var(--primary);min-height:32px;box-shadow:none}
+.activities-page .cs-event .cs-stack button[aria-pressed="true"] {background:#203f60;border-color:#203f60;color:#fff}
+.cs-event button.cs-link[aria-pressed="true"] {padding:6px 10px;border-radius:10px}
+.cs-zones {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.cs-zones button.secondary {text-align:left;display:grid;gap:4px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;min-height:72px}
+.cs-zones button.secondary b {font-size:16px}
+.cs-zones button.secondary b span {font-size:12px;font-weight:500;margin-left:4px}
+.cs-event .activity-card-copy b {text-wrap:balance}
+.cs-zones button[aria-pressed="true"] small {color:inherit}
+.cs-zones button.secondary:last-child:not([aria-pressed=true]) {background:#fff0d6;color:#863f09;border-color:#edd6ac}
+.cs-zones button.secondary:last-child:not([aria-pressed=true]) small {color:#855326}
+.cs-shelf {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,219px),1fr));gap:14px;align-items:start}
+.cs-product {border-radius:16px;background:var(--panel);border:1px solid var(--line);overflow:hidden;display:grid}
+.cs-product-copy {padding:14px;gap:7px;font-size:14px}
+.cs-product-copy p {font-size:13px;color:var(--muted);white-space:pre-line}
+.cs-stack .cs-image {display:grid;place-items:center;width:100%;aspect-ratio:1.55;border:none;padding:0;border-radius:0;overflow:hidden;background:#f1f4f7;box-shadow:none}
+.cs-image img {width:100%;height:100%;object-fit:contain;min-height:0}
+.cs-stack .cs-empty-art {background:linear-gradient(145deg,#121b45,#254481);color:#ffe0a0;font-weight:750;font-size:22px;letter-spacing:3px}
+.cs-stack .cs-empty-art[data-color="1"] {background:linear-gradient(140deg,#0f505b,#277979);color:#dcfff7}
+.cs-stack .cs-empty-art[data-color="2"] {background:linear-gradient(140deg,#344967,#798aae);color:#fff}
+.cs-stack .cs-empty-art[data-color="3"] {background:linear-gradient(140deg,#ffc450,#ffde92);color:#693712}
+.cs-price b {font-size:23px}
+.cs-numbers {padding:0 12px 12px;gap:0;font-size:13px}
+.cs-numbers>div,.cs-pick-line {display:flex;gap:9px;align-items:center;flex-wrap:wrap;justify-content:space-between;border-top:1px solid var(--line);padding:12px 0}
+.cs-numbers>div small {font-size:12px}
+.cs-pick-line>div:not(.cs-image,.cs-row) {flex:1 1 145px}
+.cs-pick-line .cs-image {width:54px;height:54px;aspect-ratio:1;border-radius:9px;font-size:11px;letter-spacing:0}
+.cs-pick-line input[type=checkbox] {width:20px;height:20px;flex-shrink:0;accent-color:var(--primary)}
+.cs-person h3 {margin-bottom:10px}
+.cs-search input {max-width:390px}
+.cs-person .cs-row button {font-size:13px}
+@media(max-width:760px){
+ .cs-zones {grid-template-columns:1fr 1fr;gap:8px}
+ .cs-zones button.secondary {padding:9px;gap:2px}
+ .cs-stack small {font-size:12px}
+ .cs-event .cs-row button,.cs-stack button {font-size:13px;padding:8px 10px;min-height:42px}
+ .cs-shelf {grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+ .cs-product-copy {padding:10px;gap:6px;font-size:13px}
+ .cs-product-copy h3 {font-size:15px}
+ .cs-product-copy .cs-link {padding:3px 0;font-size:12px}
+ .cs-product-copy small {font-size:11px}
+ .cs-event .cs-product:has(.cs-numbers) .cs-numbers {grid-template-columns:1fr}
+ .cs-event .cs-product:has(.cs-numbers) {grid-template-columns:1fr 1.25fr}
+ .cs-numbers>div button {width:auto}
+ .cs-event .cs-row button,.cs-stack .activity-actions button {width:auto}
+ .cs-stack .activity-actions button {flex:1}
+ .cs-event .cs-filters button {padding:6px;font-size:12px}
+ .activities-page .activity-event.cs-event[open]>summary .activity-card-copy b {font-size:19px}
+ .activities-page .activity-event.cs-event>summary .activity-card-copy {width:44%}
+ .cs-group .cs-fields {gap:6px}
+ .cs-fields.two {grid-template-columns:1fr}
+ .cs-group .cs-fields :is(select,input) {padding-inline:6px}
+ .cs-stack .cs-group {padding:10px}
+ .cs-event .cs-filters {gap:5px}
+ .activities-page .activity-event.cs-event>summary {min-height:147px;padding:15px;background-size:cover,auto 100%}
+ .activities-page .activity-event.cs-event>summary .activity-card-copy {width:54%}
+ .activities-page .activity-event.cs-event>summary .activity-card-copy b {font-size:19px}
+ .activities-page .activity-event.cs-event[open] .activity-event-body {padding:12px}
+ .cs-event .cs-person {padding:11px}
+ .activities-page .activity-manage-bar .activity-create-actions {display:grid;grid-template-columns:1fr 1fr;width:100%}
+}
+@media(max-width:365px){
+ .cs-shelf {grid-template-columns:1fr}
+ .cs-stack .cs-fields {grid-template-columns:1fr}
+ .cs-stack .cs-pick-line .cs-image {width:42px;height:42px}
+}

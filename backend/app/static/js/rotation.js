@@ -65,7 +65,10 @@ function openTab() {
   if(!RT.data)return;
   if(tab==='week')void weeklyOpen();
   if(tab==='draft')void loadDaily(daily.date||RT.data.clock.date,daily.time);
-  if(tab!=='records'&&typeof leaveRotationRecords==='function')leaveRotationRecords();
+  if(tab!=='records'){
+    if(typeof leaveRotationRecords==='function')leaveRotationRecords();
+    if(typeof rotationAnalytics!=='undefined')rotationAnalytics.layout(false);
+  }
   if (tab === 'roster' && !view.roster) loadRoster(view.rosterDate || RT.data.clock.date);
   if (tab === 'settings' && !$app.querySelector('#settingsForm')) {
     view.config = null;
@@ -1035,18 +1038,38 @@ function loadRotationRecordAsset(path){
   recordAssets.set(path,pending);
   return pending;
 }
-async function openRotationRecords(){
+function openRotationLine(line){
+  if(!me.capabilities.can_records)return;
+  closeModal();
+  tab='records';
+  renderTabs();
+  void openRotationRecords(line);
+}
+
+async function openRotationRecords(line){
+  if(typeof leaveRotationRecords==='function')leaveRotationRecords();
   const host=document.createElement('div');
-  host.dataset.recordsRoot='';
+  host.dataset.recordShell='';
   host.innerHTML='<p class="panel" role="status">正在打开轮岗记录…</p>';
   $app.replaceChildren(host);
   try{
-    await Promise.all(['../css/rotation-records.css','rotation-record-picker.js','rotation-person-history.js','rotation-records.js'].map(loadRotationRecordAsset));
-    if(host.isConnected&&tab==='records'&&me.capabilities.can_manage)mountRotationRecords(host);
+    await Promise.all([
+      '../css/rotation-records.css','rotation-record-picker.js','rotation-person-history.js','rotation-records.js',
+      '../css/rotation-review.css','rotation-review.js','../css/rotation-analytics.css','rotation-analytics.js',
+    ].map(loadRotationRecordAsset));
+    if(!host.isConnected||tab!=='records'||!me.capabilities.can_records)return;
+    if(line)rotationReview.openLine(line);
+    const analytics=rotationAnalytics.active();
+    const panel=analytics?rotationAnalytics.panel():rotationReview.active()?rotationReview.panel():'<div data-records-root></div>';
+    host.innerHTML=rotationReview.nav()+panel;
+    rotationAnalytics.layout(analytics);
+    rotationReview.bind();
+    if(analytics)rotationAnalytics.bind();
+    else if(!rotationReview.active())mountRotationRecords(host.querySelector('[data-records-root]'));
   }catch(error){
     if(!host.isConnected||tab!=='records')return;
     host.innerHTML='<section class="panel"><p role="alert">记录页面加载失败</p><button type="button" class="secondary">重试</button></section>';
-    host.querySelector('button').onclick=openRotationRecords;
+    host.querySelector('button').onclick=()=>openRotationRecords(line);
   }
 }
 
@@ -1270,8 +1293,8 @@ RT.render = (fromTicker,forceDaily=false,{refreshSettings=false}={}) => {
   if (fromTicker && tab !== 'board') return;
   if(tab==='week')return;
   if(tab==='records'){
-    if(me.capabilities.can_manage){
-      if(!$app.querySelector('[data-records-root]'))void openRotationRecords();
+    if(me.capabilities.can_records){
+      if(!$app.querySelector('[data-record-shell]'))void openRotationRecords();
       return;
     }
     if(typeof leaveRotationRecords==='function')leaveRotationRecords();

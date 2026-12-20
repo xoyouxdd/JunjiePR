@@ -7,6 +7,19 @@ import { api } from './api.js';
 const editedForms=new Set();
 function clearFormEdits(form){editedForms.delete(form);}
 function pendingForms(){return [...editedForms].filter(form=>{if(!form.isConnected){editedForms.delete(form);return false;}return true;});}
+function confirmFormExit(forms){
+  const busy=forms.some(form=>form.dataset.submitting==='true');
+  return confirmModal(busy?'操作仍在提交':'内容尚未提交',busy?'<p>提交仍在进行，离开后请先核对记录，避免重复操作。确定离开吗？</p>':'<p>离开后未提交的内容可能丢失，确定离开吗？</p>','确认离开');
+}
+// A browser traversal fires no click. Use the same protection as a menu click.
+export function confirmHistoryExit(){
+  const forms=pendingForms();
+  if(!forms.length)return null;
+  return confirmFormExit(forms).then(leave=>{
+    if(leave)forms.forEach(clearFormEdits);
+    return leave;
+  });
+}
 function installFormProtection(){
   let prompting=false,approved=null;
   const remember=event=>{const form=event.target.closest?.('form.form-stack,[data-form-draft]');if(form)editedForms.add(form);};
@@ -22,9 +35,8 @@ function installFormProtection(){
     event.preventDefault();event.stopImmediatePropagation();
     if(prompting)return;
     prompting=true;
-    const busy=forms.some(form=>form.dataset.submitting==='true');
     try{
-      if(await confirmModal(busy?'操作仍在提交':'内容尚未提交',busy?'<p>提交仍在进行，离开后请先核对记录，避免重复操作。确定离开吗？</p>':'<p>离开后未提交的内容可能丢失，确定离开吗？</p>','确认离开')){
+      if(await confirmFormExit(forms)){
         // Task polling may replace this control while the confirmation is open.
         const task=target.dataset.exportRecover;
         const active=target.isConnected?target:task&&document.querySelector(`[data-export-recover="${CSS.escape(task)}"]`);

@@ -31,6 +31,41 @@ RANK_FIELDS = ("rank", "employee_id", "employee_no", "employee_name", "attractio
 SCORE_FIELDS = ("recognition_score", "attendance_score", "deduction_score", "total_score")
 
 
+def report_difference(archived, live):
+    """Compare the same month's main indicators, including changes that net to zero."""
+    def metrics(data):
+        values = dict(data["summary"])
+        for section, keys in (("attendance", ("eligible", "perfect", "absence")),
+                              ("backlog", ("materials_new", "materials_carried", "reviews_new", "reviews_carried")),
+                              ("engagement", ("assigned_tasks", "done_tasks", "guest_letters"))):
+            if section in data:
+                for key in keys:
+                    values[key] = sum(row.get(key) or 0 for row in data[section])
+        return values
+
+    def people(data):
+        return {row["employee_id"]: tuple(row.get(key) for key in ("attraction_id", "category", *SCORE_FIELDS))
+                for group in data["rankings"] for row in group["rows"]}
+
+    labels = {
+        "employee_count": "计分人数", "recognition_count": "确认认可次数", "scoring_recognition_count": "纳入认可次数",
+        "recognized_people": "获认可人数", "deduction_count": "有效处分次数",
+        "recognition_score": "实际加分", "deduction_score": "实际扣分", "attendance_score": "全勤分",
+        "total_score": "综合分", "eligible": "可评全勤人数", "perfect": "全勤人数", "absence": "缺勤人数",
+        "materials_new": "本月待补材料", "materials_carried": "前期待补材料",
+        "reviews_new": "本月待审核处分", "reviews_carried": "前期待审核处分",
+        "assigned_tasks": "培训任务", "done_tasks": "已完成培训", "guest_letters": "宾客来信",
+    }
+    old, new = metrics(archived), metrics(live)
+    changes = [{"label": label, "before": old[k], "after": new[k]} for k, label in labels.items()
+               if k in old and k in new and old[k] != new[k]]
+    before, after = people(archived), people(live)
+    return {"changes": changes, "added": len(after.keys() - before.keys()),
+            "removed": len(before.keys() - after.keys()),
+            "changed": sum(before[eid] != after[eid] for eid in before.keys() & after.keys()),
+            "scoring_closed": live["scoring_closed"], "archive_version": archived["archive_version"]}
+
+
 def require_report(user):
     if user.role.code == "ADMIN" and user.delegated("report"):
         return
@@ -93,7 +128,8 @@ def report_groups(db, end, names, scores, snapshots):
     return sorted(rows, key=lambda r: (-r["average"], r["group_id"]))
 
 
-def report_data(db, month, attraction_id=None, *, with_trend=True, trend_months=6, insights=True, details=True):
+def report_data(db, month, attraction_id=None, *, with_trend=True, trend_months=6, insights=True, details=True,
+                attendance_change=True):
     checked_month(month)
     if not "0001-01" <= month <= "9998-12" or ((with_trend or insights) and month < "0002-01"):
         raise HTTPException(400, "请选择可比较期初与历史趋势的月份")
@@ -161,13 +197,15 @@ def report_data(db, month, attraction_id=None, *, with_trend=True, trend_months=
         data["engagement"] = engagement_rows(db, month, scoped, window)
         data["backlog"] = declaration_backlog(db, scoped, window)
         data["attendance"] = attendance_rows(db, month, scoped, scores, excluded, window)
+        for row, circle in zip(data["attendance"], circle_rows):
+            row.update({key: circle[key] for key in ("loa", "sta", "excluded")})
+    if insights and attendance_change:
         prior_month = trend_month_keys(month, 2)[0]
         prior_scores, prior_excluded, _ = report_scores(db, prior_month, attraction_id, scoped)
         prior_score_circles = {r["attraction_id"] for r in prior_scores} | {r["attraction_id"] for r in prior_excluded.values()}
         prior = {r["id"]: r for r in attendance_rows(db, prior_month, scoped, prior_scores, prior_excluded)}
-        for row, circle in zip(data["attendance"], circle_rows):
+        for row in data["attendance"]:
             previous = prior[row["id"]]
-            row.update({key: circle[key] for key in ("loa", "sta", "excluded")})
             row["absence_change"] = row["absence"] - previous["absence"] if previous["absence"] or row["id"] in prior_score_circles else None
             row["perfect_change"] = row["perfect"] - previous["perfect"] if window.elapsed and previous["eligible"] else None
     data["trend"] = []
