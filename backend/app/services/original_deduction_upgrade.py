@@ -8,7 +8,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.deduction_materials import duplicate_deduction_material_id
-from app.deduction_policy import require_lead_statement, lead_statement_filter, DECISION_DATED_LEVEL_CODES, GSM_CORRECTION_LEVEL_CODES, deduction_level_label
+from app.deduction_policy import RETIRED_CLOCK_CODES, require_lead_statement, lead_statement_filter, DECISION_DATED_LEVEL_CODES, GSM_CORRECTION_LEVEL_CODES, deduction_level_label
 from app.idempotency import submission_payload_digest
 from app.month_closure import ensure_employee_score_months_open
 from app.services.attendance import loa_excludes_month
@@ -16,7 +16,7 @@ from app.services.identity import primary_role_assignment_at
 from app.services.scoring_policies import stored_deduction_points
 from app.v2_auth import V2User
 from app.v2_models import (
-    DeductionLevel, DeductionOriginalUpgrade, DeductionRecord,
+    DeductionLevel, DeductionOriginalUpgrade, DeductionRecord, DeductionType,
     DeductionUpgradeRequest, Employee, StoredFile,
 )
 
@@ -48,6 +48,8 @@ def require_gsm_standalone_correction(db: Session, row: DeductionRecord, user: V
 
 
 def restore_event_check(db: Session, row: DeductionRecord) -> dict:
+    if db.get(DeductionType, row.deduction_type_id).code in RETIRED_CLOCK_CODES:
+        raise HTTPException(409, "原考勤类型已合并，请先由管理员核对并更正类型再还原")
     if row.voided_at is None:
         raise HTTPException(409, "缺少可核实的作废时间，不能直接还原")
     incident = row.incident_on or row.occurred_on

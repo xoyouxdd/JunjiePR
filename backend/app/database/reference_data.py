@@ -281,6 +281,7 @@ def seed_reference_data(db) -> None:
         ("ATT_REMOTE_CLOCK", "考勤-异地打卡"),
     )
     from app.v2_models import ScoringPolicy
+    from app.deduction_policy import RETIRED_CLOCK_CODES
     configured_codes = {row.code for row in db.query(ScoringPolicy).filter_by(kind='deduction')}
     desired_deduction_codes = {code for code, _ in desired_deduction_types} | configured_codes
     db.query(DeductionType).filter(DeductionType.code.notin_(desired_deduction_codes)).update(
@@ -289,10 +290,10 @@ def seed_reference_data(db) -> None:
     for code, name in desired_deduction_types:
         row = db.query(DeductionType).filter(DeductionType.code == code).first()
         if not row:
-            db.add(DeductionType(code=code, name=name, active=True))
+            db.add(DeductionType(code=code, name=name, active=code not in RETIRED_CLOCK_CODES))
         else:
             row.name = name
-            row.active = True
+            row.active = code not in RETIRED_CLOCK_CODES
     for code, name, points in (
         ("STATEMENT", "声明", Decimal("1.00")),
         ("MEMO", "备忘录", Decimal("3.00")),

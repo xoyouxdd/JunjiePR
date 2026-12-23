@@ -24,7 +24,7 @@ def resolve(db, kind, scope, code, on_date):
 
 
 def category(db, kind, scope, code, on_date):
-    from app.deduction_policy import REPEAT_CONTROLLED_DEDUCTION_CODES, DIRECT_HIDDEN_DEDUCTION_CODES, upgrade_type_codes
+    from app.deduction_policy import RETIRED_CLOCK_CODES, REPEAT_CONTROLLED_DEDUCTION_CODES, DIRECT_HIDDEN_DEDUCTION_CODES, upgrade_type_codes
     if kind == 'recognition':
         special = SPECIAL_RECOGNITION_TYPES.get(code)
         base = dict(mode='fixed' if special else 'role', score=float(special['score']) if special else 0,
@@ -40,6 +40,8 @@ def category(db, kind, scope, code, on_date):
     value = resolve(db, kind, scope, code, on_date)
     if value:
         base.update(value, configured=True)
+    if kind == "deduction" and code in RETIRED_CLOCK_CODES:
+        base.update(active=False, repeat="sum")
     return base
 
 
@@ -86,6 +88,15 @@ def apply_corrected_deduction_type(db, row, target):
     row.points = stored_deduction_points(db, row, db.get(DeductionLevel, row.deduction_level_id))
 
 
+def _statement_group(code, policy):
+    # A migrated statement retains the original financial snapshot. Only its
+    # retired pairing group is superseded by the corrected classification.
+    from app.deduction_policy import RETIRED_CLOCK_CODES, upgrade_type_codes
+    if policy and not RETIRED_CLOCK_CODES.intersection(policy["group"]):
+        return policy["group"]
+    return sorted(upgrade_type_codes(code))
+
+
 def validate_statement_upgrade_pair(db, row, first_id=None):
     """Validate a pair of statements; memo/warning history never raises its level.
 
@@ -93,14 +104,13 @@ def validate_statement_upgrade_pair(db, row, first_id=None):
     first warning), not a recursive progression through disciplinary history.
     """
     from app.date_utils import add_calendar_months, subtract_calendar_months
-    from app.deduction_policy import upgrade_type_codes
     from app.v2_models import DeductionRecord, DeductionUpgradeRequest
     first = db.get(DeductionRecord, first_id) if first_id else None
     first_level = db.get(DeductionLevel, first.deduction_level_id) if first else None
     own_level = db.get(DeductionLevel, row.deduction_level_id) if row.deduction_level_id else None
     policy = json.loads(row.scoring_policy_json) if row.scoring_policy_json else None
     code = db.get(DeductionType, row.deduction_type_id).code
-    group = policy['group'] if policy else sorted(upgrade_type_codes(code))
+    group = _statement_group(code, policy)
     day = date.fromisoformat(row.incident_date)
     if (not first or first.id == row.id or first.employee_id != row.employee_id
             or first.status != 'active' or first.legacy_upgrade_excluded
@@ -133,18 +143,18 @@ def validate_material_repeat(db, row, *, allow_statement_upgrade=False):
     level = db.get(DeductionLevel, row.deduction_level_id)
     if not level or level.code != 'STATEMENT':
         return False
+    code = db.get(DeductionType, row.deduction_type_id).code
     if row.scoring_policy_json:
         policy = json.loads(row.scoring_policy_json)
     else:
         from app.deduction_policy import REPEAT_CONTROLLED_DEDUCTION_CODES, upgrade_type_codes
-        code = db.get(DeductionType, row.deduction_type_id).code
         policy = dict(repeat='upgrade' if code in REPEAT_CONTROLLED_DEDUCTION_CODES else 'sum', group=sorted(upgrade_type_codes(code)))
     if policy['repeat'] != 'upgrade':
         return False
     day = date.fromisoformat(row.incident_date)
     first = db.query(DeductionRecord).join(DeductionType).filter(
         DeductionRecord.employee_id == row.employee_id, DeductionRecord.id != row.id,
-        DeductionType.code.in_(policy['group']), DeductionRecord.status == 'active',
+        DeductionType.code.in_(_statement_group(code, policy)), DeductionRecord.status == 'active',
         DeductionRecord.deduction_level_id == level.id, DeductionRecord.upgrade_role.is_(None),
         DeductionRecord.upgrade_request_id.is_(None),
         DeductionRecord.upgrade_state.in_(['eligible']) | DeductionRecord.upgrade_state.is_(None),

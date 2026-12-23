@@ -24,7 +24,7 @@ const {routeFrontend} = require('./support/frontend-page.cjs');
         {id:1,code:'STATEMENT',name:'声明',points:1},{id:2,code:'MEMO',name:'备忘录',points:3},
         {id:3,code:'WARNING_1',name:'一级警告',points:5}
       ],deduction_types:[
-        {id:11,name:'考勤-早打卡',code:'ATT_EARLY_CLOCK',repeat_check:true},
+        {id:11,name:'考勤-早退30分钟内',code:'ATT_EARLY_LEAVE_WITHIN_30',repeat_check:true},
         {id:12,name:'考勤-迟到30分钟内',code:'ATT_LATE_WITHIN_30',repeat_check:true},
         {id:13,name:'安全',code:'SAFETY',repeat_check:false},
         {id:14,name:'违规病假',code:'SICK_LEAVE_VIOLATION',repeat_check:true}
@@ -46,7 +46,8 @@ const {routeFrontend} = require('./support/frontend-page.cjs');
     await page.getByRole('button',{name:'重新选择'}).click();
     assert.equal(await levelSelect.locator('option[value="3"]').textContent(),'一级警告 · 5.00分');
     await levelSelect.selectOption('2');
-    assert.match(await trigger.innerText(), /考勤-早打卡.*考勤异常3个月内第2次触发升级/s);
+    assert.match(await trigger.innerText(), /考勤-早退30分钟内.*迟到早退3个月内第2次触发升级/s);
+    assert.match(await page.locator('#deductionUpgradeHint').textContent(),/下班提前打卡/);
     const styles = await note.evaluate(node => ({ size: parseFloat(getComputedStyle(node).fontSize), color: getComputedStyle(node).color, parent: parseFloat(getComputedStyle(node.parentElement).fontSize) }));
     assert.equal(styles.color, 'rgb(0, 0, 0)');
     assert.ok(styles.size < styles.parent);
@@ -58,6 +59,7 @@ const {routeFrontend} = require('./support/frontend-page.cjs');
     assert.equal(await page.evaluate(() => new FormData(document.getElementById('deductionForm')).get('deduction_type_id')), '12');
     assert.equal(await page.evaluate(() => window.typeChanges), 1);
     assert.match(await trigger.innerText(), /迟到早退/);
+    assert.match(await page.locator('#deductionUpgradeHint').textContent(),/上班晚打卡/);
     await trigger.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
@@ -75,7 +77,7 @@ const {routeFrontend} = require('./support/frontend-page.cjs');
     assert.ok(!(await menu.isVisible()));
     await page.evaluate(() => document.getElementById('deductionForm').reset());
     assert.equal(await page.locator('#deductionTypeSelect').inputValue(), '11');
-    assert.match(await trigger.innerText(), /考勤异常/);
+    assert.match(await trigger.innerText(), /迟到早退/);
     await page.setViewportSize({ width: 375, height: 812 });
     const effectiveHint = page.locator('#deductionEffectiveDateHint');
     const mobileType = await trigger.boundingBox();
@@ -96,6 +98,16 @@ const {routeFrontend} = require('./support/frontend-page.cjs');
     assert.equal(await page.locator('#deductionTypeSelect').inputValue(), '14');
     await trigger.click();await page.keyboard.press('Tab');
     assert.ok(!(await menu.isVisible()));
+    await page.route('**/api/scoring/deduction-options?*',route=>route.fulfill({json:{
+      types:[{id:15,name:'考勤-未打卡',code:'ATT_MISSING_CLOCK',repeat_check:true}],
+      levels:[{id:1,code:'STATEMENT',name:'声明',points:1}]
+    }}));
+    await page.locator('#deductionForm [name=occurred_on]').evaluate(node=>{
+      node.value='2026-09-01';node.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    await page.locator('#deductionTypeSelect option[value="15"]').waitFor({state:'attached',timeout:5000});
+    assert.match(await page.locator('#deductionUpgradeHint').textContent(),/超时补打/);
+    assert.equal(await page.locator('#deductionTypeSelect option').count(),1);
     console.log('PASS: small black notes, native submission ID, change/reset, keyboard, outside close, mobile layout');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

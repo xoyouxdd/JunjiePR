@@ -58,7 +58,7 @@ def upgrade_db():
     with sessions() as db:
         role = Role(code="GSM", name="GSM", rank=30)
         circle = Attraction(name="test circle", employee_circle=True)
-        kind = DeductionType(code="ATT_EARLY_CLOCK", name="考勤")
+        kind = DeductionType(code="ATT_EARLY_LEAVE_WITHIN_30", name="考勤")
         statement = DeductionLevel(code="STATEMENT", name="声明", points=Decimal("1"))
         memo = DeductionLevel(code="MEMO", name="备忘录", points=Decimal("2"))
         permission = Permission(code="DEDUCTION_ALL", name="扣分管理")
@@ -105,7 +105,7 @@ def test_type_change_that_still_pairs_requires_fresh_review(upgrade_db, replace_
     sessions, ids = upgrade_db
     with sessions() as db:
         first = db.get(DeductionRecord, ids["first"])
-        new_type = DeductionType(code="ATT_MISSING_CLOCK" if replace_first else "ATT_LATE_CLOCK", name="更正类型")
+        new_type = DeductionType(code="ATT_MISSING_CLOCK" if replace_first else "ATT_LATE_WITHIN_30", name="更正类型")
         db.add(new_type)
         db.flush()
         matched = first

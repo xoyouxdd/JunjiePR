@@ -107,8 +107,9 @@ def test_defaults_match_legacy_rules_and_role_rates(client):
     assert [r['score'] for r in cfg['roles']['frontline']]==[.5,.5,1,1,1.5,1.5]
     assert [r['score'] for r in cfg['roles']['supervisor']]==[1,.5,1,1.5]
     active=[r for r in cfg['deduction'] if r['active']]
-    assert len(active)==18
-    assert sum(r['direct'] for r in active)==16
+    assert len(active)==16
+    assert not {"ATT_EARLY_CLOCK", "ATT_LATE_CLOCK"}.intersection(r["code"] for r in cfg["deduction"])
+    assert sum(r['direct'] for r in active)==14
     assert [r['score'] for r in cfg['levels']]==[1,3,5,10]
 
 
@@ -247,13 +248,13 @@ def test_fixed_deduction_accumulates_and_role_visibility_stays_enforced(client):
 
 
 def test_default_level_and_repeat_rule_can_be_configured_without_retroactive_changes(client):
-    value=policy(client,'ATT_EARLY_CLOCK','deduction','all');value['repeat']='sum'
-    assert save(client,value,'ATT_EARLY_CLOCK','deduction','all').status_code==200
+    value=policy(client,'ATT_EARLY_LEAVE_WITHIN_30','deduction','all');value['repeat']='sum'
+    assert save(client,value,'ATT_EARLY_LEAVE_WITHIN_30','deduction','all').status_code==200
     cfg=config(client)
     assert client.post('/api/hr/scoring-config',json=dict(revision=cfg['revision'],kind='level',scope='all',code='STATEMENT',effective_date=DAY,policy={'score':1.25})).status_code==200
     employee=target();login(client,'GSMTEST01')
     for _ in range(2):
-        result=deduct(client,employee,'ATT_EARLY_CLOCK');assert result.status_code==200,result.text
+        result=deduct(client,employee,'ATT_EARLY_LEAVE_WITHIN_30');assert result.status_code==200,result.text
     with SessionLocal() as db:
         assert [float(r.points) for r in db.query(DeductionRecord).filter_by(employee_id=employee)]==[1.25,1.25]
 
@@ -597,10 +598,10 @@ def test_noncanonical_dates_cannot_bypass_policy_versions_or_monthly_limits(clie
 def test_legacy_material_uses_original_repeat_rules_even_after_config_changes(client):
     from fastapi import HTTPException
     employee=target();login(client,'GSMTEST01')
-    first=deduct(client,employee,'ATT_EARLY_CLOCK');assert first.status_code==200,first.text
-    record_id=material_draft(client,employee,'ATT_LATE_CLOCK')
-    value=policy(client,'ATT_LATE_CLOCK','deduction','all');value['repeat']='sum'
-    assert save(client,value,'ATT_LATE_CLOCK','deduction','all').status_code==200
+    first=deduct(client,employee,'ATT_EARLY_LEAVE_WITHIN_30');assert first.status_code==200,first.text
+    record_id=material_draft(client,employee,'ATT_LATE_WITHIN_30')
+    value=policy(client,'ATT_LATE_WITHIN_30','deduction','all');value['repeat']='sum'
+    assert save(client,value,'ATT_LATE_WITHIN_30','deduction','all').status_code==200
     with SessionLocal() as db:
         row=db.get(DeductionRecord,record_id);row.scoring_policy_json=None;db.flush()
         with pytest.raises(HTTPException,match='409'):P.validate_material_repeat(db,row)
@@ -609,7 +610,7 @@ def test_legacy_material_uses_original_repeat_rules_even_after_config_changes(cl
 @pytest.mark.parametrize('legacy',[False,True])
 def test_upgrade_review_never_uses_later_fixed_policy_or_level_score(client,legacy):
     from app.v2_models import DeductionUpgradeRequest
-    code='ATT_EARLY_CLOCK'
+    code='ATT_EARLY_LEAVE_WITHIN_30'
     employee=self_target(client);login(client,'TATEST01')
     first=deduct(client,employee,code);assert first.status_code==200,first.text
     with SessionLocal() as db:
@@ -676,3 +677,38 @@ def test_concurrent_pdf_deductions_cannot_bypass_repeat_upgrade(client):
         assert sorted(pool.map(submit,range(2)))==[200,409]
     with SessionLocal() as db:
         assert db.query(DeductionRecord).filter_by(employee_id=employee,status='active').count()==1
+
+
+def test_retired_clock_types_cannot_return_on_backdate_or_stale_submission(client):
+    from app.database.reference_data import seed_reference_data
+    from app.deduction_policy import RETIRED_CLOCK_CODES, DEDUCTION_TYPE_ORDER
+    with SessionLocal() as db:
+        old = db.query(DeductionType).filter(DeductionType.code.in_(RETIRED_CLOCK_CODES)).all()
+        assert len(old) == 2
+        for t in old:
+            t.active = True
+            db.add(ScoringPolicy(kind="deduction", scope="all", code=t.code, effective_date="2020-01-01",
+                                 policy_json=json.dumps({"active": True, "repeat": "upgrade"}), version=1))
+        db.commit()
+        seed_reference_data(db)
+        ids = {t.id for t in old}
+        assert not any(t.active for t in old)
+    cfg = config(client)
+    assert not RETIRED_CLOCK_CODES.intersection(r["code"] for r in cfg["deduction"])
+    for code in RETIRED_CLOCK_CODES:
+        result = client.post("/api/hr/scoring-config", json=dict(revision=cfg["revision"], kind="deduction",
+                             scope="all", code=code, effective_date=DAY, policy={}))
+        assert result.status_code == 400, result.text
+    employee = target()
+    login(client, "GSMTEST01")
+    result = client.get("/api/declaration-statistics", params={"month": DAY[:7]})
+    assert result.status_code == 200, result.text
+    assert ids.isdisjoint(r["id"] for r in result.json()["types"])
+    for items in (client.get("/api/options").json()["deduction_types"],
+                  client.get("/api/scoring/deduction-options?on_date=2026-09-01").json()["types"]):
+        assert [t["code"] for t in items if t["code"].startswith("ATT_")] == [
+            c for c in DEDUCTION_TYPE_ORDER if c.startswith("ATT_")]
+    for code in RETIRED_CLOCK_CODES:
+        assert deduct(client, employee, code).status_code in (400, 403)
+    with SessionLocal() as db:
+        assert not db.query(DeductionRecord).filter_by(employee_id=employee).count()

@@ -23,6 +23,15 @@ for(const action of ['void','restore']){await content().locator('[data-declarati
 assert.equal(writes.length,4);
 // Screenshots are collected separately by declaration_layout_ui.cjs; keep this CSP run free of screenshot style injection.
 await page.evaluate(()=>show(false));await open();assert.equal(await page.locator('[data-correct-type],[data-declaration-action],[data-correct-level]').count(),0);
+const previous={...row};
+Object.assign(row,{retired_type:true,type_id:99,type_name:'考勤-早打卡',raw_status:'void',business_status:'已作废'});
+await page.evaluate(()=>show(true));await open();
+assert.equal(await page.locator('select[name=type_id] option[value="99"]').count(),0);
+assert.equal(await content().locator('[data-correct-type]').inputValue(),'');
+assert.equal(await content().locator('[data-correct-type] option[value="99"]').count(),0);
+assert.ok(await content().locator('[data-correct-type] option[value=""]').evaluate(o=>o.disabled&&o.selected&&o.textContent.includes('已合并')));
+assert.equal(await content().locator('[data-declaration-action=restore]').count(),0);
+Object.assign(row,previous,{retired_type:false});
 row.upgrade_role='source_first';await page.evaluate(()=>show(true));await open();assert.equal(await page.locator('[data-correct-type],[data-declaration-action],[data-correct-level]').count(),0);
 row.upgrade_role=null;row.can_gsm_correct=true;row.is_intern=true;
 await page.evaluate(()=>show(false));await open();

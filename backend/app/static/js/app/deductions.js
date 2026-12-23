@@ -41,7 +41,14 @@ async function handlePendingMaterialConflict(error,page,stateBox){
   return true;
 }
 
-function deductionUpgradeGroup(row){if(!row?.repeat_check)return null;if(['ATT_EARLY_CLOCK','ATT_LATE_CLOCK'].includes(row.code))return {category:'考勤异常',items:'早打卡、晚打卡'};if(['ATT_LATE_WITHIN_30','ATT_EARLY_LEAVE_WITHIN_30'].includes(row.code))return {category:'迟到早退',items:'迟到30分钟内、早退30分钟内'};return {category:'同类型',items:row.name};}
+function attendanceHint(code){
+  return ({
+    ATT_LATE_WITHIN_30:'包含上班晚打卡。',
+    ATT_EARLY_LEAVE_WITHIN_30:'包含下班提前打卡。',
+    ATT_MISSING_CLOCK:'包含忘记打卡、下班忘记打卡后超时补打。'
+  })[code]||'';
+}
+function deductionUpgradeGroup(row){if(!row?.repeat_check)return null;if(['ATT_LATE_WITHIN_30','ATT_EARLY_LEAVE_WITHIN_30'].includes(row.code))return {category:'迟到早退',items:'迟到30分钟内、早退30分钟内'};return {category:'同类型',items:row.name};}
 
 function deductionUpgradeOptionName(row){const group=deductionUpgradeGroup(row);return group?`${row.name}（${group.category}3个月内第2次触发升级）`:row.name;}
 
@@ -99,7 +106,7 @@ function bindDeductionUpgradeHint(){
     effectiveHint.hidden=!(selectable||decisionDateIssuer&&['MEMO','WARNING_1','WARNING_2'].includes(code));
     effectiveHint.textContent=selectable?'提交确认时可选择扣分生效日，原事件日期会单独保留。':legacyHint;
   };
- const sync=()=>{syncEffectiveDate();const row=(select._typeRows||state.options.deduction_types||[]).find(item=>String(item.id)===select.value),group=deductionUpgradeGroup(row);hint.textContent=row?.fixed_points!=null?`本类别每次固定扣${fmt(row.fixed_points)}分，处分等级仍按权限记录。`:group?`对应升级项：${group.items}。仅提示归类；选定员工及事件日期后，按该事件日期前后各3个月内已登记的有效声明判断是否触发升级。`:'该类型按有效记录逐条计分，不触发此处的重复升级判断。';};
+ const sync=()=>{syncEffectiveDate();const row=(select._typeRows||state.options.deduction_types||[]).find(item=>String(item.id)===select.value),group=deductionUpgradeGroup(row);hint.textContent=row?.fixed_points!=null?`本类别每次固定扣${fmt(row.fixed_points)}分，处分等级仍按权限记录。`:group?`${attendanceHint(row.code)}${group.items}按同一组累计。按事件日期前后各3个月内已登记的有效声明判断是否触发升级。`:'该类型按有效记录逐条计分，不触发此处的重复升级判断。';};
  let sequence=0;const context=captureViewContext();
  form.querySelector('[name=occurred_on]')?.addEventListener('change',async event=>{const seq=++sequence;if(!event.target.value)return;try{const options=await api('/api/scoring/deduction-options?'+new URLSearchParams({on_date:event.target.value}));if(seq!==sequence||!context.isCurrent())return;const previous=select.value,level=document.getElementById('deductionLevelSelect'),previousLevel=level.value;select._disposeTypePicker?.();select._typeRows=options.types;select.innerHTML=opt(options.types,'id',deductionUpgradeOptionName);if(options.types.some(row=>String(row.id)===previous))select.value=previous;const levels=canRegisterAllDeductionLevels()||form.querySelector('[data-target-scope="supervisor"]')?options.levels:options.levels.filter(row=>row.code==='STATEMENT');level.innerHTML=deductionLevelOptions(levels);if(levels.some(row=>String(row.id)===previousLevel))level.value=previousLevel;bindDeductionTypePicker(select);sync();select.dispatchEvent(new Event('change',{bubbles:true}));}catch(error){if(context.isCurrent())toast(error.message,true);}});
  level.addEventListener('change',syncEffectiveDate);select.addEventListener('change',()=>{sync();syncLevelLabels();});

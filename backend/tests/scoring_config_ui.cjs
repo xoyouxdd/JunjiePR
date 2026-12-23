@@ -18,10 +18,11 @@ let server,browser,log='';
  await admin.locator('[data-edit=MSP]').click();
  await confirm(admin,async()=>{await admin.locator('[name=score]').fill('2');await admin.locator('[name=countEnabled]').check();await admin.locator('[name=overflow]').selectOption('zero');});
  let cfg=await admin.request.get(base+'/api/hr/scoring-config').then(r=>r.json());let msp=cfg.recognition.frontline.find(r=>r.code==='MSP');assert.equal(msp.score,2);assert.equal(msp.count,1);assert.equal(msp.overflow,'zero');assert.equal(cfg.recognition.supervisor.find(r=>r.code==='MSP').score,3);
- await admin.locator('[data-tab=deductions]').click();await admin.locator('[data-operator]').selectOption('direct');assert.equal(await admin.locator('.sr-rulerow').count(),16);await admin.locator('[data-operator]').selectOption('manager');assert.equal(await admin.locator('.sr-rulerow').count(),18);
+ await admin.locator('[data-tab=deductions]').click();await admin.locator('[data-operator]').selectOption('direct');assert.equal(await admin.locator('.sr-rulerow').count(),14);await admin.locator('[data-operator]').selectOption('manager');assert.equal(await admin.locator('.sr-rulerow').count(),16);
+ assert.equal(await admin.locator('[data-edit=ATT_EARLY_CLOCK],[data-edit=ATT_LATE_CLOCK]').count(),0);
  await admin.locator('[data-edit=ATT_LATE_OVER_30]').click();assert(await admin.locator('[name=direct]').isDisabled());await admin.locator('[data-cancel-editor]').click();
  await admin.locator('[data-edit=SAFETY]').click();await confirm(admin,async()=>{await admin.locator('[name=mode]').selectOption('fixed');assert(await admin.locator('[name=direct]').isDisabled());await admin.locator('[name=score]').fill('2.5');});
- await admin.locator('[data-operator]').selectOption('direct');assert.equal(await admin.locator('.sr-rulerow').count(),15);
+ await admin.locator('[data-operator]').selectOption('direct');assert.equal(await admin.locator('.sr-rulerow').count(),13);
  for(const width of [320,390,1280]){await admin.setViewportSize({width,height:1000});for(const tab of ['frontline','supervisor','deductions']){await admin.locator('[data-tab='+tab+']').click();assert(!(await admin.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1)),tab+' overflow '+width);}console.log('PASS real scoring UI layout',width);}
  const hr=await open('HR-HEAT');assert(!(await hr.locator('[data-add]').isVisible()));await hr.locator('[data-edit=MSP]').click();assert(await hr.locator('[name=score]').isDisabled());assert(!(await hr.locator('[data-rule-form] [type=submit]').isVisible()));
  assert.equal((await hr.request.post(base+'/api/hr/scoring-config',{data:{revision:cfg.revision,kind:'role',scope:'frontline',code:'GSM',effective_date:cfg.date,policy:{score:9}}})).status(),403);

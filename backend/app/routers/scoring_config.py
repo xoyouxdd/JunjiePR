@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.database.connection import reserve_writer
 from app.v2_auth import V2User, require_permissions, current_user
 from app.database.connection import get_db
+from app.deduction_policy import RETIRED_CLOCK_CODES
 from app.v2_models import ScoringPolicy, RecognitionType, DeductionType, DeductionLevel, Role
 from app.services import scoring_policies as P
 from app.services.identity import recognition_score_for_role
@@ -64,6 +65,8 @@ def read_config(on_date: str = '', db: Session = Depends(get_db), user=Depends(r
             score=float(recognition_score_for_role(db,role.id,day,'SUPERVISOR' if scope=='supervisor' else 'CM'))) for code in codes]
     for t in db.query(DeductionType).filter_by(active=True).order_by(DeductionType.id):
         policy=P.category(db,'deduction','all',t.code,day)
+        if t.code in RETIRED_CLOCK_CODES:
+            continue
         result['deduction'].append(dict(code=t.code,**{**policy,'name':policy.get('name',t.name)}))
     result['levels']=[dict(code=t.code,name=t.name,score=float(P.level_score(db,t,day))) for t in db.query(DeductionLevel).filter_by(active=True).order_by(DeductionLevel.points)]
     return result
@@ -96,6 +99,8 @@ def save_config(body: Change, request: Request, db: Session = Depends(get_db), u
 
 def write_change(body, request, db, user):
     code = body.code or 'CUSTOM_'+uuid4().hex[:20]
+    if body.kind == "deduction" and code in RETIRED_CLOCK_CODES:
+        raise HTTPException(400, "该考勤类别已合并，不能重新启用")
     policy = dict(body.policy)
     if body.kind == 'deduction' and not body.code:
         policy['group'] = [code]

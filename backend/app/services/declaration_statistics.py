@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 from app.date_utils import subtract_calendar_months
-from app.deduction_policy import DECISION_DATED_LEVEL_CODES, lead_statement_filter, GSM_CORRECTION_LEVEL_CODES, deduction_counts_for_score, is_intern, unused_statement_upgrade_filters
+from app.deduction_policy import DEDUCTION_TYPE_ORDER, RETIRED_CLOCK_CODES, DECISION_DATED_LEVEL_CODES, lead_statement_filter, GSM_CORRECTION_LEVEL_CODES, deduction_counts_for_score, is_intern, unused_statement_upgrade_filters
 from app.role_constants import FRONTLINE_CODES
 from app.score_policy import loa_month_exclusion
 from app.services.audit import historical_material_uploaders
@@ -34,6 +34,12 @@ def checked_month(month: str) -> str:
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
         raise HTTPException(400, "月份格式无效")
     return month
+
+
+def _type_sort_key(item):
+    if item.code.startswith("ATT_") and item.code in DEDUCTION_TYPE_ORDER:
+        return ("考勤-", DEDUCTION_TYPE_ORDER.index(item.code))
+    return (item.name, 0)
 
 
 def _open_statement_slots(db, selected_ids, levels, types):
@@ -231,6 +237,7 @@ def declaration_payload(
             "employee_no": row.employee_no, "attraction_id": row.attraction_id_snapshot,
             "attraction_name": attractions.get(row.attraction_id_snapshot, "未记录原景点"),
             "occurred_on": row.occurred_on, "incident_on": row.incident_on, "type_id": row.deduction_type_id,
+            "retired_type": types[row.deduction_type_id].code in RETIRED_CLOCK_CODES,
             "type_name": row.deduction_type_name, "level_id": row.deduction_level_id,
             "group_level_id": original.original_level_id if history_only else row.deduction_level_id,
             "level_code": level.code if level else "OTHER", "level_name": row.deduction_level_name,
@@ -344,7 +351,7 @@ def declaration_payload(
         "statuses": {name: sum(row["business_status"] == name for row in records) for name in dict.fromkeys(STATUS_LABELS.values())},
         "attractions": [{"id": item.id, "name": item.name} for item in sorted(attraction_rows, key=lambda item: item.name)
                         if item.employee_circle or item.id in circle_rows],
-        "types": [{"id": item.id, "name": item.name, "active": item.active} for item in sorted(types.values(), key=lambda item: item.name)],
+        "types": [{"id": item.id, "name": item.name, "active": item.active} for item in sorted(types.values(), key=_type_sort_key) if item.code not in RETIRED_CLOCK_CODES],
         "circles": circles, "records": records,
         "detail_records": details,
         **({"protected_counts": protected_counts} if lead_view else {}),

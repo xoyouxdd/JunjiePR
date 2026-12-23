@@ -54,8 +54,8 @@ function declarationRecordCard(row,levels=[],types=[],readOnly=false){
   const standalone=row=>!row.upgrade_request_id&&!row.upgrade_role&&!row.upgrade_links?.length&&!row.used_as_prior_warning;
   const admin=()=>!readOnly&&has('SYSTEM_ADMIN');
   const editable=row=>admin()&&standalone(row)&&['active','pending_material','material_failed'].includes(row.raw_status);
-  const type=row=>admin()&&standalone(row)&&['active','pending_material','material_failed','void'].includes(row.raw_status)?`<select class="declaration-type-select" aria-label="修改${esc(row.employee_name)}的处分类型" data-correct-type="${row.id}">${types.filter(x=>x.active!==false||x.id===row.type_id).map(x=>`<option value="${x.id}" ${x.id===row.type_id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:esc(row.type_name);
-  const actions=row=>!readOnly&&standalone(row)&&((admin()&&(editable(row)||row.raw_status==='void'))||row.can_gsm_correct)?`<button type="button" class="secondary declaration-status-action" data-declaration-action="${row.raw_status==='void'?'restore':'void'}" data-record-id="${row.id}">${row.raw_status==='void'?'还原':'作废'}</button>`:'';
+  const type=row=>admin()&&standalone(row)&&['active','pending_material','material_failed','void'].includes(row.raw_status)?`<select class="declaration-type-select" aria-label="修改${esc(row.employee_name)}的处分类型" data-correct-type="${row.id}">${row.retired_type?`<option disabled selected value="">${esc(row.type_name)}（已合并）</option>`:''}${types.filter(x=>x.active!==false||x.id===row.type_id).map(x=>`<option value="${x.id}" ${x.id===row.type_id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`:esc(row.type_name);
+  const actions=row=>!readOnly&&!(row.retired_type&&row.raw_status==='void')&&standalone(row)&&((admin()&&(editable(row)||row.raw_status==='void'))||row.can_gsm_correct)?`<button type="button" class="secondary declaration-status-action" data-declaration-action="${row.raw_status==='void'?'restore':'void'}" data-record-id="${row.id}">${row.raw_status==='void'?'还原':'作废'}</button>`:'';
   const level=row=>editable(row)?`<select class="declaration-level-select" aria-label="修改${esc(row.employee_name)}的处分等级" data-correct-level="${row.id}" data-original-level="${row.level_id}">${levels.filter(x=>Object.hasOwn(declarationLevelTones,x.code)&&(!original||x.code!=='STATEMENT')).map(x=>`<option value="${x.id}" ${x.id===row.level_id?'selected':''}>${esc(deductionLevelLabel(x,row.is_intern))}${row.is_intern?` · ${fmt(x.points)} 分`:``}</option>`).join('')}</select>`:`<span class="badge declaration-level tone-${declarationLevelTone(row.level_code)}">${esc(row.level_name)}</span>`;
   const classification=row=>`<div class="declaration-classification"><label><span>类型</span>${type(row)}</label><label><span>等级</span>${level(row)}</label></div>`;
   const history=(row.upgrade_links||[]).filter(link=>['rejected','reclassified'].includes(link.status)).map(link=>
@@ -316,7 +316,7 @@ async function renderDeclarationStatistics(){
     });
     detail.querySelectorAll('[data-correct-type]').forEach(select=>select.onchange=async()=>{
       const row=(data.detail_records||data.records).find(x=>x.id===Number(select.dataset.correctType)),typeId=Number(select.value);
-      select.value=String(row.type_id);if(typeId===row.type_id)return;
+      select.value=row.retired_type?'':String(row.type_id);if(!typeId||typeId===row.type_id)return;
       const target=data.types.find(x=>x.id===typeId);
       const saved=await formModal('修改处分类型',`<p>${esc(row.employee_name)} · ${esc(row.employee_no)}</p><p>${esc(row.type_name)} → ${esc(target.name)}</p><p>统计分类将更新，扣分按更正后的类别规则核算；原材料和登记内容保留。</p>`, '<label>修改原因<textarea name="reason" maxlength="500" required></textarea></label>','确认修改',{lockWhileSubmitting:true,onSubmit:async f=>{
         ensureCurrentEdit();

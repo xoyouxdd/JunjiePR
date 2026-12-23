@@ -47,9 +47,9 @@ def pdf_file(name: str = "statement.pdf"):
 
 
 def test_attendance_upgrade_categories_do_not_mix() -> None:
-    assert upgrade_type_codes("ATT_EARLY_CLOCK") == {"ATT_EARLY_CLOCK", "ATT_LATE_CLOCK"}
+    assert upgrade_type_codes("ATT_MISSING_CLOCK") == {"ATT_MISSING_CLOCK"}
     assert upgrade_type_codes("ATT_LATE_WITHIN_30") == {"ATT_LATE_WITHIN_30", "ATT_EARLY_LEAVE_WITHIN_30"}
-    assert upgrade_type_codes("ATT_EARLY_CLOCK").isdisjoint(upgrade_type_codes("ATT_LATE_WITHIN_30"))
+    assert upgrade_type_codes("ATT_MISSING_CLOCK").isdisjoint(upgrade_type_codes("ATT_LATE_WITHIN_30"))
     assert upgrade_type_codes("SICK_LEAVE_VIOLATION") == {"SICK_LEAVE_VIOLATION"}
 
 
@@ -65,7 +65,7 @@ def test_late_and_early_leave_share_upgrade_history() -> None:
         params = {"employee_id": target["id"], "occurred_on": date.today().isoformat()}
         preview = client.get("/api/deduction-upgrades/preview", params={**params, "deduction_type_id": types["ATT_EARLY_LEAVE_WITHIN_30"]})
         assert preview.status_code == 200 and preview.json()["first_record"]["id"] == first.json()["record"]["id"]
-        separate = client.get("/api/deduction-upgrades/preview", params={**params, "deduction_type_id": types["ATT_EARLY_CLOCK"]})
+        separate = client.get("/api/deduction-upgrades/preview", params={**params, "deduction_type_id": types["ATT_MISSING_CLOCK"]})
         assert separate.status_code == 200 and not separate.json()["eligible"]
 
 
@@ -76,9 +76,9 @@ def test_upgrade_matches_registered_statement_on_either_side_of_event_date() -> 
         target = next(row for row in client.get("/api/employee-targets", params={"usage": "deduction", "keyword": "CMTEST02"}).json()["items"] if row["employee_no"] == "CMTEST02")
         types = {row["code"]: row["id"] for row in options["deduction_types"]}
         statement = next(row for row in options["deduction_levels"] if row["code"] == "STATEMENT")
-        first = client.post("/api/deductions", data=statement_form(target["id"], types["ATT_EARLY_CLOCK"], statement["id"], "已登记的声明A"), files=pdf_file())
+        first = client.post("/api/deductions", data=statement_form(target["id"], types["ATT_EARLY_LEAVE_WITHIN_30"], statement["id"], "已登记的声明A"), files=pdf_file())
         assert first.status_code == 200, first.text
-        params = {"employee_id": target["id"], "deduction_type_id": types["ATT_LATE_CLOCK"]}
+        params = {"employee_id": target["id"], "deduction_type_id": types["ATT_LATE_WITHIN_30"]}
         before_a = (date.today() - timedelta(days=20)).isoformat()
         preview = client.get("/api/deduction-upgrades/preview", params={**params, "occurred_on": before_a})
         assert preview.status_code == 200 and preview.json()["eligible"], preview.text
@@ -95,8 +95,8 @@ def test_statement_upgrade_submit_approve_and_export_marking() -> None:
         login(client, "TATEST01")
         options = client.get("/api/options").json()
         target = next(row for row in client.get("/api/employee-targets", params={"usage": "deduction", "keyword": "CMTEST01"}).json()["items"] if row["employee_no"] == "CMTEST01")
-        deduction_type = next(row for row in options["deduction_types"] if row["code"] == "ATT_EARLY_CLOCK")
-        second_type = next(row for row in options["deduction_types"] if row["code"] == "ATT_LATE_CLOCK")
+        deduction_type = next(row for row in options["deduction_types"] if row["code"] == "ATT_EARLY_LEAVE_WITHIN_30")
+        second_type = next(row for row in options["deduction_types"] if row["code"] == "ATT_LATE_WITHIN_30")
         statement = next(row for row in options["deduction_levels"] if row["code"] == "STATEMENT")
         first = client.post("/api/deductions", data=statement_form(target["id"], deduction_type["id"], statement["id"], "A1"), files=pdf_file())
         assert first.status_code == 200, first.text
