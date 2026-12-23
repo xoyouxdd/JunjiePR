@@ -10,6 +10,7 @@ FZ团队工作台（原 FZPR登记），覆盖认可签卡、PR积分、公告�
 
 | 文档 | 内容 |
 |---|---|
+| [docs/attendance-clock-reclassification.md](docs/attendance-clock-reclassification.md) | 早打卡、晚打卡历史声明归类与回滚核对 |
 | [docs/attendance-medals.md](docs/attendance-medals.md) | 全勤勋章、请假核对、试用与正式展示边界 |
 | [docs/rotation-forecast-v2.md](docs/rotation-forecast-v2.md) | 动态轮岗预排、访问范围与跨夜规则 |
 | [docs/rotation-change-checklist.md](docs/rotation-change-checklist.md) | 轮岗变更入口、同步边界及回归清单 |

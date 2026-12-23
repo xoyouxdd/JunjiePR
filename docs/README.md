@@ -4,6 +4,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [attendance-clock-reclassification.md](attendance-clock-reclassification.md) | 早打卡、晚打卡历史声明归类与回滚核对 |
 | [attendance-medals.md](attendance-medals.md) | 全勤勋章、请假核对、试用与正式展示边界 |
 | [rotation-forecast-v2.md](rotation-forecast-v2.md) | 动态轮岗预排、访问范围与跨夜规则 |
 | [rotation-change-checklist.md](rotation-change-checklist.md) | 轮岗变更入口、同步边界及回归清单 |
