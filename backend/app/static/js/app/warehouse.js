@@ -897,8 +897,9 @@ export async function renderWarehouse(root, context = {}) {
     const row = viewData.transfers.find(entry=>same(entry.id,id));
     if (!row?.remaining || !transferActions[action]) return;
     const stocking = ['receive','return'].includes(action);
-    openDialog(transferActions[action]+' · '+row.name,`<form class="wh-form" data-wh-form="settle" data-wh-id="${id}" data-op="${action}" data-wh-client="${newSubmissionKey()}">
+    openDialog(transferActions[action]+' · '+row.name,`<form class="wh-form" data-wh-form="settle" data-wh-id="${id}" data-op="${action}" data-revision="${row.revision}" data-remaining="${row.remaining}" data-wh-client="${newSubmissionKey()}">
       <p>${esc(siteName(row.source))} → ${esc(siteName(row.target))} · 待处理 ${esc(quantity(row,row.remaining))}</p>
+      ${row.note?`<p>最新说明 · ${esc(row.note)}</p>`:''}
       ${stocking?placeField(locations()):''}
       ${action==='receive'?`<label>实收数量（${esc(row.unit)}）<input name="received" required type="number" min="0" max="${row.remaining}" value="${row.remaining}"></label>`:''}
       ${stocking?fileField('evidence','拍摄放置后的货位'):''}
@@ -935,16 +936,27 @@ export async function renderWarehouse(root, context = {}) {
   }
 
   async function settle(form) {
-    const row = viewData.transfers.find(entry=>same(entry.id,form.dataset.whId));
-    const action = form.dataset.op;
-    const payload = {client_id:form.dataset.whClient,action,expected_remaining:row.remaining,
-      quantity:Number(form.elements.received?.value ?? row.remaining),note:form.elements.reason?.value.trim() || ''};
-    if (payload.quantity<row.remaining && !payload.note) throw new Error('请填写少收原因。');
+    const {whId,op:action,whClient,revision,remaining} = form.dataset;
+    const payload = {client_id:whClient,action,expected_remaining:Number(remaining),expected_revision:Number(revision),
+      quantity:Number(form.elements.received?.value ?? remaining),note:form.elements.reason?.value.trim() || ''};
+    if (payload.quantity<payload.expected_remaining && !payload.note) throw new Error('请填写少收原因。');
     if (form.elements.to && payload.quantity) {
       const place = locById(form.elements.to.value);
       Object.assign(payload,{position_id:place.id,version:place.version,photo_id:await transferPhoto(form,'evidence')});
     }
-    return commit('/transfers/'+row.id,'POST',payload,result=>transferStates[result.status]);
+    try {
+      return await commit('/transfers/'+whId,'POST',payload,result=>transferStates[result.status]);
+    } catch (error) {
+      const latest = error.detail?.transfer;
+      if (error.status!==409 || !latest || !form.isConnected || !active()) throw error;
+      const position = snapshot();
+      form.replaceChildren();
+      await refresh();
+      if (!active() || !form.isConnected) return;
+      await navigation.back();
+      await restorePage(position);
+      tell(`调拨已更新 · ${transferStates[latest.status]} · 待处理 ${quantity(latest,latest.remaining)}${latest.note?' · '+latest.note:''}。请核对后重新操作。`,'error');
+    }
   }
 
   async function moveDialog(id, fromId,offer) {

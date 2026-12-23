@@ -33,6 +33,7 @@ class WarehouseTransfer(Base):
     unit: Mapped[str]
     quantity: Mapped[int]
     remaining: Mapped[int]
+    revision: Mapped[int] = mapped_column(default=1, server_default="1")
     from_position_id: Mapped[int] = mapped_column(ForeignKey("warehouse_positions.id"))
     status: Mapped[str]
     created_at: Mapped[datetime]
@@ -200,6 +201,7 @@ class Settlement(Document):
     client_id: ClientId
     action: Literal["receive", "reject", "return", "loss"]
     expected_remaining: PositiveQuantity
+    expected_revision: Version | None = None
     quantity: Quantity
     position_id: Id | None = None
     version: Version | None = None
@@ -209,7 +211,7 @@ class Settlement(Document):
 
 def _data(row: WarehouseTransfer) -> dict:
     return dict(id=row.id, source=row.source, target=row.target, item_id=row.item_id, name=row.name, unit=row.unit,
-                quantity=row.quantity, remaining=row.remaining, from_position_id=row.from_position_id, status=row.status,
+                quantity=row.quantity, remaining=row.remaining, revision=row.revision, from_position_id=row.from_position_id, status=row.status,
                 created_at=stamp(row.created_at), actor_name=row.actor_name, note=row.note,
                 overdue=bool(row.remaining and warehouse_now() - row.created_at >= timedelta(hours=24)))
 
@@ -274,7 +276,9 @@ def _post(db, user, row, kind, delta, pid, version, photo_id, now, client_id):
 
 
 def _retry(db, user, body, transfer_id=None):
-    key = f"{current(db)}:{transfer_id}:{body.model_dump_json()}"
+    # Preserve fingerprints for exact retries of pre-upgrade requests.
+    exclude = {"expected_revision"} if isinstance(body, Settlement) and body.expected_revision is None else set()
+    key = f"{current(db)}:{transfer_id}:{body.model_dump_json(exclude=exclude)}"
     signature = sha256(key.encode()).hexdigest()
     require_live_key(db, (user.id, body.client_id))
     event = db.get(TransferEvent, (user.id, body.client_id))
@@ -349,8 +353,9 @@ def settle_transfer(transfer_id: Id, body: Settlement, db: DB, user: User):
             return _data(row)
         allowed = {"transit": {"receive", "reject"}, "difference": {"receive", "reject", "loss"},
                    "returning": {"return"}}
-        if action not in allowed.get(row.status, ()) or row.remaining != body.expected_remaining:
-            raise HTTPException(409, "调拨已更新，请刷新后核对")
+        if (body.expected_revision != row.revision or action not in allowed.get(row.status, ())
+                or row.remaining != body.expected_remaining):
+            raise HTTPException(409, {"message": "调拨已更新，请刷新后核对", "transfer": _data(row)})
         partial = body.quantity < row.remaining
         if (body.quantity > row.remaining or (partial and action != "receive")
                 or (not body.quantity and row.status == "difference")):
@@ -368,4 +373,5 @@ def settle_transfer(transfer_id: Id, body: Settlement, db: DB, user: User):
                 _post(db, user, row, kind, body.quantity, body.position_id, body.version, body.photo_id, now, body.client_id)
             row.remaining -= body.quantity
             row.status = "difference" if partial else {"receive": "completed", "return": "returned", "loss": "lost"}[action]
+        row.revision += 1
         return _finish(db, user, row, body, signature, action, now)

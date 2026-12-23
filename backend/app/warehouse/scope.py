@@ -114,4 +114,8 @@ def migrate_warehouses(engine):
             col["name"] for col in inspector.get_columns("warehouse_photos")
         }:
             conn.exec_driver_sql("ALTER TABLE warehouse_photos ADD COLUMN binding VARCHAR(160)")
+        if inspector.has_table("warehouse_transfers") and "revision" not in {
+            col["name"] for col in inspector.get_columns("warehouse_transfers")
+        }:
+            conn.exec_driver_sql("ALTER TABLE warehouse_transfers ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
         migrate_assessment(conn)

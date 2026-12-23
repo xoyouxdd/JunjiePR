@@ -75,7 +75,10 @@ def test_direct_move_is_atomic_and_scoped(trial):
 
 
 def test_transit_partial_duplicate_return_and_loss(trial):
-    clients, _, _, peer = trial
+    from app.warehouse.models import WarehouseMovement, WarehousePhoto
+    from app.warehouse.transfers import TransferEvent
+
+    clients, factory, _, peer = trial
     a, b, hr = clients["owner"], clients["peer"], clients["hr"]
     item = add_item(a, "运输物资", 10)
     post(hr, "/managers?warehouse=drop", {"employee_id": peer["id"]})
@@ -88,7 +91,7 @@ def test_transit_partial_duplicate_return_and_loss(trial):
 
     def receive(key, color):
         pos = get(b, "/bootstrap?warehouse=drop")["positions"][0]
-        return dict(client_id=key, action="receive", expected_remaining=4, quantity=2, photo_id=picture(b, color, warehouse="drop",binding=f"transfer:{key}:42"),
+        return dict(client_id=key, action="receive", expected_remaining=4, expected_revision=1, quantity=2, photo_id=picture(b, color, warehouse="drop",binding=f"transfer:{key}:42"),
                     position_id=pos["id"], version=pos["version"], note="少两箱")
 
     path = dispatch("send", "green")
@@ -103,15 +106,15 @@ def test_transit_partial_duplicate_return_and_loss(trial):
                                  [first, {**first, "client_id": "second"}]))
     assert sorted(r.status_code for r in attempts) == [200, 409]
     assert get(b, "/transfers?warehouse=drop")["transfers"][0]["status"] == "difference"
-    reject = dict(client_id="reject", action="reject", expected_remaining=2, quantity=2, note="原仓退回")
+    reject = dict(client_id="reject", action="reject", expected_remaining=2, expected_revision=2, quantity=2, note="原仓退回")
     assert post(b, path + "?warehouse=drop", reject)["status"] == "returning"
-    returned = dict(client_id="return", action="return", expected_remaining=2, quantity=2, photo_id=picture(a, "red",binding="transfer:return:1"),
+    returned = dict(client_id="return", action="return", expected_remaining=2, expected_revision=3, quantity=2, photo_id=picture(a, "red",binding="transfer:return:1"),
                     position_id=1, version=versions(a, 1)[1])
     assert post(a, path, returned)["status"] == "returned"
     assert post(a, path, returned)["remaining"] == 0
     assert item_stock(a, item)["total"] == 8
     path = dispatch("send2", "blue")
-    loss = dict(client_id="loss", action="loss", expected_remaining=2, quantity=2, note="确认运输损耗")
+    loss = dict(client_id="loss", action="loss", expected_remaining=2, expected_revision=2, quantity=2, note="确认运输损耗")
     assert a.post(PREFIX + path, json=loss).status_code == 409
     assert post(b, path + "?warehouse=drop", receive("third", "purple"))["remaining"] == 2
     assert post(a, path, loss)["status"] == "lost"
@@ -119,11 +122,50 @@ def test_transit_partial_duplicate_return_and_loss(trial):
     assert get(b, "/bootstrap?warehouse=drop")["items"][0]["total"] == 4
     # A shipment initially reported as entirely missing can still arrive later.
     path = dispatch("send3", "orange")
-    missing = dict(client_id="missing", action="receive", expected_remaining=4, quantity=0, note="尚未送达")
+    missing = dict(client_id="missing", action="receive", expected_remaining=4, expected_revision=1, quantity=0, note="尚未送达")
     assert post(b, path + "?warehouse=drop", missing)["status"] == "difference"
     assert get(b, "/bootstrap?warehouse=drop")["items"][0]["total"] == 4
-    final = {**receive("final", "pink"), "quantity": 4, "note": ""}
+    assert post(b, path + "?warehouse=drop", missing)["revision"] == 2
+    endpoint = PREFIX + path + "?warehouse=drop"
+    stale = {**receive("final", "pink"), "quantity": 4, "note": ""}
+    with factory() as db:
+        moves = db.query(WarehouseMovement).count()
+        events = db.query(TransferEvent).count()
+    for body in (stale, {**reject, "client_id": "old", "quantity": 4, "expected_remaining": 4,
+                         "expected_revision": 1}, {k: v for k, v in stale.items() if k != "expected_revision"}):
+        response = b.post(endpoint, json=body)
+        assert response.status_code == 409
+        current = response.json()["detail"]["transfer"]
+        assert (current["revision"], current["remaining"], current["status"], current["note"]) == (
+            2, 4, "difference", "尚未送达")
+    assert get(b, "/bootstrap?warehouse=drop")["items"][0]["total"] == 4
+    with factory() as db:
+        assert db.query(WarehouseMovement).count() == moves
+        assert db.query(TransferEvent).count() == events
+        assert db.get(WarehousePhoto, stale["photo_id"]).attached_at is None
+    final = {**stale, "expected_revision": 2}
     assert post(b, path + "?warehouse=drop", final)["status"] == "completed"
     assert post(b, path + "?warehouse=drop", final)["remaining"] == 0
     assert item_stock(a, item)["total"] == 0
     assert get(b, "/bootstrap?warehouse=drop")["items"][0]["total"] == 8
+    with factory() as db:
+        assert db.query(WarehouseMovement).count() == moves + 1
+        assert db.query(TransferEvent).count() == events + 1
+        assert db.get(WarehousePhoto, stale["photo_id"]).attached_at is not None
+
+
+def test_transfer_revision_upgrade_preserves_existing_rows():
+    from sqlalchemy import create_engine
+    from app.warehouse.scope import migrate_warehouses
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE warehouse_transfers (id INTEGER PRIMARY KEY, status TEXT, remaining INTEGER)")
+        conn.exec_driver_sql("INSERT INTO warehouse_transfers VALUES (7, 'difference', 4), (8, 'completed', 0)")
+    migrate_warehouses(engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE warehouse_transfers SET revision=3 WHERE id=7")
+    migrate_warehouses(engine)
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT * FROM warehouse_transfers ORDER BY id").all() == [
+            (7, "difference", 4, 3), (8, "completed", 0, 1)]

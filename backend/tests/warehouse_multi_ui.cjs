@@ -176,7 +176,21 @@ with sqlite3.connect(sys.argv[1]) as db:
     await snapshot('in-transit');
     await swap('drop');
     await act('tasks').click();
+    await page.locator('[data-wh-id$=":reject"]').click();
+    const staleForm = page.locator('dialog form[data-wh-form="settle"]');
+    const transferId = await staleForm.getAttribute('data-wh-id');
+    assert.equal(await staleForm.getAttribute('data-revision'),'1');
+    const missing = await json(await owner.request.post(endpoint('drop','/transfers/'+transferId),{data:{
+      client_id:'report-missing', action:'receive', quantity:0, expected_remaining:2, expected_revision:1, note:'尚未送达'
+    }}));
+    assert.equal(missing.revision,2);
+    await field('reason').fill('旧页面拒收');
+    await submit();
+    await page.locator('dialog').waitFor({state:'hidden'});
+    await page.getByText(/调拨已更新.*差异待核对.*尚未送达/).waitFor();
     await page.locator('[data-wh-id$=":receive"]').click();
+    assert.equal(await staleForm.getAttribute('data-revision'),'2');
+    await page.locator('dialog').getByText('最新说明 · 尚未送达').waitFor();
     await upload('evidence'); await submit();
     await page.locator('dialog').waitFor({state:'hidden'});
     assert.equal(await total('drop'),2);

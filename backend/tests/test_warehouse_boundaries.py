@@ -91,9 +91,9 @@ def test_catalog_photo_holds_and_transfer_reminders(trial):
                     "purchase":[{"target":"d23","quantity":2}],"incoming":8}
     assert a.put(rule+target,json={}).is_success
     path = f"/transfers/{tr['id']}"+target
-    post(b,path,dict(client_id="short",action="receive",quantity=0,expected_remaining=8,note="未收到"))
+    post(b,path,dict(client_id="short",action="receive",quantity=0,expected_remaining=8,expected_revision=1,note="未收到"))
     assert [r["warehouse"] for r in warehouse_tasks(a)] == ["d23"]
-    post(b,path,dict(client_id="refuse",action="reject",quantity=8,expected_remaining=8,note="退回"))
+    post(b,path,dict(client_id="refuse",action="reject",quantity=8,expected_remaining=8,expected_revision=2,note="退回"))
     assert [r["warehouse"] for r in warehouse_tasks(a)] == ["main"]
     assert get(a,"/transfers"+target)["task_ids"] == []
     assert get(a,"/transfers")["task_ids"] == [tr["id"]]
@@ -171,12 +171,12 @@ def test_overdue_remains_actionable_until_return_and_no_unset_supply(trial):
         assert task["strong_reminder"] and "超时" in task["title"] and task["count"] == 1
     path = "/transfers/" + str(tr["id"])
     post(b, path + "?warehouse=d23", dict(client_id="reject", action="reject", quantity=3,
-                                       expected_remaining=3, note="退回"))
+                                       expected_remaining=3, expected_revision=1, note="退回"))
     # The peer also manages main. Only the source role gets a return task.
     assert [row["warehouse"] for row in warehouse_tasks(b)] == ["main"]
     assert_json(clients["hr"].delete(PREFIX + f"/managers/{peer['id']}"))
     assert not warehouse_tasks(b) and "超时" in warehouse_tasks(a)[0]["title"]
-    post(a, path, dict(client_id="returned", action="return", quantity=3, expected_remaining=3,
+    post(a, path, dict(client_id="returned", action="return", quantity=3, expected_remaining=3, expected_revision=2,
                        position_id=1, version=2, photo_id=picture(a, "green", binding="transfer:returned:1")))
     assert not warehouse_tasks(a) and not warehouse_tasks(b)
 
