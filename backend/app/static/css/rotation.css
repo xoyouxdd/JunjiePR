@@ -718,6 +718,14 @@ button.rt-chip { cursor: pointer; }
 .rt-confirm-depart-action .primary{min-height:44px;width:100%;font-variant-numeric:tabular-nums;white-space:nowrap}
 .rt-confirm-depart-action .modal-actions .primary{width:auto;flex:1}
 .rt-confirm-depart-action .rt-depart-button:disabled{background:var(--neutral-bg);color:var(--text-secondary);border-color:var(--line);opacity:1}
+#app .rt-personal-task .rt-morning-rest,
+#app .rt-personal-boarding .rt-confirm-depart-action .rt-depart-button[data-depart-phase="rest"]:disabled{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  height:auto;min-height:56px;padding:6px 8px;line-height:1.2;
+  font-size:14px;font-weight:500;opacity:1;background:var(--neutral-bg);color:var(--text-secondary);border-color:var(--line);
+}
+.rt-personal-task .rt-morning-rest{border-radius:var(--radius-sm);font-variant-numeric:tabular-nums}
+.rt-personal-task .rt-depart-remaining{font-size:20px;font-weight:700;color:var(--text-strong)}
 .rt-personal-task .record-line:has(.rt-system-boarding){flex-wrap:wrap;gap:6px 8px}
 .rt-system-boarding,.rt-onpost-badge{display:inline-block;padding:4px 8px;border-radius:var(--radius-sm);background:var(--ok-bg);color:var(--ok-text);font-size:var(--fs-sm);font-weight:700}
 .rt-confirm-page .rt-direct-departure{margin:0 0 10px;padding:10px 12px;border-radius:var(--radius-md);background:var(--ok-bg);color:var(--ok-text);text-align:center;font-weight:700}

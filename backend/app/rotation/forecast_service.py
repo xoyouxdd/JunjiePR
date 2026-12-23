@@ -46,7 +46,7 @@ def apply_batch(eng, now, start, booked):
     hooks = eng.h
     records = BatchRecords(hooks)
     trial = Engine(deepcopy(eng.d), eng.S, records)
-    F.run_batch(trial, now, start, [trial.P[p['pid']] for p in booked])
+    placed = F.run_batch(trial, now, start, [trial.P[p['pid']] for p in booked])
 
     db = hooks.db
     tables = tables_for(db)
@@ -62,6 +62,7 @@ def apply_batch(eng, now, start, booked):
                                [hooks.segment_values(*entry) for entry in records.segments])
             hooks.invalidate_week_minutes()
     eng.d.update(trial.d)
+    return placed
 
 
 def advance(db, cfg, row, state, target):
@@ -200,6 +201,8 @@ def batch_presentation(eng, p, now):
     """Keep historical snapshots; only the unchanged current placement is actionable UI."""
     result = p.get('batchResult') or {}
     at = eng.d.get('completedShiftBatches', {}).get(str(round(result.get('start', -1) * 60)))
+    if at is not None:
+        at = result.get('dispatchedAt', at)
     current = (eng.d.get('status') == 'live' and isinstance(at, (int, float))
                and now >= at and not result.get('superseded') and not p.get('assign'))
     if current and result.get('line'):

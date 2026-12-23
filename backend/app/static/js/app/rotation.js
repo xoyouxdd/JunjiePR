@@ -83,6 +83,10 @@ function livePosts(line,pid,open){
 function personalShift(p){
   return hm(p.end);
 }
+function morningRestCountdown(until,now){
+  const seconds=Math.max(0,Math.ceil((until-now)*60-1e-6));
+  return globalThis.RotationTaskPresentation.boardingCountdown(seconds,false).replace(/s$/, '秒');
+}
 function departureControl(person,task,now){
   const allowedAt=Math.max(...[person.readyAt,task?.allowedAt??person.assign?.departAt].filter(Number.isFinite));
   const deadline=task?.deadlineAt;
@@ -93,14 +97,27 @@ function departureControl(person,task,now){
   const seconds=Number.isFinite(limit)?Math.max(0,Math.ceil((limit-now)*60-1e-6)):null;
   const countdown=globalThis.RotationTaskPresentation.boardingCountdown(seconds,ready);
   const phase=expired?'expired':waiting?'rest':ready?'ready':'pending';
-  const waitingLabel=person.state==='meal'?(countdown?'吃饭中 · 距出发':'吃饭中'):'休息中';
-  const label={expired:'上岗已超时',rest:waitingLabel,ready:'确认出发',pending:'等待上岗'}[phase];
+  if(phase==='rest'){
+    const stage=person.state==='meal'?'用餐中':person.breakKind==='meal_rest'?'饭后休息':'';
+    const text=stage?`${stage} · ${hm(allowedAt)}可上岗`:`休息至 ${hm(allowedAt)}`;
+    return {phase,disabled:true,text,remaining:countdown.replace(/s$/, '秒')};
+  }
+  const label={expired:'上岗已超时',ready:'确认出发',pending:'等待上岗'}[phase];
   return {phase,disabled:!ready,text:countdown?`${label} ${countdown}`:label};
+}
+function departureButtonContent(control){
+  return control.phase==='rest'?`<span>${control.text}</span> <strong class="rt-depart-remaining">${control.remaining}</strong>`:control.text;
 }
 function syncDepartureButton(button,person,task,now){
   const previous=button.dataset.departPhase;
   const control=departureControl(person,task,now);
-  if(button.textContent!==control.text)button.textContent=control.text;
+  if(control.phase!==previous){
+    button.innerHTML=departureButtonContent(control);
+  }else if(control.phase==='rest'){
+    const remaining=button.querySelector('.rt-depart-remaining');
+    if(remaining.textContent!==control.remaining)remaining.textContent=control.remaining;
+    if(button.firstElementChild.textContent!==control.text)button.firstElementChild.textContent=control.text;
+  }else if(button.textContent!==control.text)button.textContent=control.text;
   button.disabled=control.disabled;
   button.dataset.departPhase=control.phase;
   return (previous==='rest'&&control.phase!=='rest')||(previous==='ready'&&control.phase==='expired');
@@ -125,7 +142,7 @@ function personalConfirmation(p,action,data,pending,result){
     <div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span><small class="rt-confirm-tag">${arrived?(selected==='meal'?'吃饭中':'休息中'):'待确认'}</small></div>
     <div class="rt-confirm-heading"><h3>回休息室确认</h3></div>
     <p class="rt-confirm-lead">实际到达休息室后，再确认。</p>${source?`<div class="rt-confirm-origin"><span>本次下岗</span><strong>${esc(source.line)} · ${esc(source.post)}</strong></div>`:''}
-    ${ending?`<p class="rt-confirm-rule">${outcome}</p>`:arrived?`<div class="rt-confirm-result" role="status"><strong>${selected==='meal'?'吃饭':'休息'}已开始</strong><p>至 ${hm(p.readyAt)} · 剩 ${minutesDisplay(p.readyAt??data.clock.minute,data.clock.minute)} 分钟。</p></div>`:`<fieldset class="rt-confirm-choices"><legend>本次安排<small>${p.mealOptions?.canChoose?'当前可选择休息或吃饭':'按当前餐休规则安排'}</small></legend>${choices}</fieldset><p class="rt-confirm-rule">从本次确认开始计时，<br>以系统显示的餐休倒计时为准。</p>`}
+    ${ending?`<p class="rt-confirm-rule">${outcome}</p>`:arrived?`<div class="rt-confirm-result" role="status"><strong>${selected==='meal'?'吃饭':'休息'}已开始</strong><p>${selected==='meal'?'餐休':''}至 ${hm(p.readyAt)} · 剩 ${minutesDisplay(p.readyAt??data.clock.minute,data.clock.minute)} 分钟。</p></div>`:`<fieldset class="rt-confirm-choices"><legend>本次安排<small>${p.mealOptions?.canChoose?'当前可选择休息或吃饭':'按当前餐休规则安排'}</small></legend>${choices}</fieldset><p class="rt-confirm-rule">从本次确认开始计时，<br>以系统显示的餐休倒计时为准。</p>`}
     ${arrived&&a?`<div class="rt-confirm-destination"><span>${p.task?.status==='forecast'?'下一次预计安排':'下一次上岗任务已派发'}</span><strong>${destination}</strong><small>${taskTime(a.departAt)} 允许出发，餐休结束后才可确认。</small></div>`:''}
     ${personalTiming(p,data.clock.minute)}
     ${p.postHold?`<p class="field-hint">持续定岗 · ${hm(p.postHold.since)}起 · ${esc(p.postHold.reason)}</p>`:''}
@@ -140,7 +157,8 @@ function personalBoarding(p,action,data,pending,result,batch){
     const a=personalAssignment(p,data),task=p.task||{routes:p.departureRoutes};
     const depart=departureControl(p,task,data.clock.minute);
     const retry='<p role="status">上次提交结果待核对。</p><button type="button" class="primary" data-rotation-retry>重试本次确认</button>';
-    const button=`<button type="button" class="primary rt-depart-button" data-rotation-task="depart" data-depart-phase="${depart.phase}" ${depart.disabled?'disabled':''}>${depart.text}</button>`;
+    const content=departureButtonContent(depart);
+    const button=`<button type="button" class="primary rt-depart-button" data-rotation-task="depart" data-depart-phase="${depart.phase}" ${depart.disabled?'disabled':''}>${content}</button>`;
     card=boardingTask(task,{pid:p.pid,line:a?.line,post:a?.entryPost||'入口岗位',label:'待出发 · 本次任务',
       when:p.task?.transferredFromName?`转接自 ${p.task.transferredFromName}`:'',
       control:`<div class="rt-confirm-depart-action">${pending?retry:button}</div>`});
@@ -207,6 +225,11 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       const at=Number(elapsed?node.dataset.rotationElapsed:node.dataset.rotationCountdown);
       const text=String(minuteValue(at,now,elapsed));
       if(node.textContent!==text)node.textContent=text;
+    }
+    const morning=taskBody.querySelector('[data-morning-rest-until]');
+    if(morning){
+      const text=morningRestCountdown(Number(morning.dataset.morningRestUntil),now);
+      if(morning.textContent!==text)morning.textContent=text;
     }
     const departure=taskBody.querySelector('[data-depart-phase]');
     if(!busy&&departure&&syncDepartureButton(departure,data.person,data.person.task,now))void load();
@@ -367,7 +390,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         &&(r.action!=='depart'||(!p.batchPresentation?.current&&r.sequence===p.confirmationSequence)));
       const resting=['rest','meal'].includes(p.state);
       const reenteredWithoutTask=resting&&!a&&result?.action==='reenter';
-      const breakLabel=reenteredWithoutTask&&p.state==='meal'?'吃饭中 · 餐休剩':`${p.state==='meal'?'吃饭':'休息'}至 ${hm(p.readyAt)} · 剩`;
+      const breakLabel=reenteredWithoutTask&&p.state==='meal'?'吃饭中 · 餐休剩':p.state==='meal'?`用餐中 · 餐休至 ${hm(p.readyAt)} · 剩`:`${p.breakKind==='meal_rest'?'饭后休息':'休息'}至 ${hm(p.readyAt)} · 剩`;
       const status=p.state==='excluded'?esc(p.label||'不轮岗'):p.state==='away'?awayStatus:p.timeoutCase?'同线关联任务待负责人核实，暂不计确认超时':p.timeoutPending?'等待前序完成后更新任务，暂不计确认超时':waiting?`班次未开始 · ${hm(p.scheduledRestStart)}开始休息`:resting?`${breakLabel} ${minutesDisplay(p.readyAt??data.clock.minute,data.clock.minute)} 分钟`:p.state==='heading'?`前往 ${esc(a?.line||'')} 线，预计${hm(p.arriveAt)}到岗`:p.state==='onpost'?`已确认安排 · ${esc(p.line)}线 · ${esc(p.post)}`:p.state==='ready'&&!action?'等待上岗时间':action==='arrive'?'待确认休息／吃饭':p.state==='done'?'当日轮岗已结束':p.state==='exception'?exceptionStatus:'请留意当日轮岗安排';
       const receipt=result&&!reenteredWithoutTask?`<p class="field-hint">最近安排生效：${hm(result.minute)} · ${personalReceipt(result)}</p>`:'';
       const batch=!action&&!pending&&(p.batchPresentation?.current||
@@ -394,6 +417,13 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         const batchAt=Number.isFinite(p.morningRestBatchAt)?hm(p.morningRestBatchAt):'休息结束前';
         const instruction=autoMorning?`系统将在 ${batchAt} 安排岗位`:'休息结束后请本人确认上岗';
         panel.insertAdjacentHTML('afterbegin',`<p><strong>07:30 上岗</strong> · ${instruction}</p>`);
+        const restStatus=autoMorning&&panel.querySelector('[data-rotation-status]');
+        if(restStatus&&Number.isFinite(p.readyAt)){
+          const until=Math.max(...[p.readyAt,p.task?.allowedAt,p.assign?.notBefore].filter(Number.isFinite));
+          restStatus.classList.add('rt-morning-rest');
+          restStatus.innerHTML=`<span>休息至 ${hm(until)}</span>
+            <strong class="rt-depart-remaining" data-morning-rest-until="${until}">${morningRestCountdown(until,localMinute(data.clock))}</strong>`;
+        }
       }
       if(p.mealEligible&&!p.ate)panel.querySelector('.rt-personal-identity')?.insertAdjacentHTML('beforeend','<span class="rt-badge meal">未休饭</span>');
       if(action==='arrive'&&p.mealOptions?.reserveText)panel.querySelector('.rt-personal-identity')?.insertAdjacentHTML('afterend',`<p class="field-hint">${esc(p.mealOptions.reserveText)}。基础用餐条件及强制饭点沿用现有规则。</p>`);

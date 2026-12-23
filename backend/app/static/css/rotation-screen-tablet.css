@@ -394,12 +394,27 @@
   line-height: 1;
 }
 
-.rt-screen-live :is([data-f-pool="rest"], [data-f-pool="meal"]) .rt-chip .rt-screen-person-row {
-  --screen-name-width: 100cqi;
-  grid-template-columns: minmax(0, 1fr);
+.rotation-screen .rt-screen-live .rt-pool .rt-chip > button.rt-screen-board-button.is-rest-countdown {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 46px;
+  padding: 4px 0;
+  background: #edf3fa;
+  color: #32506c;
+  border: 1px solid #dbe6f2;
+  line-height: 1.15;
 }
-.rt-screen-live :is([data-f-pool="rest"], [data-f-pool="meal"]) .rt-chip .rt-screen-person-end {
-  text-align: left;
+.rt-screen-live .is-rest-countdown .rt-screen-board-label {
+  font-size: min(13px, 12.5cqi);
+  font-weight: 500;
+}
+.rt-screen-live .is-rest-countdown .rt-screen-countdown {
+  font-size: min(18px, 18cqi);
+  color: #123e71;
+  font-weight: 700;
 }
 .rt-screen-live :is([data-f-pool="rest"], [data-f-pool="meal"]) .rt-chip .rt-screen-assignment {
   justify-content: flex-start;

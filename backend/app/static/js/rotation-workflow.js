@@ -36,10 +36,11 @@ function workflowComparison({task},batch=false){
 }
 
 const batchNoticeMinutes=5;
-function rotationContinuedBatchPost(day,line,post){
+function rotationContinuedBatchPost(day,line,post,ownBatch){
   return day.persons.some(person=>{
     const result=person.batchResult;
-    return result?.line===line.id&&result.beforePosts?.some(p=>p.occ===post.occ)&&
+    // Earlier arrivals on this shift also appear in a later relief's before image.
+    return result?.line===line.id&&(ownBatch==null||ownBatch!==result.start)&&result.beforePosts?.some(p=>p.occ===post.occ)&&
       result.afterPosts?.some(p=>p.key===post.key&&p.occ===post.occ)&&
       result.afterPosts.every(p=>line.posts.some(current=>current.key===p.key&&current.occ===p.occ));
   });
@@ -47,15 +48,20 @@ function rotationContinuedBatchPost(day,line,post){
 function recentRotationBatch(day,n){
   const dispatches=day?.completedShiftBatches;
   if(!dispatches||day.readOnly||day.status!=='live')return null;
-  const results=day.persons.filter(p=>p.batchResult);
-  const dispatchAt=start=>dispatches[Math.round(start*60)];
-  const starts=[...new Set(results.map(p=>p.batchResult.start))].filter(start=>{
-    const at=dispatchAt(start);
-    return Number.isFinite(at)&&at<=n&&n<at+batchNoticeMinutes;
-  });
-  if(!starts.length)return null;
-  const start=starts.sort((a,b)=>dispatchAt(b)-dispatchAt(a)||b-a)[0];
-  return {start,at:dispatchAt(start),people:results.filter(p=>p.batchResult.start===start)};
+  const active=[];
+  for(const person of day.persons){
+    const result=person.batchResult;
+    if(!result||result.superseded||person.batchPresentation?.current===false)continue;
+    const first=dispatches[Math.round(result.start*60)];
+    if(!Number.isFinite(first))continue;
+    const at=person.batchPresentation?.at??result.dispatchedAt??first;
+    const until=person.batchPresentation?.expiresAt??at+batchNoticeMinutes;
+    if(at<=n&&n<until)active.push({person,start:result.start,at});
+  }
+  if(!active.length)return null;
+  active.sort((a,b)=>a.at-b.at||a.start-b.start);
+  const {start,at}=active[active.length-1];
+  return {start,at,people:active.filter(item=>item.start===start).map(item=>item.person)};
 }
 
 function rotationBatchTitle(batch){
@@ -72,15 +78,47 @@ function rotationBatchNotice(day,n){
     <span> · ${forecastClock(batch.at)} · ${boarded} 人上岗${resting?` · ${resting} 人休息`:''}</span></span><button type="button" class="secondary" data-rotation-batch>查看安排</button></section>`;
 }
 
+function rotationBatchDetails(day,batch){
+  // Receipts are in dispatch order. Keep the first layout, the last layout
+  // and the individual handoffs, without mutating personal receipts.
+  const lines=new Map();
+  for(const {batchResult:result} of batch.people){
+    if(!result.line)continue;
+    if(!lines.has(result.line)){
+      lines.set(result.line,{...result,handoffChain:[],departures:[],openingPosts:[]});
+    }
+    const task=lines.get(result.line);
+    task.afterPosts=result.afterPosts;
+    task.handoffChain.push(...(result.handoffChain||[]));
+    task.departures.push(...(result.departures||[]));
+    task.openingPosts.push(...(result.openingPosts||[]));
+  }
+  const comparisons=day.lines.map(line=>workflowComparison({task:lines.get(line.id)},true)).join('');
+  const resting=batch.people.filter(p=>!p.batchResult.line);
+  return `<h3>${rotationBatchTitle(batch)}</h3>${comparisons}
+    ${resting.length?`<p class="rt-task-rest-note rt-tone-rest">休息安排 · ${resting.map(p=>`${esc(p.name)}（${hm(p.batchResult.restUntil)} 可上岗）`).join('、')}</p>`:''}`;
+}
+
+function refreshRotationBatchDetails(clockOnly=false){
+  const details=document.querySelector?.('#rtModal [data-batch-details]');
+  if(!details)return;
+  const day=RT.data?.day,batch=recentRotationBatch(day,nowMin());
+  if(!batch||details.dataset.batchDetails!==day.date+'/'+batch.start){
+    closeModal();
+    return;
+  }
+  // Between server updates the only change is individual receipts expiring.
+  if(clockOnly&&Number(details.dataset.batchCount)===batch.people.length)return;
+  details.dataset.batchCount=String(batch.people.length);
+  const html=rotationBatchDetails(day,batch);
+  if(details.innerHTML!==html)details.innerHTML=html;
+}
+
 document.addEventListener('click',event=>{
   if(!event.target.closest('[data-rotation-batch]'))return;
   const day=RT.data?.day,batch=recentRotationBatch(day,nowMin());
   if(!batch)return;
-  const lines=new Map(batch.people.filter(p=>p.batchResult.line).map(p=>[p.batchResult.line,p.batchResult]));
-  const comparisons=day.lines.map(line=>workflowComparison({task:lines.get(line.id)},true)).join('');
-  const resting=batch.people.filter(p=>!p.batchResult.line);
-  openModal(`<h3>${rotationBatchTitle(batch)}</h3>${comparisons?`${comparisons}`:''}
-    ${resting.length?`<p class="rt-task-rest-note rt-tone-rest">休息安排 · ${resting.map(p=>`${esc(p.name)}（${hm(p.batchResult.restUntil)} 可上岗）`).join('、')}</p>`:''}
+  openModal(`<div data-batch-details="${esc(day.date+'/'+batch.start)}" data-batch-count="${batch.people.length}">${rotationBatchDetails(day,batch)}</div>
     <div class="modal-actions"><button type="button" class="secondary" data-close>关闭</button></div>`);
 });
 function workflowPools(n,view){

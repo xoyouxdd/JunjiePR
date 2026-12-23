@@ -126,6 +126,20 @@ def preparing_shift_start(p, now):
             and 0 < p['start'] - now <= SHIFT_PREVIEW_MINUTES)
 
 
+def opening_batch_target(eng, line, index, pid, now):
+    # A scheduled exit at 07:15 keeps its own handoff. Do not spend a scarce
+    # signed-in replacement on a post that will close before the shift starts.
+    absence = eng.next_absence(eng.P[pid], now)
+    return (not (absence and now < absence['start'] <= RELIEF_SHIFT)
+            and index in indexes(line, RELIEF_SHIFT))
+
+
+def available_for_opening_batch(eng, person, now):
+    # Attendance alone does not guarantee uninterrupted availability until 07:15.
+    absence = eng.next_absence(person, now)
+    return checked_in(person) and (absence is None or absence['start'] > RELIEF_SHIFT)
+
+
 def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=None):
     """Choose unseated 07:15 staff for targets expected to need relief."""
     from app.rotation import daily as D
@@ -141,24 +155,32 @@ def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=Non
     else:
         targets = [pid for line in eng.d['lines'] for i in indexes(line, now) if not line['posts'][i].get('closeAfterRelief')
                    if (pid := line['posts'][i].get('occ')) in eng.P and seven_target(eng.P[pid])
-                   and eng.P[pid].get('requestedExit') != 'sick']
+                   and eng.P[pid].get('requestedExit') != 'sick'
+                   and (booked is None or opening_batch_target(eng, line, i, pid, now))]
     if not targets:
         return {}
     plan = eng.d['plan']
     seated = set(plan['seven'].values()) | set(plan['crew'].values())
+    if booked is not None:
+        # A manual return to the pool must not dispatch the same reliever twice.
+        seated.update(p['push7Completion']['owner'] for p in eng.P.values() if p.get('push7Completion'))
     people = eng.P.values() if booked is None else booked
     candidates = {p['pid']: p for p in people
                   if p['start'] == RELIEF_SHIFT and p['role'] == 'rotation'
                   and (p.get('state', 'notyet' if planned else None) == 'notyet'
                        or booked is not None and now < RELIEF_SHIFT and morning_rest(p))
-                  and (booked is None or checked_in(p))
-                  and not p.get('initialPool') and not p.get('manualPaused') and p['pid'] not in seated
+                  and (booked is None or available_for_opening_batch(eng, p, now))
+                  and (not p.get('initialPool') or booked is not None and p['initialPool'] == 'rest')
+                  and not p.get('manualPaused') and p['pid'] not in seated
                   and eng.can_board(p, max(RELIEF_SHIFT, now), max(RELIEF_SHIFT, now))}
     if not candidates:
         return {}
     saved = plan.get('push7Targets')
     if saved is None:
         saved = {pid: plan['seven'][key] for key, pid in D.seven_relief_slots(eng.d).items()}
+    else:
+        # Older live days may retain bindings after a move to the rest pool.
+        saved = {pid: target for pid, target in saved.items() if pid in plan['push7']}
     bindings = {pid: target for pid, target in saved.items()
                 if pid in candidates and target in targets}
     remaining = [target for target in targets if target not in bindings.values()]
@@ -167,7 +189,8 @@ def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=Non
         remaining.sort(key=lambda target: target in saved.values())
     history = push7_history(eng)
     ranked = sorted((p for pid, p in candidates.items() if pid not in bindings),
-                    key=lambda p: (push7_rank(history, p['pid']), p['name'], p['pid']))
+                    key=lambda p: (booked is not None and p['pid'] not in plan['push7'],
+                                   push7_rank(history, p['pid']), p['name'], p['pid']))
     bindings.update((p['pid'], target) for p, target in zip(ranked, remaining))
     return bindings
 
@@ -180,7 +203,14 @@ def shift_previews(eng, now):
     if not upcoming or eng.d.get('closed'):
         return {}
     seats = {pid: key for kind in ('crew', 'seven') for key, pid in eng.d['plan'][kind].items()}
-    opening_relief = opening_push7_candidates(eng, planned=now < 420) if any(p['start'] == 435 for p in upcoming) else {}
+    opening_relief = {}
+    if any(p['start'] == RELIEF_SHIFT for p in upcoming):
+        signed = [p for p in upcoming if p['start'] == RELIEF_SHIFT and checked_in(p)]
+        if SEVEN_SHIFT <= now < RELIEF_SHIFT and signed:
+            opening_relief = opening_push7_candidates(
+                eng, now=max(now, batch_dispatch_at(RELIEF_SHIFT)), booked=signed)
+        else:
+            opening_relief = opening_push7_candidates(eng, planned=now < SEVEN_SHIFT)
     previews, expected_ready = {}, {}
     for p in upcoming:
         pid, start = p['pid'], p['start']
@@ -192,7 +222,7 @@ def shift_previews(eng, now):
                 previews[pid] = {'line': line['id'], 'entryPost': post['name'], 'why': '开班预排'}
                 continue
         delay = eng.S['breakMin'] if eng.opening_rest_candidate(p, opening_relief if start == 435 else None) else 0
-        if p.get('initialPool') == 'rest':
+        if p.get('initialPool') == 'rest' and pid not in opening_relief:
             delay = p.get('initialPoolRemaining', 15)
         expected_ready[pid] = start + delay
     if not expected_ready:
@@ -592,9 +622,8 @@ def pool(eng, pid, destination, now, actor, remaining=None, repeat_meal=False, a
         # A pre-shift move changes the starting pool, as in daily preparation.
         p.update(state='notyet', initialPool=destination, initialPoolRemaining=duration, manualRestored=False)
         p.pop('manualRestoredAt', None)
-        for kind in ('crew', 'seven'):
-            eng.d['plan'][kind] = {key: worker for key, worker in eng.d['plan'][kind].items() if worker != pid}
-        eng.d['plan']['push7'] = [worker for worker in eng.d['plan']['push7'] if worker != pid]
+        from app.rotation.daily import unassign_person
+        unassign_person(eng.d, pid)
     elif duration is not None:
         p.update(readyAt=now + duration, breakStart=break_start,
                  breakKind=destination, arriveAnchor=break_start)
@@ -841,7 +870,10 @@ def release_reserved_seat(eng, p, *plans):
 
 def due_batches(eng, now, *, batch_target=None):
     completed = eng.d.get('completedShiftBatches', {})
-    if batch_dispatch_at(RELIEF_SHIFT) <= now < RELIEF_SHIFT and str(RELIEF_SHIFT * 60) not in completed:
+    # During the opening window a hold can be released after another line was
+    # staffed. Recheck actual targets; sevenReplaced excludes completed handoffs.
+    if (batch_dispatch_at(RELIEF_SHIFT) <= now < RELIEF_SHIFT
+            and any(seven_target(p) for p in eng.P.values())):
         morning = [p for p in eng.P.values() if p['start'] == RELIEF_SHIFT and checked_in(p)
                    and (p['state'] == 'notyet' or morning_rest(p)) and p['role'] == 'rotation']
         if morning:
@@ -867,9 +899,12 @@ def due_batches(eng, now, *, batch_target=None):
 def run_due_batch(eng, now, execute_batch, *, batch_target=None):
     for start, booked in due_batches(eng, now, batch_target=batch_target):
         key = str(round(start * 60))
-        eng.d.setdefault('completedShiftBatches', {})[key] = now
+        # An empty opening attempt must not consume the 07:14 dispatch window.
+        placed = execute_batch(eng, now, start, booked)
+        if start == RELIEF_SHIFT and not placed:
+            continue
+        eng.d.setdefault('completedShiftBatches', {}).setdefault(key, now)
         eng.d.setdefault('shiftBatchWindowStarts', {})[key] = batch_dispatch_at(start)
-        execute_batch(eng, now, start, booked)
 
 
 def batch_handoffs(eng, before_posts, after_posts, post_key, participating, push7_targets):
@@ -991,10 +1026,6 @@ def run_batch(eng, now, start, booked):
     for p in people:
         if relief:
             target = relief_targets[p['pid']]
-            absence = eng.next_absence(eng.P[target], now)
-            if absence and now < absence['start'] <= start:
-                # This employee's opening handoff is due after the early batch.
-                continue
             line, index = eng.find_post(target)
             if (line is None or line['posts'][index].get('closeAfterRelief')
                     or index not in indexes(line, now) or index not in indexes(line, start)):
@@ -1024,6 +1055,9 @@ def run_batch(eng, now, start, booked):
                                                      base=base, task_at=task_at))
         if assignment['kind'] == 'push7':
             push7_targets.add(assignment['target'])
+            if relief and p.get('initialPool') == 'rest':
+                p.pop('initialPool')
+                p.pop('initialPoolRemaining', None)
         placed[p['pid']] = line_id
         p['batchOnPost'] = start
         finish_deferred_closures(eng, now)
@@ -1044,8 +1078,11 @@ def run_batch(eng, now, start, booked):
         record_batch_line(eng, line, now, start, members, before[lid], participating[lid],
                           filled_openings[lid], push7_targets)
         for person in members:
+            if relief:
+                person['batchResult']['dispatchedAt'] = now
             if person['pid'] in morning_reporting:
                 person['batchResult']['reportAt'] = MORNING_REST_END
+    return bool(placed)
 
 
 def record_batch_line(eng, line, now, start, members, before, participating, filled, push7_targets):
@@ -1090,9 +1127,9 @@ def capture_batch_updates(eng, line, scheduled_at, updates):
                 and person.get('batchOnPost') == start and not result.get('superseded')
                 and result.get('line') == line['id'] and result.get('postKey') == post['key']
                 and result.get('beforePosts') and result.get('afterPosts')):
-            batches.setdefault(start, []).append(person)
-    for start, members in batches.items():
-        key = (line['id'], start)
+            batches.setdefault((start, result.get('dispatchedAt')), []).append(person)
+    for (start, dispatched_at), members in batches.items():
+        key = (line['id'], start, dispatched_at)
         if key not in updates:
             openings = {p['key'] for p in line['posts'] if not p.get('occ')
                         and (p.get('openRequest') or scheduled_opening(p))}
@@ -1110,12 +1147,12 @@ def refresh_batch_line(eng, line, now, members, opening_keys):
     original = {p['key']: p['occ'] for p in before}
     seven = {original[step['postKey']] for p in members for step in p['batchResult'].get('handoffChain', [])
              if step.get('kind') == 'push7' and step.get('postKey') in original}
-    reports = {p['pid']: p['batchResult']['reportAt'] for p in members if 'reportAt' in p['batchResult']}
+    times = {p['pid']: {key: p['batchResult'][key] for key in ('reportAt', 'dispatchedAt')
+                        if key in p['batchResult']} for p in members}
     participating = {line['posts'][i]['key'] for i in handoff_indexes(eng, line, indexes(line, start), start)}
     record_batch_line(eng, line, now, start, members, before, participating, opening_keys, seven)
     for person in members:
-        if person['pid'] in reports:
-            person['batchResult']['reportAt'] = reports[person['pid']]
+        person['batchResult'].update(times[person['pid']])
 
 
 def repair_opening_plan(eng, now):

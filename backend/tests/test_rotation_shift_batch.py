@@ -732,6 +732,209 @@ def test_shifts_at_or_before_0715_are_not_dispatched_three_minutes_early(start):
     assert worker['state'] == 'notyet' and not worker.get('batchResult')
 
 
+def relief_with_preassigned_rest():
+    eng = fixture((1, 1, 1), now=433)
+    for pid in ('A0', 'B0'):
+        eng.P[pid].update(start=420, lineStart=420)
+    eng.d['plan'].update(seven={'A#0': 'A0', 'B#0': 'B0'},
+                         push7=['C0', 'new3'], push7Targets={'C0': 'A0', 'new3': 'B0'})
+    eng.P['C0']['batchCheckedInFor'] = 435
+    for pid in ('new0', 'new1', 'new2', 'new3'):
+        eng.P[pid].update(state='notyet', readyAt=None, initialPool='rest',
+                          initialPoolRemaining=15, batchCheckedInFor=435)
+    return eng
+
+
+def test_partial_relief_never_redispatches_a_reliever_moved_back_to_rest():
+    eng = relief_with_preassigned_rest()
+    eng.act_post_hold('A', 0, 'A0', True, '现场', 433, 'test')
+    F.tick(eng, 434, advance_batches=True)
+    F.pool(eng, 'new3', 'rest', 434.1, 'test')
+    eng.act_post_hold('A', 0, 'A0', False, '', 434.2, 'test')
+    eng.d['push7History'] = {pid: (5, '2026-11-01', 434) for pid in ('new0', 'new1', 'new2')}
+    F.tick(eng, 434.5, advance_batches=True)
+    assert occupants(eng) == ['new0'] and eng.P['new3']['initialPool'] == 'rest'
+    assert [e[2] for e in eng.h.events if e[0] == 'depart'] == ['new3', 'new0']
+
+
+def test_partial_relief_retries_after_hold_without_resetting_first_receipt():
+    eng = relief_with_preassigned_rest()
+    eng.act_post_hold('A', 0, 'A0', True, '现场', 433, 'test')
+    F.tick(eng, 434, advance_batches=True)
+    first = deepcopy(eng.P['new3']['batchResult'])
+    assert occupants(eng) == ['A0'] and occupants(eng, 'B') == ['new3']
+    eng.act_post_hold('A', 0, 'A0', False, '', 434.2, 'test')
+    assert F.shift_previews(eng, 434.2)['new0']['target'] == 'A0'
+    for now in (434.5, 434.5, 434.99, 435):
+        F.tick(eng, now, advance_batches=True)
+        assert occupants(eng) == ['new0'] and occupants(eng, 'B') == ['new3']
+        assert eng.P['new3']['batchResult'] == first
+        assert eng.d['completedShiftBatches']['26100'] == 434
+        assert [e[-1]['target'] for e in eng.h.events if e[0] == 'depart'] == ['B0', 'A0']
+    assert not API.batch_presentation(eng, eng.P['new3'], 439)['notice']
+    assert API.batch_presentation(eng, eng.P['new0'], 439)['expiresAt'] == 439.5
+
+
+@pytest.mark.parametrize('start,end,expected', [
+    (430, 434, 434), (430, 434.5, 434.5), (430, 435, None),
+    (434, 435, None), (434.25, 434.75, 434.75), (435, 480, None),
+])
+def test_relief_absence_covers_dispatch_through_shift(start, end, expected):
+    eng = relief_with_preassigned_rest()
+    for pid in ('new1', 'new2', 'new3'):
+        eng.P[pid].pop('batchCheckedInFor')
+    eng.P['new0']['absences'] = [{'start': start, 'end': end, 'label': 'TR'}]
+    for now in (434, 434.5, 434.75, 434.99):
+        F.tick(eng, now, advance_batches=True)
+        assert occupants(eng) == (['new0'] if expected is not None and now >= expected else ['A0'])
+    assert eng.d.get('completedShiftBatches', {}).get('26100') == expected
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_cancelled_binding_cannot_override_push7_history(legacy):
+    eng = relief_with_preassigned_rest()
+    eng.d['push7History'] = {'new3': (10, '2026-11-01', 434)}
+    F.pool(eng, 'new3', 'rest', 433, 'test')
+    plan = eng.d['plan']
+    assert 'new3' not in plan['push7']
+    if legacy:
+        plan['push7Targets']['new3'] = 'B0'
+    else:
+        assert 'new3' not in plan['push7Targets']
+    assert F.shift_previews(eng, 433)['new0']['target'] == 'B0'
+    F.tick(eng, 434, advance_batches=True)
+    assert occupants(eng, 'B') == ['new0'] and occupants(eng) == ['new1']
+    assert eng.P['new3']['initialPool'] == 'rest'
+
+
+def test_signed_rest_fills_actual_seven_posts_once_and_preserves_original_binding():
+    eng = relief_with_preassigned_rest()
+    eng.P['new0'].pop('batchCheckedInFor')
+    F.tick(eng, 433.99, advance_batches=True)
+    preview = F.shift_previews(eng, 433.99)
+    assert preview['new1']['target'] == 'A0' and preview['new3']['target'] == 'B0'
+    assert eng.P['new1']['initialPool'] == 'rest'
+    assert occupants(eng) == ['A0'] and occupants(eng, 'B') == ['B0']
+    for now in (434, 434, 434.99, 435):
+        F.tick(eng, now, advance_batches=True)
+        assert occupants(eng) == ['new1'] and occupants(eng, 'B') == ['new3']
+        assert occupants(eng, 'C') == ['C0']
+        assert len([e for e in eng.h.events if e[0] == 'depart']) == 2
+        for pid in ('new1', 'new3'):
+            p = eng.P[pid]
+            assert p['lineStart'] == 434 and p['batchOnPost'] == 435
+            assert 'initialPool' not in p and 'initialPoolRemaining' not in p
+            assert API.batch_result_view(p['batchResult'])['specialTasks'] == ['推7点']
+    assert all(F.morning_rest(eng.P[pid]) for pid in ('new0', 'new2'))
+    F.tick(eng, 449, advance_batches=True)
+    assert eng.P['new0']['state'] == 'rest'
+    assert eng.P['new2']['batchResult']['start'] == 450
+
+
+def test_unbound_original_reliever_precedes_fallback_then_history_breaks_tie():
+    eng = relief_with_preassigned_rest()
+    eng.d['plan']['push7Targets'].pop('new3')
+    eng.d['push7History'] = {'new3': (5, '2026-11-01', 434), 'new0': (1, '2026-11-02', 434)}
+    F.tick(eng, 434, advance_batches=True)
+    assert occupants(eng, 'B') == ['new3']
+    assert occupants(eng) == ['new1']
+    assert eng.P['new0']['initialPool'] == eng.P['new2']['initialPool'] == 'rest'
+
+
+@pytest.mark.parametrize('blocked', [
+    {'initialPool': 'sick'}, {'initialPool': 'away'}, {'initialPool': 'meal'},
+    {'initialPool': 'pending'}, {'manualPaused': True}, {'role': 'op'},
+    {'absences': [{'start': 435, 'end': 500}]}, {'batchCheckedInFor': 420},
+])
+def test_empty_relief_can_retry_but_never_bypasses_restrictions(blocked):
+    eng = relief_with_preassigned_rest()
+    eng.P['new3'].update(blocked)
+    eng.d['plan']['crew']['C#1'] = 'new0'
+    eng.line('C')['posts'].append(dict(name='C1', key='C1', open=True, opened=True, occ=None))
+    for pid in ('new1', 'new2'):
+        eng.P[pid].pop('batchCheckedInFor')
+    F.tick(eng, 434, advance_batches=True)
+    assert str(435 * 60) not in eng.d.get('completedShiftBatches', {})
+    assert occupants(eng) == ['A0'] and occupants(eng, 'B') == ['B0']
+    eng.P['new1']['batchCheckedInFor'] = 435
+    F.tick(eng, 434.5, advance_batches=True)
+    assert occupants(eng) == ['new1'] and occupants(eng, 'B') == ['B0']
+    assert eng.d['completedShiftBatches'][str(435 * 60)] == 434.5
+
+
+@pytest.mark.parametrize('reason', ['closing', 'timed', 'hold', 'sick'])
+def test_only_available_reliever_skips_unavailable_first_target(reason):
+    eng = relief_with_preassigned_rest()
+    for pid in ('new1', 'new2', 'new3'):
+        eng.P[pid].pop('batchCheckedInFor')
+    post = eng.line('A')['posts'][0]
+    if reason == 'closing':
+        post['closeAt'] = '07:15'
+    elif reason == 'timed':
+        eng.P['A0']['absences'] = [{'start': 435, 'end': 480, 'label': 'TR'}]
+    elif reason == 'hold':
+        post['hold'] = {'reason': '定岗'}
+    else:
+        eng.P['A0']['requestedExit'] = 'sick'
+    F.tick(eng, 434, advance_batches=True)
+    assert occupants(eng) == ['A0'] and occupants(eng, 'B') == ['new0']
+
+
+def test_partial_relief_reloads_between_dispatches_and_expires_notices_separately(rotation):
+    from app.rotation.models import RotationDay
+    eng = relief_with_preassigned_rest()
+    eng.d['date'] = DAY
+    eng.P['new3']['absences'] = [{'start': 430, 'end': 434.5}]
+    for pid in ('new1', 'new2'):
+        eng.P[pid].pop('batchCheckedInFor')
+    with rotation.factory() as db, S.transaction(db):
+        row = RotationDay(attraction_id=rotation.attraction_id, work_date=DAY, status='live',
+                          state_json=json.dumps(eng.d), version=1)
+        db.add(row)
+        db.flush()
+        S.advance(db, S.load_config(db, rotation.attraction_id), row, eng.d, 434)
+        assert db.query(RotationEvent).filter_by(event_type='depart').one().employee_no == 'new0'
+    for now in (435, 435, 439, 439.5):
+        with rotation.factory() as db, S.transaction(db):
+            row = S.day_row(db, rotation.attraction_id, DAY)
+            state = S.day_state(row)
+            S.advance(db, S.load_config(db, rotation.attraction_id), row, state, now)
+            events = db.query(RotationEvent).filter_by(event_type='depart').order_by(RotationEvent.id).all()
+            assert [(e.employee_no, e.minute) for e in events] == [('new0', 434), ('new3', 434.5)]
+            assert db.query(RotationSegment).count() == 2
+            notices = db.query(RotationNotice).filter_by(slot='batch', status='open').all()
+            assert sorted(n.employee_no for n in notices) == [
+                e.employee_no for e in events if now < e.minute + 5]
+
+
+def test_rest_relief_commits_once_across_clock_jump_and_reload(rotation):
+    from app.rotation.models import RotationDay
+    eng = relief_with_preassigned_rest()
+    state = eng.d
+    state['date'] = DAY
+    with rotation.factory() as db, S.transaction(db):
+        cfg = S.load_config(db, rotation.attraction_id)
+        row = RotationDay(attraction_id=rotation.attraction_id, work_date=DAY, status='live',
+                          state_json=json.dumps(state), version=1)
+        db.add(row)
+        db.flush()
+        S.advance(db, cfg, row, state, 435)
+        S.save_day(db, row, state)
+    with rotation.factory() as db, S.transaction(db):
+        row = S.day_row(db, rotation.attraction_id, DAY)
+        state = S.day_state(row)
+        S.advance(db, S.load_config(db, rotation.attraction_id), row, state, 435)
+        assert state['completedShiftBatches'][str(435 * 60)] == 434
+        events = db.query(RotationEvent).filter_by(event_type='depart').all()
+        assert len(events) == 2 and all(e.minute == 434 for e in events)
+        assert {json.loads(e.detail_json)['target'] for e in events} == {'A0', 'B0'}
+        assert db.query(RotationSegment).filter_by(end_min=434).count() == 2
+        for event in events:
+            p = state['persons'][event.employee_no]
+            assert p['state'] == 'onpost' and 'initialPool' not in p
+            assert db.query(RotationNotice).filter_by(employee_no=p['pid'], slot='batch').count() == 1
+
+
 def test_partial_opening_batch_preserves_manual_target_and_leaves_shortage_for_rest():
     eng = fixture((3,), now=435)
     for pid in ('A0', 'A1', 'A2'):

@@ -40,6 +40,33 @@ async function checkParameterEditsSurviveLiveUpdate(manager, base, clock) {
   }
 }
 
+async function checkMorningRest(member,base,source){
+  const phone=await member.newPage();
+  try{
+    await phone.setViewportSize({width:320,height:700});
+    const data=structuredClone(source);
+    data.clock={...data.clock,minute:435,paused:false,speed:1};
+    Object.assign(data.person,{state:'rest',start:435,readyAt:450,breakKind:'rest',morningRest:true,
+      morningRestBatchAt:449,batchCheckedIn:true,canDepart:false,confirmationTokens:{},assign:null,task:null});
+    data.confirmations=[];
+    await phone.route('**/api/rotation-board/me*',route=>route.fulfill({json:data}));
+    await phone.addInitScript(()=>{window.elapsed=0;performance.now=()=>window.elapsed;});
+    await phone.goto(base+'/?view=actionCenter');
+    const panel=phone.locator('[data-formal-rotation-todo]');
+    await panel.getByText('休息至 07:30',{exact:true}).waitFor();
+    await panel.getByText('15分00秒',{exact:true}).waitFor();
+    await phone.waitForLoadState('networkidle');
+    await phone.evaluate(()=>{window.elapsed=1000;});
+    await panel.getByText('14分59秒',{exact:true}).waitFor({timeout:4000});
+    assert.match(await panel.innerText(),/系统将在 07:29 安排岗位/);
+    assert.equal(await panel.locator('[data-rotation-task=depart]').count(),0);
+    assert(await panel.locator('.rt-morning-rest').evaluate(el=>{
+      const [top,bottom]=[...el.children].map(node=>node.getBoundingClientRect());
+      return top.bottom<=bottom.top&&el.scrollWidth<=el.clientWidth+1;
+    }));
+  }finally{await phone.close();}
+}
+
 let server,browser,log='';
 async function main(){try{
   const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
@@ -73,7 +100,9 @@ async function main(){try{
     const page=await manager.newPage(),phone=await member.newPage(),screen=await display.newPage();
     for(const view of [page,phone,screen])view.on('pageerror',e=>errors.push(e.message));
     await Promise.all([page.goto(base+'/rotation-board'),phone.goto(base+'/?view=actionCenter'),screen.goto(base+'/rotation/screen')]);
-    const mealCandidate=(await own()).person;
+    const initialMember=await own();
+    const mealCandidate=initialMember.person;
+    await checkMorningRest(member,base,initialMember);
     const personCard=(view,pool)=>view.locator(`[data-f-pool="${pool}"] .rt-chip`).filter({
       has:view===screen?view.getByTitle(mealCandidate.name,{exact:true}):view.locator(`[data-f-person="${pid}"]`),
     });
@@ -117,6 +146,20 @@ async function main(){try{
     await phone.locator('[data-formal-rotation-todo]').getByText('未休饭',{exact:true}).waitFor({state:'detached'});
     const mealPerson=personCard(screen,'meal');
     await mealPerson.waitFor();
+    const phoneDepart=phone.locator('[data-rotation-task=depart]');
+    async function checkPhoneWait(label,time){
+      await phoneDepart.getByText(label,{exact:true}).waitFor();
+      await phoneDepart.getByText(time,{exact:true}).waitFor();
+      assert(await phoneDepart.isDisabled());
+      assert(await phoneDepart.evaluate(button=>{
+        const [top,bottom]=[...button.children].map(el=>el.getBoundingClientRect());
+        const box=button.getBoundingClientRect();
+        return top.bottom<=bottom.top && bottom.bottom<=box.bottom && button.scrollWidth<=button.clientWidth+1
+          && document.documentElement.scrollWidth<=innerWidth;
+      }));
+    }
+    await checkPhoneWait('用餐中 · 10:45可上岗','45分00秒');
+    assert.match(await mealPerson.locator('[data-screen-board-button]').innerText(),/10:45可上岗\s+\d+分\d{2}秒/);
     assert.equal(await mealPerson.getByText('未休饭',{exact:true}).count(),0);
     const extra=reserves.at(-1);await post({action:'pool',pid:extra,pool:'pending'});
     await screen.locator('[data-f-arrive="'+extra+'"]').click();await screen.locator('[name=kind]').selectOption('rest');
@@ -125,14 +168,25 @@ async function main(){try{
     assert.equal((await board()).persons.find(p=>p.pid===extra).readyAt,615);
     await clock({action:'set',date:'2026-11-05',time:'10:24:59'});
     assert.equal((await own()).person.state,'meal');
+    await checkPhoneWait('用餐中 · 10:45可上岗','20分01秒');
+    assert.match(await mealPerson.innerText(),/用餐中/);
+    assert(await mealPerson.getByRole('button',{name:'10:45可上岗 20分01秒',exact:true}).isDisabled());
     await clock({action:'set',date:'2026-11-05',time:'10:25:00'});
     const restCard=personCard(screen,'rest');
     assert.match(await restCard.innerText(),/饭后休息/);
-    assert(await restCard.getByRole('button',{name:'休息至 10:45',exact:true}).isDisabled());
+    assert(await restCard.getByRole('button',{name:'10:45可上岗 20分00秒',exact:true}).isDisabled());
     assert.equal(await restCard.locator('[data-f-board]').count(),0);
     person=(await own()).person;assert.equal(person.breakKind,'meal_rest');assert.equal(person.readyAt,645);
+    await phone.setViewportSize({width:320,height:700});
+    await checkPhoneWait('饭后休息 · 10:45可上岗','20分00秒');
+    await phone.setViewportSize({width:390,height:844});
+    await phone.locator('.rt-personal-boarding').screenshot({path:path.join(report,'phone-rest-'+engine+'.png')});
+    await clock({action:'set',date:'2026-11-05',time:'10:44:59'});
+    await checkPhoneWait('饭后休息 · 10:45可上岗','0分01秒');
+    assert(await restCard.getByRole('button',{name:'10:45可上岗 0分01秒',exact:true}).isDisabled());
     await clock({action:'set',date:'2026-11-05',time:'10:45:00'});
     await phone.locator('[data-rotation-task=depart]:enabled').waitFor();
+    assert.match(await phoneDepart.innerText(),/^确认出发 \d+s$/);
     for(const view of [page,screen])await view.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).canDepart,pid);
     assert(await screen.locator(`[data-f-board="${pid}"]`).isEnabled());
     assert.equal((await own()).person.state,'rest','Finishing a meal still requires manual confirmation');

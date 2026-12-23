@@ -149,9 +149,12 @@ function renderScreenCountdowns(n) {
     const limit = boarding ? deadline : allowedAt;
     const seconds = Number.isFinite(limit) ? Math.max(0,Math.ceil((limit-n)*60-1e-6)) : null;
     const label = button.querySelector('.rt-screen-board-label');
-    const action = boarding ? '上岗' : '休息至';
+    const action = boarding ? '上岗' : button.hasAttribute('data-meal-break')
+      ? `${hm(allowedAt)}可上岗` : `休息至 ${hm(allowedAt)}`;
+    button.classList.toggle('is-rest-countdown', !boarding);
     const countdown = button.querySelector('.rt-screen-countdown');
-    const text = boarding ? globalThis.RotationTaskPresentation.boardingCountdown(seconds,true) : hm(allowedAt);
+    const text = boarding ? globalThis.RotationTaskPresentation.boardingCountdown(seconds,true)
+      : globalThis.RotationTaskPresentation.boardingCountdown(seconds,false).replace(/s$/, '秒');
     if (!hasTask && !waiting && seconds === 0 && Number(countdown.dataset.seconds)>0) refresh = true;
     if (label.textContent !== action) label.textContent = action;
     if (countdown.textContent !== text) countdown.textContent = text;

@@ -292,15 +292,15 @@ async function main(){
     assert.equal(await restNames.filter({hasText:'司马若云'}).getAttribute('title'),'司马若云清');
     for(const [i, label] of ['推下班','加岗','推出圈','推病假'].entries()){
       const card=sampleCards[i];
+      assert.equal(await card.locator('.rt-screen-board-label').innerText(),i===2?'08:06可上岗':`休息至 08:0${4+i}`);
       assert.equal(await card.locator('.rt-go').innerText(),'预计 B1');
       assert.equal(await card.locator('.rt-screen-task-badge').innerText(),label);
       assert(await card.evaluate(element=>{
         const size=()=>[element.getBoundingClientRect().width,element.getBoundingClientRect().height].join(' ');
-        const before=size(),badge=element.querySelector('.rt-screen-task-badge'),time=element.querySelector('.rt-screen-person-end');
+        const before=size(),badge=element.querySelector('.rt-screen-task-badge');
         const name=element.querySelector('.rt-screen-person-name'),line=element.querySelector('.rt-go');
         const range=document.createRange();range.selectNodeContents(name);
-        const fits=range.getBoundingClientRect().bottom<=time.getBoundingClientRect().top+2
-          &&Math.abs(name.getBoundingClientRect().left-time.getBoundingClientRect().left)<1
+        const fits=!element.querySelector('.rt-screen-person-end') && name.scrollWidth<=name.clientWidth+1
           &&line.getBoundingClientRect().right<=badge.getBoundingClientRect().left+1
           &&badge.getBoundingClientRect().right<=element.querySelector('.rt-screen-assignment').getBoundingClientRect().right+1
           &&getComputedStyle(name).textOverflow==='clip';
@@ -310,12 +310,18 @@ async function main(){
         return fits&&sameSize;
       }),`${width}: ${label} must fit without changing the card size`);
     }
-    assert.match(await pool('meal').locator('.rt-chip').first().innerText(),/休息至\s+08:26/);
+    const mealCard=pool('meal').locator('.rt-chip').first();
+    assert.match(await mealCard.innerText(),/用餐中/);
+    assert.match(await mealCard.innerText(),/08:26可上岗\s+26分00秒/);
     for(const region of ['rest','meal']){
       const buttons=pool(region).locator('[data-screen-board-button]');
       assert(await buttons.evaluateAll(items=>items.every(button=>{
         const box=button.getBoundingClientRect();
-        return getComputedStyle(button).textAlign==='left' && [...button.children].every(span=>{
+        if(button.classList.contains('is-rest-countdown')){
+          const [top,bottom]=[...button.children].map(el=>el.getBoundingClientRect());
+          if(top.bottom>bottom.top || Math.abs((top.left+top.right)-(bottom.left+bottom.right))>2)return false;
+        }else if(getComputedStyle(button).textAlign!=='left')return false;
+        return [...button.children].every(span=>{
           const range=document.createRange();
           range.selectNodeContents(span);
           const text=range.getBoundingClientRect();
@@ -465,6 +471,17 @@ async function main(){
     const unopened=page.locator('[data-f-pool="rest"] .rt-chip').filter({has:page.locator('[title="待开始休息测试"]')});
     assert.match(await unopened.innerText(),/07:15 开始休息/);
     assert.equal(await unopened.locator('[data-f-check-in="waiting715"]').count(),1);
+    const waitingWorker=scenario.day.persons.find(p=>p.pid==='waiting715');
+    Object.assign(waitingWorker,{initialPool:'rest',upcomingShift:true,batchCheckedIn:true,canBatchCheckIn:false,
+      previewAssign:{line:'B1',kind:'push7',departAt:435}});
+    await showScenario(scenario);
+    assert.match(await unopened.innerText(),/推7点/);
+    assert.match(await unopened.innerText(),/已签到/);
+    assert.doesNotMatch(await unopened.innerText(),/开始休息/);
+    waitingWorker.previewAssign.departAt=450;
+    await showScenario(scenario);
+    assert.match(await unopened.innerText(),/07:15 开始休息/);
+    for(const field of ['initialPool','upcomingShift','batchCheckedIn','previewAssign'])delete waitingWorker[field];
     const pendingOP=pool('pending').locator('.rt-chip').filter({has:page.locator('[title="待到班OP测试"]')});
     assert.match(await pendingOP.textContent(),/OP · 05:00到班/);
     assert.equal(await pendingOP.locator('button').count(),0);
@@ -472,7 +489,7 @@ async function main(){
     scenario.clock.minute=435;
     Object.assign(scenario.day.persons.find(p=>p.pid==='waiting715'),{state:'rest',canBatchCheckIn:false,readyAt:450});
     await showScenario(scenario);
-    const waitingBoardButton=unopened.getByRole('button',{name:'休息至 07:30',exact:true});
+    const waitingBoardButton=unopened.getByRole('button',{name:'休息至 07:30 15分00秒',exact:true});
     assert(await waitingBoardButton.isDisabled());
     scenario.clock.minute=500;
     scenario.day.persons=scenario.day.persons.filter(p=>p.pid!=='waiting715');
@@ -517,8 +534,7 @@ async function main(){
       const restCard=pool('rest').locator('.rt-chip');
       const arrivalCard=pool('pending').locator('.rt-chip').first();
       const restSize=await restCard.boundingBox();
-      const endRow=await restCard.locator('.rt-screen-person-end').boundingBox();
-      assert(restSize.height<105+endRow.height,'Only the separate shift-end row should add height to the compact card');
+      assert(restSize.height<125,'Two-line countdown should fit the compact card');
       for(const card of [arrivalCard,pool('exception').locator('.rt-chip'),pool('away').locator('.rt-chip').first()]){
         const size=await card.boundingBox();
         assert(Math.abs(size.width-restSize.width)<1,'person cards should keep the same width across pools');
@@ -531,7 +547,7 @@ async function main(){
       assert.equal(await restCard.locator('strong').getAttribute('title'),longName);
       assert.equal(await restCard.locator('.rt-go').textContent(),'预计 B1');
       for(const [line,value] of [
-        [restCard.locator('.rt-name-row small:nth-child(3)'),longNote],
+        [restCard.locator('.rt-screen-person-note'),longNote],
         [outsideCard.locator('.rt-sub'),'专项任务 '+longNote],
       ]){
         assert.equal(await line.textContent(),value);
@@ -546,7 +562,7 @@ async function main(){
         assert(metrics.horizontalOverflow>0&&metrics.verticalOverflow<=1&&metrics.textOverflow==='ellipsis'&&metrics.whiteSpace==='nowrap',
           `${value} should truncate horizontally while keeping a readable line: ${JSON.stringify(metrics)}`);
       }
-      assert.equal(await restCard.getByRole('button',{name:/^休息至 \d{2}:\d{2}$/}).isDisabled(),true);
+      assert.equal(await restCard.getByRole('button',{name:/^\d{2}:\d{2}可上岗 \d+分\d{2}秒$/}).isDisabled(),true);
       assert(await restCard.evaluate(card=>{
         const button=card.querySelector('button').getBoundingClientRect();
         const meta=card.querySelector('.rt-go').getBoundingClientRect();

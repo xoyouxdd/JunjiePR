@@ -618,6 +618,8 @@ function acceptLiveData(data) {
     if (RT.modalOpen && activeRotationConfirmation === step) step.refresh?.(person);
   }
   if (RT.modalOpen) {
+    globalThis.refreshRotationBatchDetails?.();
+    if (!RT.modalOpen) return true; // closeModal already rendered the accepted data.
     const list = document.querySelector?.('#rtModal [data-departure-person]');
     const person = list && data.day?.persons?.find(p => p.pid === list.dataset.departurePerson);
     if (person?.departureRoutes && person.confirmationTokens?.depart === list.dataset.departureToken) {
@@ -884,7 +886,8 @@ function startLocalTicker() {
   setInterval(() => {
     renderClock();
     renderSyncStatus();
-    if (!RT.modalOpen && !RT.pressing) RT.render(true);
+    if (RT.modalOpen) globalThis.refreshRotationBatchDetails?.(true);
+    else if (!RT.pressing) RT.render(true);
   }, 1000);
 }
 

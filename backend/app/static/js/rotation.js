@@ -1221,7 +1221,8 @@ function memberView() {
   if (p.state === 'onpost') status = `在 ${esc(p.line)} 线 ${esc(p.post || '')}，${p.timingUnverified?'核实后已记录':'连续在岗'} ${Math.max(0, Math.floor(n - (p.continuousStart ?? p.lineStart ?? n)))} 分钟`;
   if (state === 'rest' || state === 'meal') {
     const until = state === 'meal' ? p.readyAt : restUntil(p);
-    status = `${state === 'meal' ? '吃饭' : '休息'}至 ${hm(until)}，还剩 ${Math.max(0, Math.ceil(until - n))} 分钟`;
+    const stage = state === 'meal' ? '用餐中 · 餐休' : p.breakKind === 'meal_rest' ? '饭后休息' : '休息';
+    status = `${stage}至 ${hm(until)}，还剩 ${Math.max(0, Math.ceil(until - n))} 分钟`;
   }
   if (waitingInitialRest(p)) status = `班次未开始 · ${hm(p.scheduledRestStart)}自动开始休息`;
   if (d.ruleVersion===2&&p.upcomingShift) status = `准备上班 · 距到班 ${Math.max(0,Math.ceil(p.start-n))} 分钟`;

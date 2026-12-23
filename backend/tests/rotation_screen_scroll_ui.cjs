@@ -54,7 +54,8 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
    await page.waitForFunction(()=>scrollY>100,{timeout:3000});
    await cdp.detach();
-   await page.waitForFunction(()=>{const y=scrollY,t=performance.now();if(!window.scrollRest||window.scrollRest.y!==y){window.scrollRest={y,t};return false;}return t-window.scrollRest.t>150;},null,{timeout:5000});
+   // Edge can commit another inertial scroll more than 150 ms after touchEnd.
+   await page.waitForFunction(()=>{const y=scrollY,t=performance.now();if(!window.scrollRest||window.scrollRest.y!==y){window.scrollRest={y,t};return false;}return t-window.scrollRest.t>500;},null,{timeout:5000});
   }
   // Let the compositor commit the jump after the preceding touch/wheel gesture.
   const offset=await page.evaluate(async()=>{
@@ -143,11 +144,14 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
    assert.equal(await page.locator('[data-screen-count="ready"]').innerText(),'19');
    const future=rest.locator('.rt-chip').filter({has:page.locator('[title="定时加岗前休息测试"]')});
    const futureButton=future.locator('[data-screen-board-button]');
-   assert.equal(await timerText(futureButton),'休息至 08:01');
+   await page.evaluate(()=>{RT.data.clock.minute=480;RT.render();});
+   assert.equal(await timerText(futureButton),'休息至 08:01 1分30秒');
+   await page.evaluate(()=>{RT.data.clock.minute=480+1/60;RT.render();});
+   assert.equal(await timerText(futureButton),'休息至 08:01 1分29秒');
    assert(await futureButton.isDisabled());
    assert.equal(await future.getByText('预计路线',{exact:true}).count(),0);
    await page.evaluate(()=>{RT.data.clock.minute=481;RT.render();});
-   assert.equal(await timerText(futureButton),'休息至 08:01');
+   assert.equal(await timerText(futureButton),'休息至 08:01 0分30秒');
    assert(await futureButton.isDisabled(),'rest ends before the scheduled post opens');
    const refreshes=await page.evaluate(()=>{
     const refresh=scheduleLoad;
@@ -161,7 +165,7 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
     }finally{scheduleLoad=refresh;}
    });
    assert.equal(refreshes,1,'reaching zero from a sub-minute countdown refreshes the board once');
-   assert.equal(await timerText(futureButton),'休息至 08:01');
+   assert.equal(await timerText(futureButton),'休息至 08:01 0分00秒');
    assert(await futureButton.isDisabled());
    await page.evaluate(()=>{
     RT.data.clock.minute=481.5;
@@ -170,6 +174,94 @@ const day={date,status:'live',ruleVersion:2,taskWorkflow:2,rotationEnd:1080,line
    });
    assert(await futureButton.isEnabled());
    assert.equal(await timerText(futureButton),'上岗 60s');
+   assert.equal(await future.locator('.is-rest-countdown').count(),0);
+  }
+  if(width===1920){
+   const makePost=(key,occ)=>({key,name:key,occ,occName:occ,open:true});
+   const before=[makePost('a','原甲'),makePost('b','原乙')];
+   const first=[makePost('a','新甲'),before[1]],last=[first[0],makePost('b','新乙')];
+   const worker=(pid,at,from,to,idx)=>({pid,name:pid,state:'onpost',start:435,end:1080,
+    flags:[],tags:[],line:'A1',batchOnPost:435,
+    batchResult:{line:'A1',start:435,dispatchedAt:at,beforePosts:from,afterPosts:to,
+     departures:[{pid:from[idx].occ,outcome:'pending'}],handoffChain:[{postKey:from[idx].key,kind:'push7'}]}});
+   const a=worker('新甲',434,before,first,0),b=worker('新乙',434.2,first,last,1);
+   const show=async(minute,people,posts=last)=>{
+    screen.updateState({clock:{date,minute,paused:true,mode:'sim'},settings:{},day:{...day,
+     lines:[{...lines[0],posts}],persons:people,completedShiftBatches:{26100:434}}});
+    await page.evaluate(async()=>{await RT.load();if(!RT.modalOpen)RT.render();});
+   };
+   const notice=page.getByRole('region',{name:'批量上岗通知'});
+   const dialog=page.getByRole('dialog');
+   const names=side=>dialog.locator(`.rt-task-columns > div:nth-child(${side}) .rt-task-person strong`).allTextContents();
+   const close=()=>dialog.getByRole('button',{name:'关闭'}).click();
+   for(const people of [[b,a],[a,b]]){
+    await show(434.5,people);
+    assert.equal(await page.locator('.rt-batch-on-post').count(),2);
+    assert.equal(await page.locator('.rt-batch-continued').count(),0);
+    await notice.getByRole('button').click();
+    assert.deepEqual(await names(2),['新甲','新乙']);
+    assert.deepEqual(await names(1),['原甲','原乙']);
+    assert.equal(await dialog.locator('.rt-movement-row').count(),2);
+    await close();
+   }
+   await show(434,[a],first);
+   await notice.getByRole('button').click();
+   assert.deepEqual(await names(2),['新甲','原乙']);
+   await show(434.2,[b,a]);
+   assert.deepEqual(await names(2),['新甲','新乙']);
+   // Keep a valid receipt open, then dismiss it when the last placement is withdrawn.
+   await show(434.3,[a,{...b,batchPresentation:{current:false}}],first);
+   assert.deepEqual(await names(2),['新甲','原乙']);
+   await show(434.4,[{...a,state:'notyet',batchPresentation:{current:false,notice:false}}],[makePost('a',null),before[1]]);
+   assert.equal(await dialog.count(),0);
+   assert.equal(await notice.count(),0);
+   await show(434.5,[a],first);
+   assert.equal(await dialog.count(),0,'a new notice must not reopen the dialog');
+   await notice.getByRole('button').click();
+   await show(434.55,[b]);
+   assert.deepEqual(await names(1),['新甲','原乙'],'same count, different receipt');
+   await show(434.58,[a],first);
+   assert.deepEqual(await names(2),['新甲','原乙']);
+   await show(434.6,[{...a,batchResult:{...a.batchResult,superseded:true}}],before);
+   assert.equal(await dialog.count(),0);
+   await show(434.7,[a],first);
+   await notice.getByRole('button').click();
+   await page.evaluate(()=>{
+    const date='2026-10-12';
+    acceptLiveData({...RT.data,clock:{...RT.data.clock,date},day:{...RT.data.day,date}});
+   });
+   assert.equal(await dialog.count(),0,'a matching shift on another day is a different batch');
+   assert.equal(await notice.count(),1);
+   await show(438.9,[a,b]);
+   await notice.getByRole('button').click();
+   // Cross both expiry boundaries on the local ticker without a server update.
+   await page.evaluate(()=>{RT.data.clock.minute=439;});
+   await page.waitForFunction(()=>document.querySelectorAll('[data-batch-details] .rt-movement-row').length===1,null,{timeout:4000});
+   assert.deepEqual(await names(1),['新甲','原乙']);
+   await page.evaluate(()=>{RT.data.clock.minute=439.2;});
+   await dialog.waitFor({state:'detached',timeout:4000});
+   assert.equal(await notice.count(),0);
+   await page.evaluate(()=>openModal('<p>其他操作</p><button data-close>关闭</button>'));
+   await show(439.3,[a,b]);
+   assert.match(await dialog.innerText(),/其他操作/);
+   await close();
+   await show(439,[b,a]);
+   assert.match(await notice.innerText(),/07:14:12.*1 人上岗/s);
+   await notice.getByRole('button').click();
+   assert.deepEqual(await names(1),['新甲','原乙']);
+   assert.deepEqual(await names(2),['新甲','新乙']);
+   await close();
+   await show(439.2,[a,b]);
+   assert.equal(await notice.count(),0);
+   await show(434.5,[a,{...b,batchPresentation:{current:false}}]);
+   assert.match(await notice.innerText(),/07:14:00.*1 人上岗/s);
+   await show(434.5,[{...a,batchResult:{...a.batchResult,superseded:true}},b]);
+   assert.match(await notice.innerText(),/07:14:12.*1 人上岗/s);
+   delete a.batchResult.dispatchedAt;
+   await show(438.99,[a],first);
+   assert.match(await notice.innerText(),/07:14:00/);
+   await show(439,[a],first);
+   assert.equal(await notice.count(),0);
   }
   if(width===390){
    const operationRequests=[];

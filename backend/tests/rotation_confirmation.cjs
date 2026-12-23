@@ -45,6 +45,13 @@ function context({realScheduling=false}={}) {
 async function main() {
   {
     const c=context();
+    vm.runInContext(`Object.assign(RT.data.person,{state:'meal',readyAt:521,task:null,assign:null,canDepart:false});`,c);
+    assert.match(vm.runInContext('memberView()',c),/用餐中 · 餐休至 08:41，还剩 26 分钟/);
+    vm.runInContext(`RT.data.clock.minute=501;Object.assign(RT.data.person,{state:'rest',breakKind:'meal_rest'});`,c);
+    assert.match(vm.runInContext('memberView()',c),/饭后休息至 08:41，还剩 20 分钟/);
+  }
+  {
+    const c=context();
     const html=vm.runInContext('memberView()',c);
     assert.match(html,/data-member-act="depart"/);
     assert.match(html,/员工2.*原岗位 A · 出口/s);
