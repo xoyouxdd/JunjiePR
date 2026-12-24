@@ -472,6 +472,34 @@ def test_partial_metadata_publication_restores_all_previous_release_files(live, 
     assert "release notes copy failed" in str(raised.value.original_error)
 
 
+@pytest.mark.parametrize("code,blocked,attempts", [(5, 2, 3), (32, 1, 2), (5, 99, 13), (87, 1, 1)])
+def test_receipt_atomic_replace_retry(tmp_path, monkeypatch, code, blocked, attempts):
+    path = tmp_path / "transaction.json"
+    path.write_text('{"status":"prepared"}', encoding="utf-8")
+    replace = Path.replace
+    calls = []
+
+    def locked(source, target):
+        assert target == path and json.loads(path.read_text()) == {"status": "prepared"}
+        calls.append(source)
+        if len(calls) <= blocked:
+            error = PermissionError("receipt locked")
+            error.winerror = code
+            raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    monkeypatch.setattr(release.time, "sleep", lambda _: None)
+    if blocked >= attempts:
+        with pytest.raises(PermissionError, match="receipt locked"):
+            release._write_receipt(path, {"status": "deployed"})
+        assert json.loads(path.read_text()) == {"status": "prepared"}
+    else:
+        release._write_receipt(path, {"status": "deployed"})
+        assert json.loads(path.read_text()) == {"status": "deployed"}
+    assert calls == [path.with_suffix(".partial")] * attempts
+
+
 def test_receipt_failure_after_watchdog_enable_disables_it_before_rollback(live, monkeypatch):
     write = release._write_receipt
     calls = 0

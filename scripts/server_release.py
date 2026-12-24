@@ -404,7 +404,15 @@ class DeploymentError(RuntimeError):
 def _write_receipt(path: Path, receipt: dict):
     temporary = path.with_suffix(".partial")
     temporary.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    # Windows can briefly lock the receipt between consecutive atomic updates.
+    for attempt in range(13):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or attempt == 12:
+                raise
+            time.sleep(0.25)
 
 
 def deploy_release(package: Path, commit: str, package_sha: str, *, root=None, actions=None, preflight=False):
