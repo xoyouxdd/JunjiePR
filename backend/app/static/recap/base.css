@@ -1,0 +1,29 @@
+.wx,.wx:hover{background:#08765e;color:white;border-color:#08765e}.wx:hover{background:#005846}
+.paper .fold{border:0;padding:0;font-size:inherit;background:transparent;font-weight:650;color:#143553}
+.fold:before{content:'⌄';display:inline-block;width:24px;color:#13776d}.folded .fold:before{content:'›'}
+.paper .folded>:not(:first-child){display:none}.folded>.spread{margin-bottom:0}
+.chapter h2{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.paper .chapter+.chapter{margin-top:18px}
+.review{background:#eff8f6;padding:14px;margin:14px 0;border-radius:9px}.review summary{cursor:pointer;font-weight:bold;color:#13685e}
+dialog.wechat{width:min(930px,96vw)}.wechat .intro,.quote{background:#eff8f5;border:1px solid #d4ede6;border-radius:12px;padding:15px;color:#125d53}
+.wechat textarea,.wechat input:not([type=checkbox]),.wechat select{display:block;width:100%;max-width:100%;margin-top:5px;padding:9px;border:1px solid #cfdae4;border-radius:8px;font:inherit;background:#fbfdff}
+.wechat textarea{resize:vertical;line-height:1.65}.wxgrid{display:grid;grid-template-columns:34% minmax(0,1fr);gap:18px;align-items:start}
+.quote{position:sticky;top:0;max-height:62vh;overflow:auto}.quote p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}
+.suggestion{border:1px solid #d6e3ed;padding:15px;border-radius:11px;margin-bottom:12px}
+.mini{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.mini .full{grid-column:1/-1}.pick{display:flex;gap:8px;align-items:center;color:#096950;font-weight:650}
+.pick input{width:18px;height:18px;accent-color:#08765e}.nextBox,.mini:has(:checked) .suggestNext{display:none}.mini:has(:checked) .nextBox{display:grid;gap:8px}
+.suggestNext{font-size:13px;color:#826021}.wechat #saveState{max-width:100%;color:#875500}
+@media(max-width:760px){
+.wxgrid{display:block}.quote{position:static;max-height:175px;margin-bottom:10px}.mini{grid-template-columns:1fr 1fr}.mini>label:nth-child(3){grid-column:1/-1}
+.wechat .content,.suggestion{padding:11px}.wechat footer{gap:5px;flex-wrap:wrap}.wechat footer .actions{margin-left:auto}
+.desktools .actions{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;width:100%}.desktools .actions button{padding:6px 2px;min-height:40px}.desktools .line{width:100%}.desktools .line a{display:none}
+.desktools .quicklinks{grid-column:1/-1;width:100%;height:32px}
+.paper .scroller table.gridtable{min-width:0;width:100%;display:block;border:none}
+.gridtable thead,.gridtable colgroup{display:none}.gridtable tbody{display:block}
+.gridtable tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #d7e4ed;margin-bottom:9px;border-radius:10px;overflow:hidden}
+.gridtable tbody tr td{display:block;border:none;padding:7px;min-width:0}.gridtable td:not(:first-child):before{display:block;content:attr(data-col);font-size:12px;color:#54708a;margin:0 0 3px 4px}
+.gridtable td:first-child{grid-column:1/-1}.gridtable td .cell,.paper .cell{font-size:16px;min-height:40px}
+#part0 .gridtable tr{grid-template-columns:repeat(3,minmax(0,1fr))}.gridtable td .code{display:block}
+.paper .chapter{scroll-margin-top:145px}.paper .fold{font-size:16px}.chapter h2{gap:4px}.chapter h2 .pill{white-space:normal}
+.mail{overflow:auto}.paper .fields{grid-template-columns:1fr}.paper .entry{padding:10px}
+}

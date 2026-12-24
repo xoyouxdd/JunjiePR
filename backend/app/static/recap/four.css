@@ -1,0 +1,27 @@
+.shiftLine,.checks{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}.shiftLine strong{width:28px;color:#406481}
+.seat{flex:1;min-width:122px;background:#f4f7fa;padding:9px 12px;border-radius:9px;border-left:3px solid #c8d4e0}
+.seat.mine{background:#fff7e7;border-color:#df9722}.seat.checked{background:#eaf7f3;border-color:#23957c}
+.seat small{display:inline-block;margin-left:10px;font-size:12px}
+.seat b{font-size:12px;color:#315780}.guide4{font-size:13px;color:#58708b;margin:14px 0}
+.notice4,.before:not(:empty){background:#fff5e0;color:#795329;border-radius:9px;padding:12px;margin:10px 0}
+.card4{border:1px solid #d9e4ef;border-radius:12px;padding:16px;margin:15px 0;background:#fff}
+.card4 summary,.wxDetails summary{cursor:pointer;color:#16456b;font-weight:600}.checks label,.pickmail label{display:flex;gap:7px;align-items:center;padding:7px;background:#f5f8fb;border-radius:7px}
+.checks b{min-width:75px}.card4 input[type=checkbox],.wxDetails input[type=checkbox]{accent-color:#08765e;width:18px;height:18px}
+.pickmail label{margin:8px 0}.delta{padding:10px;border-bottom:1px solid #d8e2ef;overflow-wrap:anywhere}
+.wxbody label{display:block;margin:12px 0}.wxbody textarea{background:#f1faf8!important;min-height:100px}
+.wxDetails{background:#f3f7fc;padding:12px;border:0;border-radius:8px}
+.wechat .suggestion>.mini{margin-top:14px}
+.mail h3{color:#16375a;margin-top:20px}.mail p{overflow-wrap:anywhere}
+@media(max-width:930px){.desktools .actions{display:flex;flex-wrap:wrap}.desktools .actions button{flex:1;white-space:nowrap}.desktools .line a{display:none}.desktools .actions .quicklinks{width:100%}}
+@media(max-width:640px){
+.desktools .actions{display:grid;grid-template-columns:repeat(3,1fr)}.desktools .actions .quicklinks{grid-column:auto}
+.shiftLine{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}.shiftLine strong{grid-column:1/-1}
+.seat{min-width:0;font-size:13px;padding:7px 3px;text-align:center}.seat small{display:block;margin:2px 0;font-size:11px}
+.seat button{padding:4px!important;font-size:12px}.card4{padding:11px}.paper .chapter{scroll-margin-top:165px}
+.card4 .line{align-items:end}.card4 input[type=time]{min-width:90px}
+.desktools .actions button{font-size:13px}.checks b{width:100%}.desktools .quicklinks{font-size:12px}
+}
+@media(max-width:640px){.steps{grid-template-columns:1fr!important;gap:6px}.steps>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}.steps>div button{width:100%;white-space:nowrap}.steps>div:last-child{grid-column:auto!important}.paper #part0>div:first-child{display:none}.paper #part0 .guide4{font-size:12px}.paper .shiftLine{grid-template-columns:25px repeat(3,minmax(0,1fr))}.paper .shiftLine strong{grid-column:auto}.paper .shiftLine .seat:nth-child(5){grid-column:2}.quote{max-height:115px}}
+.suggestion:has([name=采用]:not(:checked)){border:1px dashed #dcab5d;background:#fffcf5}
+.suggestion:has([name=采用]:not(:checked)) .pick:first-child:after{content:'未选，不会写入';color:#975816;font-size:12px}
+.suggestion .before{overflow-wrap:anywhere}

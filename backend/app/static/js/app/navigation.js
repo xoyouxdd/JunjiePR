@@ -59,6 +59,7 @@ function menuItems() {
   }
   items.splice(['CM','TR'].includes(r)?1:0,0,['actionCenter','待办']);
   if(state.me.rotation_entry)items.push(['rotationTest','轮岗看板']);
+  if(state.me.recap_entry)items.push(['recap','每日汇报']);
   items.splice(Math.min(items.length,1),0,['announcements','公告中心']);
   items.push(['password',has('PASSWORD_RESET')?'密码管理':'修改密码']);
   items.push(['videoLearning','视频学习']);
@@ -144,7 +145,7 @@ const NAV_FOOTER_IDS=['password'];
 // The board keeps its existing shell. Other pages share one presentation
 // taxonomy between the sidebar and the phone drawer, after authorization.
 const BOARD_GROUPS=[
-  {id:'work',label:'工作',ids:['announcements','home','review','supervisorReview','register','quarterlyEfficiency','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
+  {id:'work',label:'工作',ids:['recap','announcements','home','review','supervisorReview','register','quarterlyEfficiency','absence','members','entries','videoLearning','guestLetters','warehouse','guestLetterManage']},
   {id:'data',label:'数据',ids:['statistics','prRankings','declarationStatistics','sickLeaveImport','hrMonthlyReport']},
   {id:'people',label:'人事',ids:['hrEmployees','circleHrAccounts','hrGroups','circleTransfers','loa']},
   {id:'close',label:'结算',ids:['monthClose','hrScores']},
@@ -159,7 +160,7 @@ const WORKSPACE_GROUPS=[
   {label:'数据与报表',ids:['statistics','prRankings','declarationStatistics','hrMonthlyReport']},
   {label:'人事与考勤',ids:['hrEmployees','hrGroups','circleTransfers','absence','sickLeaveImport','loa']},
   {label:'结算与系统',ids:['monthClose','hrScores','operations','logs','circleHrAccounts','guestLetterManagers']},
-  {label:'现场与物资',ids:['warehouse']},
+  {label:'现场与物资',ids:['recap','warehouse']},
   {label:'轮岗',ids:['rotationTest']},
   {label:'学习与成长',ids:['videoLearning','learningShares']},
   {label:'活动与来信',ids:['activities','activityPoints','activityPointsGrant','guestLetters','guestLetterManage']},
@@ -626,6 +627,6 @@ function renderTabs() {
   tabs.querySelector('[data-mobile-logout]')?.addEventListener('click',logout);
 }
 
-function gotoTab(tab){state.tab=tab;renderTabs();render();}
+function gotoTab(tab){if(tab==="recap"){location.assign("/recap");return;}state.tab=tab;renderTabs();render();}
 
 export { applyRotationBadge, gotoTab, menuItems, mickeyHeadPath, mobilePrimaryIds, navIcon, refreshActionBadge, renderTabs, renderUserBadge, rotationBadgeRead, setActionBadge, updateIdentityMemberCount };

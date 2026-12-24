@@ -1,0 +1,51 @@
+[hidden]{display:none!important}
+.shift5{display:grid;grid-template-columns:32px 1fr;align-items:center;margin:10px 0}
+.shift5>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:7px}
+.seat5{padding:9px 12px;background:#f0f5fa;border-radius:8px;border-left:3px solid #b4c8df}
+.seat5 b{margin-right:5px;font-size:13px}.seat5 small{font-size:12px;overflow-wrap:anywhere}
+.seat5.ok{background:#edf8f4;border-color:#189574}.seat5.ok small{color:#156955}
+.seat5.mine{background:#fff6e5;border-color:#d49a3a}
+.controls5,.actions5,.mode5,.next5{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.controls5 select{display:inline-block;width:auto}
+.plan5{background:#f5f8fb;padding:16px;border-radius:12px;margin:13px 0}
+.plan5 [data-mode]{width:auto;color:#1d5b91;font-weight:bold}
+.inputs5{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin:12px 0}
+.plan5 p{color:#16695d;margin:0;font-size:14px}
+.verify5{display:block;border:1px solid #d8e1ec;border-radius:10px;padding:14px}.verify5 b{margin-left:9px}.verify5 input,.mode5 input{width:16px;height:16px;accent-color:#08765e}
+.verify5 small{margin:7px 0 0 25px}
+.mode5 label{display:flex;align-items:center;gap:4px;cursor:pointer;padding:7px 8px;border-radius:7px;font-weight:500}
+.mode5 label:has(:checked){background:#e6f4ef;color:#146756;font-weight:bold}
+.draft5,.flow5{display:grid;gap:10px;margin-top:10px}.draft5 textarea[name=body]{background:#f1faf7;border-color:#b7dbce;line-height:1.6}
+.draft5 summary{font-size:13px;color:#245782}.draft5 details{margin:0}
+.wechat .quote{position:sticky;top:0}.wechat #draftList{min-width:0}
+.wrap.closing5{max-width:1550px;padding-bottom:12px}
+.split5{display:grid;grid-template-columns:minmax(385px,39fr) minmax(0,61fr);gap:16px;align-items:start}
+.split5>section{margin:0;min-width:0;max-height:calc(100dvh - 175px);overflow:auto;scrollbar-width:thin;scrollbar-color:#becddd transparent}
+.checks5{padding:15px}.checks5 .steps{display:flex;flex-direction:column;align-items:stretch;gap:6px}.checks5 .steps>div{display:flex;align-items:center;justify-content:space-between;gap:7px;flex-wrap:wrap;padding:10px}
+.checks5 .steps button{padding:6px 10px;font-size:13px}.checks5 .card4{padding:12px;margin:10px 0}.checks5 .shift5>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+.checks5 h2{font-size:16px}.checks5 .seat5{padding:7px}.checks5 .checks{gap:5px}.checks5 .line label{flex:1;min-width:120px}
+.checks5 .actions.space{position:sticky;bottom:-15px;background:white;box-shadow:0 -5px 12px #1639580b;border-top:1px solid #dde7ef;padding:10px 0;z-index:1}
+.mailtop{position:sticky;top:-20px;display:flex;align-items:center;gap:14px;padding:14px 0;background:white;border-bottom:1px solid #e0e9f1}.mailtop small{margin-left:auto}
+.split5 .mail{padding:18px 28px}#liveMail{line-height:1.65;font-size:15px;color:#203343}#liveMail h3{font-size:16px}
+.tabs5{display:none}
+@media(max-width:960px){
+.split5{display:block}.split5>section{max-height:none;overflow:visible}
+.tabs5{display:grid;grid-template-columns:1fr 1fr;position:sticky;top:0;background:#edf3f8;padding:6px 0;gap:6px;z-index:3}
+.closing5:not(.mailmode) .tabs5 button:first-child,.mailmode .tabs5 button:last-child{background:#105eaf;color:white}
+.closing5:not(.mailmode) .split5>.mail,.mailmode .checks5{display:none}
+.split5 .mail{padding:12px;overflow:auto}.mailtop{position:static}
+.checks5 .actions.space{bottom:0}
+}
+@media(max-width:640px){
+.shift5>div{grid-template-columns:repeat(2,minmax(0,1fr))}.seat5{font-size:13px;padding:7px}
+.controls5 button{width:100%}.plan5{padding:10px}.paper #part0 .spread:first-child{display:none}
+.wechat .quote{position:static;max-height:115px}.mode5{gap:3px}.mode5 label{padding:5px 3px;font-size:13px}
+#liveMail{font-size:14px}#liveMail table{table-layout:fixed;overflow-wrap:anywhere}#liveMail td,#liveMail th{font-size:12px;padding:5px}
+.checks5 .steps>div button{width:100%}.checks5{padding:9px}.checks5 .actions.space button{font-size:13px}
+}
+.wechat .mode5 input[type=radio]{width:16px;height:16px;flex:none;margin:0;padding:0;min-height:0}.mode5 label{white-space:nowrap;width:auto}.mode5{gap:5px}
+@media(max-width:450px){.mode5 label{font-size:12px;gap:3px;padding:7px 2px}.mode5{gap:3px}.wechat .mode5 input[type=radio]{width:14px;height:14px}}
+.split5 #liveMail table{min-width:0;overflow-wrap:anywhere;width:100%;table-layout:fixed}
+.split5 #liveMail :is(td,th){width:auto}
+.split5 #liveMail table:first-of-type:has(th:nth-child(4):last-child) :is(td,th):first-child{width:21%}
+@media(max-width:640px){.split5 #liveMail table{min-width:0}.split5 #liveMail :is(td,th){font-size:12px;white-space:normal;overflow-wrap:anywhere}.mailtop{flex-wrap:wrap}.wxgrid .quote{max-height:130px}.split5 .mail{padding:10px}}

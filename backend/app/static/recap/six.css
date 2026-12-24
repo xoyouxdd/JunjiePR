@@ -1,0 +1,25 @@
+.desktools .line a:nth-of-type(-n+4){display:none}
+.switch6{display:inline-flex;padding:3px;border-radius:11px;background:#e6eef5;gap:2px}
+.switch6 button{background:transparent;border:none;color:#445d78;box-shadow:none;padding:7px 13px;white-space:nowrap}
+.switch6 .on6{background:white;color:#005e68;box-shadow:0 1px 5px #143a5821}
+.sheet6{background:#fff;min-width:0;padding:26px 38px;border:1px solid #d8e4ed;border-radius:16px}
+.sheet6>.spread{border-bottom:1px solid #dce5ef;padding-bottom:14px;color:#215e83;font-size:14px}
+.sheet6 small,.recap6 small{display:block}
+#liveMail .tap6{background:#eef7fc!important;cursor:pointer;transition:background .15s}
+#liveMail p.tap6{padding:7px 10px!important;border-radius:6px}
+#liveMail .tap6:is(:hover,:focus){outline:2px solid #3e91ae;outline-offset:-2px;background:#d8eeff!important}
+#liveMail table{min-width:0;table-layout:fixed;width:100%;overflow-wrap:anywhere}
+#liveMail .tiny6{font-size:13px;margin-left:10px;padding:3px 6px}
+.inline6{padding:14px;border:1px solid #80bad6;background:#f3faff;border-radius:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px;text-align:left;font:14px/1.55 "Microsoft Yahei",sans-serif;color:#254461}
+.inline6>:is(div,small),.inline6 label:first-of-type,.inline6 label:only-of-type{grid-column:1/-1}
+.inline6 label,.time6 label{display:grid;gap:4px;min-width:0}
+.inline6 .cell,.time6 input{background:#fff;border:1px solid #bed0e0;padding:8px;border-radius:7px;width:100%;min-width:0}
+.risk6{color:#864400;border-left:3px solid #e8a237;background:#fff4dd;padding:10px;margin:8px 0}
+.recap6{padding:6px 10px;background:#f1f8fb;border-radius:6px;margin:6px 0;overflow-wrap:anywhere}
+.time6{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.issues6 .link,dialog .link[data-a^="loc6"]{display:block;text-align:left;padding:6px 0;white-space:normal}
+.mailtop{z-index:3}
+@media(max-width:700px){.desktools .line{width:100%;justify-content:space-between;gap:4px}.desktools .line>span:not(#sync){display:none}.desktools .switch6 button{padding:7px 11px}.sheet6{padding:12px}.inline6{padding:9px;gap:7px}.inline6 .cell{font-size:16px}.sheet6 #liveMail :is(td,th){white-space:normal;font-size:12px;padding:5px!important;width:auto}.sheet6>.spread{flex-wrap:wrap}.sheet6 #liveMail{font-size:14px}.time6 input{max-width:100%}}
+.dir6 .link{display:block;text-align:left;padding:8px 6px;width:100%}.dir6 strong{display:block;margin:8px 4px;color:#506880}
+@media(min-width:931px){.dir6 .link:hover{background:#ddeafa}}
+#liveMail .inline6 .cell{font-family:inherit;line-height:1.5}

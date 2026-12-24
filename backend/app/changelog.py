@@ -21,6 +21,10 @@ def recorded_version_count() -> int:
 
 def item_visible(item: dict, role_code: str | set[str], permissions: set[str]) -> bool:
     """`role_code` may be a set: base identity plus acting duties all count."""
+    if item.get("feature") == "recap":
+        from app.routers import recap
+        if not recap.enabled():
+            return False
     if item.get("feature") == "monthly_ranks":
         from app.month_rank_policy import monthly_ranks_enabled
         if not monthly_ranks_enabled():

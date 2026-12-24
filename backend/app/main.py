@@ -256,6 +256,8 @@ app.add_middleware(ActivityAdmission)
 def startup() -> None:
     validate_runtime_paths()
     init_db()
+    if recap.enabled():
+        recap.initialize()
     start_periodic_worker()
     start_deduction_material_worker()
     start_rotation_ticker()
@@ -275,6 +277,9 @@ def shutdown_workers():
 
 
 app.include_router(v2.router)
+from app.routers import recap
+if recap.enabled():
+    app.include_router(recap.router)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "app" / "static"), name="static")
 
 

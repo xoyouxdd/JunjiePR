@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from app.routers import recap
 from app.employee_numbers import employee_number, employee_number_aliases
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import or_
@@ -58,6 +59,7 @@ def user_payload(db: Session, user: V2User) -> dict:
         "base_role_name": user.base_role.name,
         "duty_role_codes": [role.code for role in user.duty_roles],
         "role_codes": sorted(user.role_codes),
+        "recap_entry": recap.allowed(user),
         "role_label": user.display_role_name,
         "attraction_id": user.employee.attraction_id,
         "attraction_name": user.employee.attraction.name if user.employee.attraction else "",

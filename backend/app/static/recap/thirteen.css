@@ -1,0 +1,10 @@
+#status13{font-size:13px;color:#346174;margin:10px auto 0;padding-top:0;padding-bottom:0}#status13 .line{display:flex;align-items:center;flex-wrap:wrap;gap:6px}#status13 button{font-size:13px;padding:5px 8px}#status13.bad13{color:#99470c}.alert13{background:#fff1d6;border-radius:10px;padding:10px;color:#804210;margin-top:6px}#main.wrap{padding-top:10px}
+@media(max-width:700px){
+.compact11 .single12>div,.compact11 .line7>div>div:not(.warn7){max-height:min(19vh,140px);overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}.compact11 .single12 button{position:sticky;bottom:6px}.compact11 #paste7{min-height:90px;height:104px}.compact11 #status13{font-size:12px}.compact11 .intake7{margin:4px 0 8px}.compact11 .line7>div{min-width:0}.compact11 .line7 .warn7{overflow-wrap:anywhere}
+.split5 #liveMail table.audit13,.split5 #liveMail .audit13 tbody{display:block;width:100%;border:0!important;overflow:visible}
+#liveMail .audit13 tr:first-child{display:none}#liveMail .audit13 tr:not(:first-child){display:grid;grid-template-columns:1fr 1fr;margin:8px 0;gap:1px;padding:1px;border-radius:10px;overflow:hidden;background:#dbe6ef}
+.split5 #liveMail .audit13 td{display:block;padding:7px 9px!important;border:0!important;overflow-wrap:anywhere;min-width:0}
+#liveMail .audit13 td:first-child,#liveMail .audit13 td:last-child{grid-column:1/-1}
+#liveMail .audit13 td:first-child{font-weight:bold;background:#e5f1f8;color:#123b56}
+#liveMail .audit13 td:not(:first-child):before{display:block;content:attr(data-label13);color:#536d7f;font-size:11px;margin-bottom:3px}
+}

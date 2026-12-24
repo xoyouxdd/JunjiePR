@@ -123,7 +123,25 @@ def test_current_covered_sick_history_note_is_visible_to_every_role() -> None:
     assert item_visible(item, "SYSTEM_ADMIN", set())
 
 
-def test_changelog_filters_by_role() -> None:
+def test_recap_announcement_requires_local_feature_and_role(monkeypatch):
+    from app.routers import recap
+
+    monkeypatch.setenv("FZ_RECAP_ENABLED", "1")
+    monkeypatch.setattr(recap, "environment_kind", lambda: "test")
+    assert not visible_releases("GSM", set())[0]["current"]
+    monkeypatch.setattr(recap, "environment_kind", lambda: "local")
+    for role in ("TA_GSM", "GSM", "AM", "OM"):
+        latest = visible_releases(role, set())[0]
+        assert latest["current"]
+        assert [item["summary"] for item in latest["items"]] == ["每日汇报本地试用"]
+    for role in ("CM", "SUPERVISOR", "SYSTEM_ADMIN"):
+        assert not visible_releases(role, set())[0]["current"]
+    monkeypatch.delenv("FZ_RECAP_ENABLED")
+    assert not visible_releases("GSM", set())[0]["current"]
+
+
+def test_changelog_filters_by_role(monkeypatch) -> None:
+    monkeypatch.delenv("FZ_RECAP_ENABLED", raising=False)
     def dec17_summaries(releases):
         previous = next(release for release in releases if release["version"] == "2026.12.17.1")
         return [item["summary"] for item in previous["items"]]
@@ -149,14 +167,14 @@ def test_changelog_filters_by_role() -> None:
     assert "全局月结" in admin_text
     assert "POC" in gsm_text
     for releases in (cm, visible_releases("TR", set())):
-        assert releases[0]["current"] is True
+        assert releases[0]["current"] is False
         assert [item["summary"] for item in releases[0]["items"]] == [CLOCK_NOTE, MORNING_NOTE]
         assert dec17_summaries(releases) == MEMBER_NOTES
         assert dec16_summaries(releases) == [PERSONAL_MONTH_NOTE]
         prestart = next(release for release in releases if release["version"] == "2026.12.15.1")
         assert [item["summary"] for item in prestart["items"]] == [ROTATION_PRESTART_NOTE]
     assert "公告中心阅读与操作体验升级" in cm_text
-    assert gsm[0]["current"] is True
+    assert gsm[0]["current"] is False
     assert [item["summary"] for item in gsm[0]["items"]] == [CLOCK_NOTE, MORNING_NOTE, TRANSFER_NOTE]
     assert dec17_summaries(gsm) == [NAVIGATION_NOTE, CLEARANCE_MANAGER_NOTE]
     assert dec16_summaries(gsm) == [ROTATION_REVIEW_NOTE, WAREHOUSE_QUERY_NOTE]
@@ -171,12 +189,12 @@ def test_changelog_filters_by_role() -> None:
     for role in ("TALEAD", "LEAD", "AM", "OM"):
         releases = visible_releases(role, set())
         latest = releases[0]
-        assert latest["current"] is True
+        assert latest["current"] is False
         expected = [NAVIGATION_NOTE, CLEARANCE_MANAGER_NOTE] if role in {"AM", "OM"} else [NAVIGATION_NOTE]
         assert [item["summary"] for item in latest["items"]] == [CLOCK_NOTE, TRANSFER_NOTE]
         assert dec17_summaries(releases) == expected
         assert dec16_summaries(releases) == [WAREHOUSE_QUERY_NOTE]
-    assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is True
+    assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is False
     assert december_feature_summaries(cm) == [ROTATION_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
     assert [item["summary"] for release in cm if release["version"] == "2026.11.10.1" for item in release["items"]] == ["个人积点卡"]
     assert "我的信息新增个人月结游戏段位" not in gsm_text
@@ -189,7 +207,7 @@ def test_changelog_filters_by_role() -> None:
     assert "手机底部栏按角色放常用功能" in cm_text
     assert "新增HR月报制作与PPTX导出" not in cm_text
     assert "新增HR月报制作与PPTX导出" in admin_text
-    assert admin[0]["current"] is True
+    assert admin[0]["current"] is False
     assert [item["summary"] for item in admin[0]["items"]] == [CLOCK_NOTE]
     assert [item["summary"] for item in admin[1]["items"]] == [
         NAVIGATION_NOTE, CLOSE_CHECK_NOTE, REPORT_COMPARE_NOTE, ADMIN_SCOPE_NOTE,
@@ -269,11 +287,16 @@ def test_changelog_count_is_shared_and_deduplicated(monkeypatch) -> None:
     assert admin_only["version"] in {release["version"] for release in admin["releases"]}
 
 
-def test_release_announcement_shows_current_items_and_is_read_once() -> None:
+def test_dec23_announcement_shows_current_items_and_is_read_once(monkeypatch) -> None:
+    from app.routers import auth
+    previous_version = "2026.12.23.1"
+    monkeypatch.delenv("FZ_RECAP_ENABLED", raising=False)
+    monkeypatch.setattr(auth, "APP_VERSION", previous_version)
+    monkeypatch.setattr(changelog_source, "APP_VERSION", previous_version)
     with TestClient(app) as client:
         login(client, "HR01", "HR123")
         admin = client.get("/api/changelog/announcement").json()
-        assert admin["read"] is False and admin["release"]["version"] == APP_VERSION
+        assert admin["read"] is False and admin["release"]["version"] == previous_version
         assert [item["summary"] for item in admin["release"]["items"]] == [CLOCK_NOTE]
         history = client.get("/api/changelog").json()["releases"]
         assert [item["summary"] for item in history[1]["items"]] == [
@@ -292,7 +315,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         first = client.get("/api/changelog/announcement").json()
         history = client.get("/api/changelog").json()["releases"]
         assert first["read"] is False
-        assert first["release"]["version"] == APP_VERSION
+        assert first["release"]["version"] == previous_version
         assert "content_version" not in first["release"]
         assert first["release"]["items"] == history[0]["items"]
         assert [item["summary"] for item in first["release"]["items"]] == [CLOCK_NOTE, MORNING_NOTE, TRANSFER_NOTE]
@@ -327,7 +350,7 @@ def test_release_announcement_shows_current_items_and_is_read_once() -> None:
         assert [item["summary"] for item in prestart["items"]] == [ROTATION_PRESTART_NOTE]
         deduction_rate = next(release for release in history if release["version"] == DEDUCTION_RATE_VERSION)
         assert [item["summary"] for item in deduction_rate["items"]] == [DEDUCTION_DATE_NOTE]
-        assert client.post("/api/changelog/announcement/read", json={"version": APP_VERSION}).status_code == 200
+        assert client.post("/api/changelog/announcement/read", json={"version": previous_version}).status_code == 200
         assert client.get("/api/changelog/announcement").json()["read"] is True
         client.post("/api/logout")
         login(client, "SUPTEST01")
