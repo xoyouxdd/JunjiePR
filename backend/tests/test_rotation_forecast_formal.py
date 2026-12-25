@@ -341,6 +341,39 @@ def test_manager_can_set_four_late_shifts_for_current_workday(today):
         ]
 
 
+@pytest.mark.parametrize('request_kind,expected', [(None, 'pending'), ('away', 'away'), ('sick', 'sick')])
+def test_post_withdrawal_permissions_personal_notice_and_employee_record(today, request_kind, expected):
+    url = '/api/rotation-board'
+    pid = '9710020'
+    with TestClient(app) as tr, TestClient(app) as cm, TestClient(app) as worker, TestClient(app) as screen:
+        login(tr, '9710010')
+        login(cm, '9710000')
+        login(worker, pid)
+        ok(screen.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
+        if request_kind:
+            ok(tr.post(url + '/act', json={'action': request_kind, 'pid': pid, 'reason': '临时支援'}))
+        day = ok(tr.get(url + '/board'))['day']
+        body = dict(action='post', line='A1', i=0, open=False, close_mode='rest',
+                    expected_snapshot=day['forecastSnapshot'])
+        assert cm.post(url + '/act', json=body).status_code == 403
+        assert screen.post('/api/rotation-screen/act', json=body).status_code == 403
+        assert ok(worker.get(url + '/me'))['person']['state'] == 'onpost'
+        ok(tr.post(url + '/act', json=body))
+        assert tr.post(url + '/act', json=body).status_code == 409
+        personal = ok(worker.get(url + '/me'))['person']
+        assert personal['state'] == expected and personal['readyAt'] is None
+        assert personal['canArrive'] == (expected == 'pending')
+        if expected == 'away':
+            assert '临时支援' in personal['awayNotice']
+        params = {'date': day['date'], 'employee_no': pid}
+        assert tr.get(url + '/records/events', params=params).status_code == 403
+        # The fixture's outgoing worker is a supervisor. TR can withdraw but cannot read records.
+        items = ok(worker.get(url + '/records/events', params=params))['items']
+        closed, = [item for item in items if item['type'] == 'post_close']
+        assert closed['employee_no'] == pid and closed['name'] == personal['name']
+        assert closed['detail']['workerOutcome'] == expected and '临时支援' not in str(closed['detail'])
+
+
 def test_post_editing_allows_tr_but_rejects_member_and_screen(today):
     with TestClient(app) as tr, TestClient(app) as cm, TestClient(app) as screen:
         login(tr, '9710010'); login(cm, '9710000')

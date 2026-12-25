@@ -172,7 +172,7 @@ def board(request: Request, db: Session = Depends(formal_db)):
     data = call(S.committed_display_payload, db, aid)
     data.update(attraction_id=aid, capabilities=capabilities_view, identity=member_identity)
     if not capabilities_view['can_manage'] or ('ADMIN' in user.role_codes and not user.delegated('weekly','forecast','live')):
-        for key in ('roster','rosterDates','days','draft'): data.pop(key, None)
+        for key in ('roster','rosterDates','days','draft','draftVersion'): data.pop(key, None)
         data['settings']={'departEarly':data['settings']['departEarly']}
         if data['day']:
             data['day'].pop('exceptionReports', None)

@@ -10,7 +10,7 @@ import pytest
 
 from test_rotation_transaction_boundaries import rotation, DAY
 from test_rotation_forecast import add_later_shifts
-from app.rotation import daily as D, service as S, forecast as F
+from app.rotation import daily as D, service as S, forecast as F, records
 from app.rotation.forecast_service import snapshot, search_people
 from app.rotation.models import RotationDay, RotationDuty, RotationEvent, RotationSegment, RotationSnapshot
 
@@ -507,6 +507,7 @@ def test_push7_counts_only_committed_executions_across_retries(current):
         results = list(workers.map(lambda _: act(current, body), range(2)))
     assert sum(bool(result.get('duplicate')) for result in results) == 1
     assert sum(bool(result.get('executed')) for result in results) == 1
+    assert S.RUNTIME.draft_version == S.RUNTIME.version
     with current.factory() as db:
         assert S.completed_push7(db, aid, future) == {'5': [2, DAY, 600]}
         logs = db.query(RotationEvent).filter_by(work_date=DAY, employee_no='5', event_type='depart').all()
@@ -1340,6 +1341,111 @@ def test_expired_scheduled_close_after_hold_cancel_preserves_non_tail_clock(curr
     assert person(current, '1')['state'] == 'pending'
 
 
+def test_direct_withdrawal_waits_for_arrival_before_starting_rest(current):
+    day = board(current)
+    act(current, {'action': 'post', 'line': 'A', 'i': 0, 'open': False,
+                  'close_mode': 'rest', 'expected_snapshot': day['forecastSnapshot']})
+    worker = person(current, '1')
+    assert worker['state'] == 'pending' and worker['canArrive']
+    assert worker['readyAt'] is None and worker['walkbackSince'] == 600
+    with current.factory() as db, S.transaction(db):
+        events = db.query(RotationEvent).filter_by(work_date=DAY)
+        assert not events.filter_by(event_type='pool_move', employee_no='1').count()
+        closed = events.filter_by(event_type='post_close').one()
+        assert json.loads(closed.detail_json)['workerOutcome'] == 'pending'
+        assert closed.employee_no == '1'
+        page = records.event_page(db, current.attraction_id, DAY, 'events', None, '1', None, 50)
+        assert [r['id'] for r in page['items'] if r['type'] == 'post_close'] == [closed.id]
+        cfg = S.load_config(db, current.attraction_id)
+        row = S.day_row(db, current.attraction_id, DAY)
+        S.set_sim_clock(cfg, DAY, 604, paused=True)
+        S.advance(db, cfg, row, S.day_state(row), 604)
+        duration = S.settings_of(cfg)['breakMin']
+    worker = person(current, '1')
+    assert worker['state'] == 'pending' and worker['readyAt'] is None
+    act(current, {'action': 'arrive', 'pid': '1', 'meal_choice': 'rest',
+                  'confirmation_token': worker['confirmationTokens']['arrive']})
+    rested = person(current, '1')
+    assert rested['state'] == 'rest' and rested['readyAt'] == 604 + duration
+
+
+@pytest.mark.parametrize('request_kind', ['sick', 'away'])
+@pytest.mark.parametrize('mode', ['rest', 'push', None])
+@pytest.mark.parametrize('timed', [False, True])
+def test_withdrawal_respects_current_exit_request(current, request_kind, mode, timed):
+    pid = '2' if mode == 'push' else '1'
+    body = dict(action='post', line='A', i=0, open=False, close_mode=mode)
+    if timed:
+        act(current, dict(body, closeAt='10:01', expected_snapshot=board(current)['forecastSnapshot']))
+    act(current, dict(action=request_kind, pid=pid, reason='后台培训'))
+    if timed:
+        with current.factory() as db, S.transaction(db):
+            cfg = S.load_config(db, current.attraction_id)
+            row = S.day_row(db, current.attraction_id, DAY)
+            S.set_sim_clock(cfg, DAY, 601, paused=True)
+            S.advance(db, cfg, row, S.day_state(row), 601)
+    else:
+        day = board(current)
+        if mode == 'push':
+            preview = day['closurePreviews'][day['lines'][0]['posts'][0]['key']][mode]
+            assert preview['outcome'] == request_kind
+            body['expected_closure'] = preview['signature']
+        act(current, dict(body, expected_snapshot=day['forecastSnapshot']))
+    worker = person(current, pid)
+    assert worker['state'] == request_kind and not worker['canArrive']
+    assert worker['readyAt'] is None and 'arrive' not in worker['confirmationTokens']
+    with current.factory() as db:
+        row = S.day_row(db, current.attraction_id, DAY)
+        saved = S.day_state(row, use_cache=False)['persons'][pid]
+        assert not saved.get('requestedExit') and not saved.get('requestedSickId')
+        if request_kind == 'away':
+            assert saved['away']['manual']['reason'] == '后台培训'
+            assert 'manual' not in worker['away']
+        page = records.event_page(db, current.attraction_id, DAY, 'events', None, pid, None, 50)
+        closed, = [r for r in page['items'] if r['type'] == 'post_close']
+        assert closed['detail']['workerOutcome'] == request_kind
+        assert closed['employee_no'] == pid
+
+
+def test_withdrawal_refreshes_changed_exit_and_keeps_request_on_worker_still_on_line(current):
+    act(current, dict(action='away', pid='1', reason='临时支援'))
+    day = board(current)
+    key = day['lines'][0]['posts'][0]['key']
+    old = day['closurePreviews'][key]['push']
+    act(current, dict(action='sick', pid='2'))
+    day = board(current)
+    body = dict(action='post', line='A', i=0, open=False, close_mode='push',
+                expected_snapshot=day['forecastSnapshot'])
+    with pytest.raises(S.ConfirmationConflict):
+        act(current, dict(body, expected_closure=old['signature']))
+    assert person(current, '2')['pendingSickRequest']
+    act(current, dict(body, expected_closure=day['closurePreviews'][key]['push']['signature']))
+    moved = person(current, '1')
+    assert moved['state'] == 'onpost' and moved['postIndex'] == 1 and moved['pendingAwayRequest']
+    assert person(current, '2')['state'] == 'sick'
+    with current.factory() as db:
+        for pid in ('1', '2'):
+            page = records.event_page(db, current.attraction_id, DAY, 'all', None, pid, None, 50)
+            closed, = [r for r in page['items'] if r['type'] == 'post_close']
+            assert closed['employee_no'] == '2'
+            assert closed['detail']['involved_people'] == ['1', '2']
+
+
+def test_direct_withdrawal_finishes_worker_near_shift_end(current):
+    with current.factory() as db, S.transaction(db):
+        row = S.day_row(db, current.attraction_id, DAY)
+        state = S.day_state(row)
+        state['persons']['1']['end'] = 610
+        cfg = S.load_config(db, current.attraction_id)
+        cfg.settings_json = json.dumps({**S.settings_of(cfg), 'lateShiftsByDay': {DAY: []}})
+        S.advance(db, cfg, row, state, 600)
+    assert person(current, '1')['state'] == 'onpost'
+    act(current, {'action': 'post', 'line': 'A', 'i': 0, 'open': False,
+                  'close_mode': 'rest', 'expected_snapshot': board(current)['forecastSnapshot']})
+    worker = person(current, '1')
+    assert worker['state'] == 'done' and not worker['canArrive']
+
+
 def test_immediate_withdrawal_checks_the_preview_and_applies_it_once(current):
     day = board(current)
     key = day['lines'][0]['posts'][0]['key']
@@ -1434,8 +1540,9 @@ def test_timed_withdrawal_uses_the_saved_mode_and_actual_shift_status(current, m
         assert person(current, '2')['state'] == 'done'
     else:
         assert line['posts'][1]['occ'] == '2' and line['sortAt'] == 435
-        assert person(current, '1')['state'] == 'rest'
-        assert person(current, '1')['readyAt'] > 601
+        worker = person(current, '1')
+        assert worker['state'] == 'pending' and worker['canArrive']
+        assert worker['readyAt'] is None and worker['walkbackSince'] == 601
 
 
 def test_stale_pool_drag_cannot_pull_someone_back_out_after_they_board(current):

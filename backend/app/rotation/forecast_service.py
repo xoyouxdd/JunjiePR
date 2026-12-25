@@ -776,7 +776,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             raise ActionError('请先解除定岗')
         if not opened and close_mode is not None:
             if close_mode not in F.WITHDRAWAL_MODES:
-                raise ActionError('请选择顺推或直接去休息区')
+                raise ActionError('请选择顺推或原岗人员下线')
             if not post.get('open'):
                 raise S.ConfirmationConflict('岗位已撤，请刷新看板')
         cancelled_at = cancelled_close = None

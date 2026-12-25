@@ -836,7 +836,7 @@ function forecastPostSchedule(line,open,selectedIndex=null,{scheduleClose=false,
   const newFields=canCreate?`<div class="form-stack" data-f-new-post hidden>${newPostFields(L)}</div>`:'';
   const scheduleFields=rotationScheduleFields(offset,scheduleClose?'撤岗时间（须晚于加岗时间）':undefined);
   const modeFields=withWithdrawal?`
-    <label>撤岗方式<select name="withdrawal"><option value="push">顺推</option><option value="rest">原岗人员直接去休息区</option></select></label>
+    <label>撤岗方式<select name="withdrawal"><option value="push">顺推</option><option value="rest">不顺推，原岗人员下线</option></select></label>
     <label data-f-close-destination>顺推安排<select name="push_destination"></select></label>`:'';
   const fields=open?newFields+scheduleFields+'<p class="field-hint">定时加岗到点时线路仍停用，这次计划失效。</p>':
     `<div class="form-stack" data-f-close-options>${cancelling?'':scheduleFields+modeFields}</div><p class="field-hint" data-f-close-summary aria-live="polite"></p>`;
@@ -884,7 +884,7 @@ function forecastPostSchedule(line,open,selectedIndex=null,{scheduleClose=false,
   if(open)return;
   const destination=form.elements.push_destination,summary=form.querySelector('[data-f-close-summary]');
   const closeOptions=form.querySelector('[data-f-close-options]'),submit=form.querySelector('[type=submit]');
-  const outcomes={done:'下班',sick:'进入病假区'};
+  const outcomes={done:'下班',sick:'进入病假区',away:'出圈'};
   let preferred='push_off';
   function showClosure(event){
     if(destination&&event?.target===destination)preferred=destination.value;
@@ -918,7 +918,7 @@ function forecastPostSchedule(line,open,selectedIndex=null,{scheduleClose=false,
     form.querySelector('[data-f-close-destination]').hidden=!push||choices.length===1;
     submit.disabled=!variants;
     if(!variants){summary.textContent='请刷新看板后重新选择岗位。';return;}
-    if(!push){summary.textContent='直接送休息区，表头轮岗时间保持原值。';return;}
+    if(!push){summary.textContent='下线后先进入待确认休息区，到达休息室并确认后开始计时。病假、出圈或下班人员按对应安排处理。表头轮岗时间保持原值。';return;}
     if(timed){
       const fallback=destination.value==='push'?'':'若目标已处理或到点时不可用，则按普通顺推。';
       summary.textContent='到点按实际站位执行。同一线路同一时间开撤岗时保留表头轮岗时间。'+fallback;

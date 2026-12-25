@@ -45,6 +45,8 @@ const root=path.resolve(__dirname,'../..'),sleep=ms=>new Promise(r=>setTimeout(r
   await page.getByRole('button',{name:'确认交换',exact:true}).click();
   await page.waitForFunction(pid=>!daily.busy&&daily.data?.draft?.plan.crew['A#0']===pid,pid);
   const after=await ok(await context.request.get(url));assert.equal(after.draft.plan.crew['A#0'],pid);assert(!after.draft.plan.seven['A#0']);assert.equal(after.draft.persons[pid].start,435);
+  await page.locator('.rt-daily-settings > summary').click();
+  await page.locator('[data-draft-line="A"] > summary').click();
   assert.equal(await page.locator('[data-draft=seven][data-key="A#0"]').inputValue(),pid);
   assert(await page.locator('[data-draft=seven][data-key="A#0"] option').count()>2);
   assert.equal(await page.locator('[data-daily-rename="A#0"]').innerText(),'小C');

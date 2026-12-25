@@ -745,6 +745,57 @@ def relief_with_preassigned_rest():
     return eng
 
 
+@pytest.mark.parametrize('mode', ['rest', 'push', None])
+def test_seven_worker_returning_after_scheduled_closure_is_not_a_new_relief_target(mode):
+    eng = fixture((1, 2), now=433)
+    worker = eng.P['A0']
+    worker.update(start=420, lineStart=420, flags=['7点岗', '送失物'], batchCheckedInFor=420)
+    eng.d['plan']['seven'] = {'A#0': 'A0'}
+    eng.line('A')['posts'][0].update(closeAt='07:15', closeMode=mode)
+    for i in range(4):
+        eng.P[f'new{i}'].update(state='pending', readyAt=None, breakStart=None)
+    for now in (434, 435, 435, 436):
+        F.tick(eng, now, advance_batches=True)
+    assert worker['state'] == 'pending' and worker['readyAt'] is None
+    assert worker['walkbackSince'] == 435 and worker['flags'] == ['送失物']
+    assert worker['sevenReplaced'] and not worker.get('push7Completion')
+    F.pool(eng, 'A0', 'rest', 437, 'test', confirmed=True)
+    F.pool(eng, 'new0', 'rest', 438, 'test', confirmed=True)
+    F.tick(eng, 452)
+    assert F.execute(eng, 'A0', 452, 'test', 'B')['executed']
+    assert eng.P['new0']['assign']['kind'] == 'push'
+    assert F.execute(eng, 'new0', 453, 'test', 'B')['executed']
+    assert occupants(eng, 'B') == ['new0', 'A0']
+    assert not F.push7_history(eng)
+
+
+def test_withdrawal_during_opening_preserves_other_binding_and_real_completion():
+    eng = relief_with_preassigned_rest()
+    eng.line('A')['posts'][0].update(closeAt='07:15', closeMode='rest')
+    F.tick(eng, 434, advance_batches=True)
+    assert occupants(eng) == ['A0'] and occupants(eng, 'B') == ['new3']
+    completion = deepcopy(eng.P['B0']['push7Completion'])
+    assert completion['owner'] == 'new3'
+    F.withdraw_post(eng, eng.line('B'), 0, 434.5, 'test', 'rest')
+    for now in (434.5, 435, 435, 436):
+        F.tick(eng, now, advance_batches=True)
+    assert eng.P['new3']['state'] == 'pending' and eng.P['new3']['readyAt'] is None
+    assert not eng.P['A0'].get('push7Completion')
+    assert eng.P['B0']['push7Completion'] == completion
+    assert F.push7_history(eng) == {'new3': (1, eng.d['date'], 434)}
+    assert [e[2] for e in eng.h.events if e[0] == 'depart'] == ['new3']
+    assert eng.line('A')['sortAt'] == 435
+
+
+def test_withdrawal_only_retires_the_seven_worker_who_actually_exits():
+    eng = fixture((2,))
+    for pid in ('A0', 'A1'):
+        eng.P[pid].update(start=420, flags=['7点岗'])
+    F.withdraw_post(eng, eng.line('A'), 0, 600, 'test', 'push')
+    assert occupants(eng) == [None, 'A0'] and F.seven_target(eng.P['A0'])
+    assert eng.P['A1']['sevenReplaced'] and not F.push7_history(eng)
+
+
 def test_partial_relief_never_redispatches_a_reliever_moved_back_to_rest():
     eng = relief_with_preassigned_rest()
     eng.act_post_hold('A', 0, 'A0', True, '现场', 433, 'test')
@@ -920,6 +971,7 @@ def test_rest_relief_commits_once_across_clock_jump_and_reload(rotation):
         db.flush()
         S.advance(db, cfg, row, state, 435)
         S.save_day(db, row, state)
+    assert S.RUNTIME.draft_version == S.RUNTIME.version
     with rotation.factory() as db, S.transaction(db):
         row = S.day_row(db, rotation.attraction_id, DAY)
         state = S.day_state(row)

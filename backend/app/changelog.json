@@ -1,4 +1,8 @@
 [
+  {"version": "2026.12.26.1", "date": "2026-12-26", "status": "candidate", "items": [
+    {"summary": "撤岗后确认到达再计时", "detail": "撤岗后需要休息的人员先进入待确认休息区，到达休息室并确认后开始计时。撤岗本身不计入推 7 点完成次数。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "每日班表刷新与多人预排", "detail": "减少查看未来班表时的整页刷新，分批加载预排设置和线路。预排放弃重建后，旧页面保存时会提示冲突并重新读取最新安排。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
   {"version": "2026.12.25.2", "date": "2026-12-25", "status": "candidate", "items": [
     {"summary": "每日汇报正式开放", "detail": "从工作台进入「每日汇报」，安排值班分工、协作填写、核对并复制当日汇报。手机端可在「更多」中找到入口。", "audiences": ["TA_GSM", "GSM", "AM", "OM"], "feature": "recap"}
   ]},

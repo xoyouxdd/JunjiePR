@@ -101,19 +101,28 @@ function initialDraftView(data) {
     <p class="field-hint">${data.date===data.today?'请核对预排，确认发布后开始轮岗。':'未来日期只保存预排，不提前开始计时。'}</p>
     ${dailyBoard(data,true)}
     <details class="rt-daily-settings"><summary>预排设置 · 岗位人员、闭园时间、任务与角色</summary>
-      ${draftSettings(data)}
       ${!data.roster_changed?'<div class="rt-row"><button type="button" class="secondary" data-d="generate">重新生成草稿</button><button type="button" class="ghost" data-d="discard">放弃草稿</button></div>':''}
     </details>
     ${data.can_publish&&!data.roster_changed?'<button type="button" class="primary" data-d="publish">发布并开始轮岗</button>':''}
   </section>`;
 }
 
-function draftSettings(data) {
+// A 520px role list shows at most ten rows. Include a small scroll buffer.
+const dailyRoleBatchSize=12;
+function draftSettings(data, deferredLines=null, pendingRoles=null) {
   const draft=data.draft;
   const plan=draft.plan,persons=Object.values(draft.persons).sort((a,b)=>a.start-b.start||a.name.localeCompare(b.name,'zh')),rot=persons.filter(p=>p.role==='rotation');
   const held=new Set(draft.lines.flatMap(l=>l.posts.map(p=>p.draftHold?.pid).filter(Boolean)));
   const option=(selected,list)=>'<option value="">（空）</option>'+list.map(p=>`<option value="${esc(p.pid)}" ${p.pid===selected?'selected':''}>${esc(p.name)} · ${esc(p.pid)} · ${hm(p.start)}-${hm(p.end)}</option>`).join('');
-  const placements=draft.lines.filter(l=>!l.standby).map(l=>`<details><summary>${esc(l.id)}线 · 选择预排人员</summary>${l.posts.map((x,i)=>{const key=`${l.id}#${i}`,kind=x.seven||plan.seven[key]?'seven':'crew';return `<label>${esc(x.name)}${x.seven?'（7点岗位）':''}<select data-draft="${kind}" data-key="${esc(key)}" ${x.draftHold||x.draftClosed?'disabled':''}>${option(plan.seven[key]||plan.crew[key],rot.filter(p=>!held.has(p.pid)||x.draftHold?.pid===p.pid))}</select></label>`;}).join('')}</details>`).join('');
+  const placements=draft.lines.filter(l=>!l.standby).map(l=>{
+    const fields=(current=plan)=>l.posts.map((x,i)=>{
+      const key=`${l.id}#${i}`,kind=x.seven||current.seven[key]?'seven':'crew';
+      const available=rot.filter(p=>!held.has(p.pid)||x.draftHold?.pid===p.pid);
+      return `<label>${esc(x.name)}${x.seven?'（7点岗位）':''}<select data-draft="${kind}" data-key="${esc(key)}" ${x.draftHold||x.draftClosed?'disabled':''}>${option(current.seven[key]||current.crew[key],available)}</select></label>`;
+    }).join('');
+    deferredLines?.set(String(l.id),fields);
+    return `<details data-draft-line="${esc(l.id)}"><summary>${esc(l.id)}线 · 选择预排人员</summary>${deferredLines?'':fields()}</details>`;
+  }).join('');
   const early=rot.filter(p=>draft.ruleVersion===2?p.start===435&&!p.initialPool:p.start>=420&&p.start<=435),lates=rot.filter(p=>p.start>=720);
   const earlyKeys=Object.keys(plan.seven).sort((a,b)=>{const order=key=>{const [lid,i]=key.split('#');return draft.lines.find(l=>l.id===lid)?.posts[Number(i)]?.seven||9;};return order(a)-order(b);});
   const recommendations=data.push7_recommendations??earlyKeys.map((key,i)=>{
@@ -122,6 +131,8 @@ function draftSettings(data) {
   });
   const push7Selects=recommendations.map(({target,candidate})=>`<label>${draft.ruleVersion===2?'早班候选 · ':'接替 '}${esc(draft.persons[target]?.name||target)}<select data-list="push7" data-target="${esc(target)}">${option(candidate,early)}</select></label>`).join(' ');
   const roleSelect=p=>`<select data-role="${esc(p.pid)}" ${held.has(p.pid)?'disabled':''}>${[['rotation','轮岗'],['op','OP'],['excluded','不轮岗']].map(([v,t])=>`<option value="${v}" ${p.role===v?'selected':''}>${t}</option>`).join('')}</select>`;
+  const rows=persons.map(p=>`<tr><td>${esc(p.name)}</td><td>${esc(p.pid)}</td><td>${hm(p.start)}–${hm(p.end)}</td><td>${esc([p.note,p.label,p.mark].filter(Boolean).join('；'))}</td><td>${roleSelect(p)}</td></tr>`);
+  if(pendingRoles)pendingRoles.push(...rows.splice(dailyRoleBatchSize));
   return `${draft.draftAlerts.map(a=>`<div class="rt-warn">${esc(a)}</div>`).join('')}
       <div class="rt-row"><label class="rt-daily-field">营业闭园时间<input type="time" id="draftClose" value="${esc(draft.closeAt||'')}"></label></div>
       ${placements}
@@ -129,11 +140,15 @@ function draftSettings(data) {
       <div class="rt-row"><span>推7点</span>${push7Selects||'今天没有预排的07:00人员'}</div>
       <div class="rt-row"><span>送失物</span>${Array.from({length:Math.max(2,plan.lost.length)},(_,i)=>`<select data-list="lost">${option(plan.lost[i],lates)}</select>`).join(' ')}</div>
       <h3>人员角色</h3><p class="field-hint">OP及不轮岗设置仅影响轮岗安排。</p>
-      <div class="rt-scroll tall"><table class="rt-table"><thead><tr><th>姓名</th><th>工号</th><th>班次</th><th>备注</th><th>角色</th></tr></thead><tbody>${persons.map(p=>`<tr><td>${esc(p.name)}</td><td>${esc(p.pid)}</td><td>${hm(p.start)}–${hm(p.end)}</td><td>${esc([p.note,p.label,p.mark].filter(Boolean).join('；'))}</td><td>${roleSelect(p)}</td></tr>`).join('')}</tbody></table></div>`;
+      <div class="rt-scroll tall"><table class="rt-table"><thead><tr><th>姓名</th><th>工号</th><th>班次</th><th>备注</th><th>角色</th></tr></thead><tbody data-draft-roles>${rows.join('')}</tbody></table></div>`;
 }
 
 const linkedDate=new URLSearchParams(location.search).get('date')||'';
 const daily={month:'',date:requestedTab==='draft'&&/^\d{4}-\d{2}-\d{2}$/.test(linkedDate)?linkedDate:'',calendar:null,calendarUnavailable:false,data:null,time:'',loading:false,error:'',request:0,busy:false};
+function lockDailyControl(el){
+  daily.pendingControls.push([el,el.disabled,el.draggable]);
+  el.disabled=true;el.draggable=false;
+}
 function dailyPendingUI(){
   if(tab!=='draft')return;
   const position={x:window.scrollX,y:window.scrollY,parents:[]};
@@ -150,12 +165,51 @@ function dailyPendingUI(){
   if(calendarWarning)calendarWarning.hidden=!daily.calendarUnavailable;
   for(const [el,disabled,draggable] of daily.pendingControls||[]){el.disabled=disabled;el.draggable=draggable&&!forecastPhoneBoard();}
   daily.pendingControls=[];
-  if(pending)$app.querySelectorAll('[data-op-pid],[data-daily-person],[data-daily-pid],[data-daily-post],[data-daily-rename],[data-draft],[data-list],[data-role],[data-d],#draftClose').forEach(el=>{
-    daily.pendingControls.push([el,el.disabled,el.draggable]);el.disabled=true;el.draggable=false;
-  });
+  if(pending)$app.querySelectorAll('[data-op-pid],[data-daily-person],[data-daily-pid],[data-daily-post],[data-daily-rename],[data-draft],[data-list],[data-role],[data-d],#draftClose').forEach(lockDailyControl);
   $app.getBoundingClientRect(); // Flush layout before restoring browser scroll anchoring.
   for(const [el,x,y] of position.parents){el.scrollLeft=x;el.scrollTop=y;}
   window.scrollTo({left:position.x,top:position.y,behavior:'instant'});
+}
+function acceptDaily(data,liveVersion,liveEpoch){
+  const status=data.prestart_live?'live':data.draft?'draft':data.day?.status||null;
+  if(daily.calendar)daily.calendar={...daily.calendar,days:daily.calendar.days.map(d=>d.date===data.date?{...d,status}:d)};
+  // Bind the plan to its read version: a save's SSE may arrive after this GET.
+  daily.data=data;daily.liveVersion=data.version??liveVersion;daily.liveEpoch=data.syncEpoch??liveEpoch;
+}
+function futurePlanContent({clock,version,syncEpoch,...plan}){
+  // Keep the date, revision, roster, edit permissions and recommendations.
+  return JSON.stringify(plan);
+}
+function canSyncFuturePlan(){
+  return tab==='draft'&&!daily.time&&!daily.loading&&!daily.busy&&!daily.error&&
+    !RT.modalOpen&&!RT.dragging&&!RT.pressing&&!RT.editingPost&&!editing();
+}
+async function syncFuturePlan(){
+  const {date,request}=daily;
+  const {version,syncEpoch}=RT.data;
+  if(daily.checking===request||daily.retryAt>Date.now())return;
+  daily.checking=request;
+  try{
+    const data=await rtApi('/api/rotation-board/daily/'+date);
+    // A foreground read, save, drag or dialog may have started during the GET.
+    // Leave the old version in place so the next idle tick retries the check.
+    if(request!==daily.request||date!==daily.date||!canSyncFuturePlan()||
+       (data.syncEpoch??syncEpoch)!==RT.data.syncEpoch||
+       Number(data.version)<Number(RT.data.draftVersion))return;
+    daily.retryAt=0;
+    if(futurePlanContent(data)===futurePlanContent(daily.data)){
+      daily.liveVersion=data.version??version;daily.liveEpoch=data.syncEpoch??syncEpoch;
+      return;
+    }
+    acceptDaily(data,version,syncEpoch);
+    RT.render(false,true);
+  }catch(error){
+    if(request!==daily.request||tab!=='draft')return;
+    if(!daily.retryAt)toast('班表同步失败，将自动重试。'+error.message,true);
+    daily.retryAt=Date.now()+5000;
+  }finally{
+    if(daily.checking===request)daily.checking=null;
+  }
 }
 async function loadDaily(date=daily.date||RT.data.clock.date,time=daily.time,prepare=true,{refreshMonth=true}={}){
   const month=date.slice(0,7);
@@ -166,7 +220,7 @@ async function loadDaily(date=daily.date||RT.data.clock.date,time=daily.time,pre
   const generation=++daily.request;
   if(!retained)dailyFolded.clear();
   if(daily.month!==month)daily.calendarUnavailable=false;
-  Object.assign(daily,{date,month,time,calendar:cachedCalendar,loading:true,error:''});
+  Object.assign(daily,{date,month,time,calendar:cachedCalendar,loading:true,error:'',retryAt:0});
   if(retained)dailyPendingUI();else RT.render(false,true);
   try{
     const [calendarResult,dayResult]=await Promise.allSettled([
@@ -182,10 +236,7 @@ async function loadDaily(date=daily.date||RT.data.clock.date,time=daily.time,pre
     let data=dayResult.value;
     if(prepare&&data.date>data.today&&data.can_generate&&data.revision===0){try{await rtPost('/api/rotation-board/daily/'+date,{action:'draft_generate',revision:0});}catch(error){const latest=await rtApi('/api/rotation-board/daily/'+date);if(!latest.revision)throw error;}data=await rtApi('/api/rotation-board/daily/'+date);}
     if(generation!==daily.request)return;
-    const status=data.prestart_live?'live':data.draft?'draft':data.day?.status||null;
-    if(daily.calendar)daily.calendar={...daily.calendar,days:daily.calendar.days.map(d=>d.date===date?{...d,status}:d)};
-    // Bind the plan to its read version: a save's SSE may arrive after this GET.
-    daily.data=data;daily.liveVersion=data.version??liveVersion;daily.liveEpoch=data.syncEpoch??liveEpoch;
+    acceptDaily(data,liveVersion,liveEpoch);
   }catch(error){if(generation===daily.request){daily.error=error.message;if(!retained)daily.data=null;}}
   finally{if(generation===daily.request){daily.loading=false;if(tab==='draft'&&RT.data){if(retained&&daily.error)dailyPendingUI();else RT.render(false,true);}}}
 }
@@ -811,7 +862,114 @@ function bindDraft(){
     if(b.dataset.d==='discard')confirmBox('放弃预排','仅移除此日未发布预排，上传班表保留；再次打开未来日期会重新生成预排。','确认放弃',()=>send({action:'draft_discard'}));
     if(b.dataset.d==='publish')confirmBox('发布当天轮岗','将开始运行当天轮岗，未来日期不允许提前发布。','确认发布',()=>send({action:'publish'}));
   });
-  bindDraftSettings($app,send);
+}
+
+// Only ordinary assignments and the closing time can be patched in place.
+// Any change to eligibility, positions, duties or recommendations rebuilds the form.
+function dailySettingsShape(data){
+  const {lines,persons,ruleVersion,draftAlerts,plan}=data.draft;
+  const {crew,...duties}=plan;
+  return JSON.stringify([data.date,data.syncEpoch,data.roster_changed,lines,persons,
+    ruleVersion,draftAlerts,duties,data.push7_recommendations]);
+}
+const mountedDailySettings=new WeakMap();
+function refreshOpenSettings(settings,html){
+  const data=daily.data;
+  if(!settings||!data?.can_edit||!data.draft||data.date<=data.today||
+     data.date!==daily.date||daily.time||!mountedDailySettings.has(settings)||
+     mountedDailySettings.get(settings)!==dailySettingsShape(data))return false;
+  const template=document.createElement('template');
+  template.innerHTML=html;
+  const next=template.content.querySelector('.rt-daily-settings');
+  if(!next||settings.parentElement?.parentNode!==$app||
+     next.parentElement?.parentNode!==template.content)return false;
+  // Keep the live form attached. Rebuild the surrounding panels with the same
+  // markup and handlers as a full render, including the latest board and roster.
+  function replaceSiblings(kept,fresh){
+    while(kept.previousSibling)kept.previousSibling.remove();
+    while(kept.nextSibling)kept.nextSibling.remove();
+    while(fresh.previousSibling)kept.parentNode.prepend(fresh.previousSibling);
+    while(fresh.nextSibling)kept.after(fresh.nextSibling);
+  }
+  replaceSiblings(settings.parentElement,next.parentElement);
+  replaceSiblings(settings,next);
+  const {plan,closeAt}=data.draft;
+  const close=settings.querySelector('#draftClose');
+  if(close.value!==(closeAt||''))close.value=closeAt||'';
+  for(const field of settings.querySelectorAll('[data-draft]')){
+    const key=field.dataset.key;
+    const selected=plan.seven[key]||plan.crew[key]||'';
+    if(field.value!==selected)field.value=selected;
+  }
+  return true;
+}
+
+function completeDailyRoles(settings,rows,send){
+  if(!rows.length)return;
+  const body=settings.querySelector('[data-draft-roles]');
+  body.setAttribute('aria-busy','true');
+  function appendBatch(){
+    // Revisions that affect roles replace the form. Never populate a newer
+    // table from an older callback, even when the selected date is unchanged.
+    if(!body.isConnected)return;
+    if(!settings.open){
+      settings.ontoggle=()=>{
+        if(!settings.open)return;
+        settings.ontoggle=null;
+        requestAnimationFrame(appendBatch);
+      };
+      return;
+    }
+    const batch=document.createElement('tbody');
+    batch.innerHTML=rows.splice(0,dailyRoleBatchSize).join('');
+    bindDraftSettings(batch,send);
+    if(daily.busy||daily.loading||daily.error)batch.querySelectorAll('[data-role]').forEach(lockDailyControl);
+    body.append(...batch.rows);
+    if(rows.length)requestAnimationFrame(appendBatch);
+    else body.removeAttribute('aria-busy');
+  }
+  // Allow the controls and first visible rows to paint before adding more.
+  requestAnimationFrame(()=>requestAnimationFrame(appendBatch));
+}
+
+function bindDailySettings(openLines){
+  const settings=$app.querySelector('.rt-daily-settings');
+  if(!settings)return;
+  const data=daily.data;
+  function onFirstOpen(section,build){
+    // Restored sections are already covered by the render's dailyPendingUI().
+    if(section.open){build();return;}
+    section.ontoggle=()=>{
+      if(!section.open||!section.isConnected||tab!=='draft'||data.date!==daily.date)return;
+      section.ontoggle=null;
+      build();
+      if(daily.loading||daily.busy||daily.error)dailyPendingUI();
+    };
+  }
+  settings.open=!!openLines;
+  onFirstOpen(settings,()=>{
+    const lines=new Map();
+    if(data.date>data.today)mountedDailySettings.set(settings,dailySettingsShape(data));
+    // A restored form needs its full height immediately for scroll restoration.
+    const pendingRoles=!openLines&&data.date>data.today?[]:null;
+    settings.querySelector('summary').insertAdjacentHTML('afterend',draftSettings(data,lines,pendingRoles));
+    const send=body=>{
+      // A failed list/role edit can leave an unsaved selection in the DOM.
+      // Reconcile those controls from the server even if its shape is unchanged.
+      if(body.action==='draft_list'||body.action==='draft_role')mountedDailySettings.delete(settings);
+      return dailySend(body);
+    };
+    bindDraftSettings(settings,send);
+    if(pendingRoles)completeDailyRoles(settings,pendingRoles,send);
+    for(const line of settings.querySelectorAll('[data-draft-line]')){
+      const id=line.dataset.draftLine;
+      line.open=!!openLines?.has(id);
+      onFirstOpen(line,()=>{
+        line.insertAdjacentHTML('beforeend',lines.get(id)(daily.data.draft.plan));
+        bindDraftSettings(line,dailySend);
+      });
+    }
+  });
 }
 
 function bindDraftSettings(root,send){
@@ -1286,7 +1444,12 @@ RT.render = (fromTicker,forceDaily=false,{refreshSettings=false}={}) => {
      daily.data.opening_revision!==undefined&&daily.data.opening_revision!==(boardDay.openingRevision||''));
   const newlyEnabled=daily.data&&!daily.time&&!daily.data.prestart_live&&!daily.data.frozen&&
     daily.date===RT.data.clock.date&&boardDay?.date===daily.date&&boardDay.status==='live';
-  if(tab==='draft'&&!forceDaily&&(daily.data?.can_edit||daily.data?.prestart_live||newlyEnabled||weeklyChanged)&&!daily.loading&&!daily.busy&&!daily.error&&!editing()){
+  if(tab==='draft'&&!forceDaily&&daily.data?.date===daily.date&&daily.date>daily.data.today&&!daily.time){
+    // Today's live changes do not invalidate future plans. Older servers
+    // without the draft hint still get a quiet check on global updates.
+    if(canSyncFuturePlan()&&(daily.liveEpoch!==RT.data.syncEpoch||daily.date<=RT.data.clock.date||
+       Number(daily.liveVersion)<Number(RT.data.draftVersion??RT.data.version)))void syncFuturePlan();
+  }else if(tab==='draft'&&!forceDaily&&(daily.data?.can_edit||daily.data?.prestart_live||newlyEnabled||weeklyChanged)&&!daily.loading&&!daily.busy&&!daily.error&&!editing()){
     const boundary=daily.date<RT.data.clock.date||(daily.data.prestart_live&&nowMin()>=daily.data.first_start);
     if(newlyEnabled||boundary||!RT.modalOpen&&!fromTicker&&(Number(daily.liveVersion)<Number(RT.data.version)||daily.liveEpoch!==RT.data.syncEpoch)){void loadDaily(daily.date,'',false,{refreshMonth:false});return;}
   }
@@ -1320,12 +1483,17 @@ RT.render = (fromTicker,forceDaily=false,{refreshSettings=false}={}) => {
   if(pageScroll)for(let el=$app.parentElement;el;el=el.parentElement)pageScroll.parents.push([el,el.scrollLeft,el.scrollTop]);
   if (!fromTicker) renderClockBar();
   const html = tab === 'board' ? boardView() : tab === 'draft' ? draftView() : tab === 'roster' ? rosterView() : settingsView();
-  const draftDetails = 'details:not([data-workflow-shift])';
+  const draftDetails = 'details:not([data-workflow-shift],.rt-daily-settings,.rt-daily-settings details)';
+  const settings=tab==='draft'&&$app.querySelector('.rt-daily-settings[open]');
+  const openLines=settings?new Set([...settings.querySelectorAll('[data-draft-line][open]')].map(el=>el.dataset.draftLine)):null;
   const expanded = tab==='draft'?[...$app.querySelectorAll(draftDetails)].map(el=>el.open):[];
   const scroll = [...$app.querySelectorAll('.rt-chips, .rt-scroll')].map(el => el.scrollTop);
   const restoreShiftFocus = globalThis.preserveWorkflowShiftFocus?.($app);
   const focusedLineToggle = document.activeElement?.dataset.fToggleLine;
-  $app.innerHTML = html;
+  if(!refreshOpenSettings(settings,html)){
+    $app.innerHTML = html;
+    if(tab==='draft')bindDailySettings(openLines);
+  }
   if(tab!=='draft')$app.removeAttribute('aria-busy');
   [...$app.querySelectorAll('.rt-chips, .rt-scroll')].forEach((el, i) => { el.scrollTop = scroll[i] || 0; });
   if(!isManager()&&!personalRotation)$app.querySelectorAll('[data-pid],[data-post],[data-line],[draggable]').forEach(el=>{el.removeAttribute('tabindex');el.draggable=false;if(el.tagName==='BUTTON')el.disabled=true;});

@@ -175,7 +175,7 @@ async function main(){try{
     const withdrawal=page.getByLabel('撤岗方式');
     assert.equal(await withdrawal.inputValue(),'push');
     await withdrawal.selectOption('rest');
-    await page.getByText('直接送休息区，表头轮岗时间保持原值。',{exact:true}).waitFor();
+    await page.getByText('下线后先进入待确认休息区，到达休息室并确认后开始计时。病假、出圈或下班人员按对应安排处理。表头轮岗时间保持原值。',{exact:true}).waitFor();
     await withdrawal.selectOption('push');
     await page.locator('[name=time]').fill('00:15');
     const destination=page.getByLabel('顺推安排');
@@ -326,6 +326,33 @@ async function main(){try{
         assert.equal(await boardShift.evaluate(el=>el.open),true);
         assert.equal(await screenShift.evaluate(el=>el.open),true);
       }
+      const withdrawn=[];
+      for(const select of [p=>p.pid===assigned.pid,p=>p.pid.startsWith('9100')]){
+        const liveDay=await board();
+        const leaving=liveDay.persons.find(p=>p.state==='onpost'&&select(p));
+        assert(leaving,'need both temporary and roster workers on post');
+        await post({action:'post',line:leaving.line,i:leaving.postIndex,open:false,
+          close_mode:'rest',expected_snapshot:liveDay.forecastSnapshot});
+        for(const view of [page,screen]){
+          await view.locator('[data-f-pool=pending] [data-f-arrive="'+leaving.pid+'"]').waitFor({timeout:10000});
+          assert.equal(await view.locator('[data-f-pool=rest] [data-f-board="'+leaving.pid+'"]').count(),0);
+        }
+        withdrawn.push(leaving);
+      }
+      await page.locator('[data-tab=records]').click();
+      for(const leaving of withdrawn){
+        if(leaving!==withdrawn[0])await page.locator('[data-record-clear]').click();
+        await page.locator('#recordFilter').fill(leaving.pid===assigned.pid?leaving.name:leaving.pid);
+        await page.locator('[data-record-option="'+leaving.pid+'"]').click();
+        const results=page.locator('[data-record-result][aria-busy="false"]');
+        await results.waitFor({timeout:10000});
+        const closure=results.locator('.rr-ledger tbody tr').filter({hasText:'下线，待确认休息'});
+        assert.equal(await closure.count(),1,await results.innerText());
+        for(const field of [leaving.pid,leaving.name,leaving.post])assert((await closure.innerText()).includes(field),field);
+      }
+      assert.deepEqual(await page.evaluate(()=>['sick','away','done','empty',undefined].map(workerOutcome=>
+        detailText({type:'post_close',detail:{mode:'rest',workerOutcome}}))),
+        ['进入病假区','出圈','结束轮岗','空岗撤销','原岗人员进入休息区']);
     }finally{await queueDisplay.close();}
     assert.deepEqual(errors,[]);
     console.log(engine+': forecast, individual execution, head edit, responsive widths, sick leave corrections, batch entry clock, live rest queue on both screens'+(engine==='edge'?', shift drag during live refresh':'')+' PASS');

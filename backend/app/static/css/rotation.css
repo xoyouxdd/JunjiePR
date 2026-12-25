@@ -474,6 +474,10 @@ button.rt-chip { cursor: pointer; }
 .rt-daily-board .rt-daily-slot button { min-width:0; min-height:44px; padding:4px 2px; background:transparent; text-align:left; border:0; white-space:normal; overflow-wrap:anywhere; }
 .rt-daily-board .rt-daily-slot button.is-selected { background:var(--info-bg-strong); outline:2px solid var(--primary); }
 .rt-daily-settings { margin-block:12px; }
+@media (max-width:600px) {
+  .rt-daily-settings :is(label,select) { min-width:0; max-width:100%; }
+  .rt-daily-settings label { display:grid; grid-template-columns:minmax(0,1fr); }
+}
 
 .rt-daily-board .rt-post { grid-template-columns:5.5em minmax(0,1fr) auto; gap:6px; }
 

@@ -53,6 +53,15 @@ MANUAL_POINTS_NOTE = "历史积点补录入口调整"
 HR_REPORT_WORKBENCH_NOTE = "HR月报工作台升级"
 HR_ACCOUNT_RELEASE_NOTE = "员工工号与账号变更核对"
 WAREHOUSE_ADMIN_RELEASE_NOTE = "仓库负责人交接补照待办"
+WITHDRAWAL_NOTE = "撤岗后确认到达再计时"
+DAILY_PLAN_NOTE = "每日班表刷新与多人预排"
+
+
+def use_release_history(monkeypatch, version):
+    """Run an older announcement test with the history available at that release."""
+    start = next(i for i, release in enumerate(RELEASES) if release["version"] == version)
+    monkeypatch.setattr(changelog_source, "RELEASES", RELEASES[start:])
+    monkeypatch.setattr(changelog_source, "APP_VERSION", version)
 
 
 def login(client: TestClient, account: str, password: str = "1234") -> None:
@@ -126,6 +135,7 @@ def test_current_covered_sick_history_note_is_visible_to_every_role() -> None:
 def test_recap_announcement_requires_feature_and_role(monkeypatch):
     from app.routers import recap
 
+    use_release_history(monkeypatch, "2026.12.25.2")
     monkeypatch.setenv("FZ_RECAP_ENABLED", "1")
     monkeypatch.setattr(recap, "environment_kind", lambda: "test")
     assert not visible_releases("GSM", set())[0]["current"]
@@ -144,6 +154,7 @@ def test_recap_production_entry_and_permissions(monkeypatch):
     from types import SimpleNamespace
     from app.routers import recap
 
+    use_release_history(monkeypatch, "2026.12.25.2")
     monkeypatch.setattr(recap, "environment_kind", lambda: "production")
     monkeypatch.delenv("FZ_RECAP_ENABLED", raising=False)
     for role in ("TA_GSM", "GSM", "AM", "OM", "CM", "TR", "SUPERVISOR", "TA_SUPERVISOR", "ADMIN", "SYSTEM_ADMIN"):
@@ -186,21 +197,25 @@ def test_changelog_filters_by_role(monkeypatch) -> None:
     assert "全局月结" in admin_text
     assert "POC" in gsm_text
     for releases in (cm, visible_releases("TR", set())):
-        assert releases[0]["current"] is False
-        assert [item["summary"] for item in releases[0]["items"]] == [CLOCK_NOTE, MORNING_NOTE]
+        assert releases[0]["current"]
+        assert [item["summary"] for item in releases[0]["items"]] == [WITHDRAWAL_NOTE]
+        assert [item["summary"] for item in releases[1]["items"]] == [CLOCK_NOTE, MORNING_NOTE]
         assert dec17_summaries(releases) == MEMBER_NOTES
         assert dec16_summaries(releases) == [PERSONAL_MONTH_NOTE]
         prestart = next(release for release in releases if release["version"] == "2026.12.15.1")
         assert [item["summary"] for item in prestart["items"]] == [ROTATION_PRESTART_NOTE]
     assert "公告中心阅读与操作体验升级" in cm_text
-    assert gsm[0]["current"] is False
-    assert [item["summary"] for item in gsm[0]["items"]] == [CLOCK_NOTE, MORNING_NOTE, TRANSFER_NOTE]
+    assert gsm[0]["current"]
+    assert [item["summary"] for item in gsm[0]["items"]] == [WITHDRAWAL_NOTE, DAILY_PLAN_NOTE]
+    assert [item["summary"] for item in gsm[1]["items"]] == [CLOCK_NOTE, MORNING_NOTE, TRANSFER_NOTE]
     assert dec17_summaries(gsm) == [NAVIGATION_NOTE, CLEARANCE_MANAGER_NOTE]
     assert dec16_summaries(gsm) == [ROTATION_REVIEW_NOTE, WAREHOUSE_QUERY_NOTE]
     for role in ("TA_SUPERVISOR", "SUPERVISOR", "TA_GSM"):
         releases = visible_releases(role, set())
         expected = [NAVIGATION_NOTE, CLEARANCE_NOTE, CLEARANCE_MANAGER_NOTE, SCORE_REVIEW_NOTE] if role == "TA_GSM" else MEMBER_NOTES
-        assert [item["summary"] for item in releases[0]["items"]] == [CLOCK_NOTE, MORNING_NOTE, TRANSFER_NOTE]
+        assert releases[0]["current"]
+        assert [item["summary"] for item in releases[0]["items"]] == [WITHDRAWAL_NOTE, DAILY_PLAN_NOTE]
+        assert [item["summary"] for item in releases[1]["items"]] == [CLOCK_NOTE, MORNING_NOTE, TRANSFER_NOTE]
         assert dec17_summaries(releases) == expected
         assert dec16_summaries(releases) == [
             ROTATION_REVIEW_NOTE, WAREHOUSE_QUERY_NOTE, PERSONAL_MONTH_NOTE,
@@ -213,7 +228,7 @@ def test_changelog_filters_by_role(monkeypatch) -> None:
         assert [item["summary"] for item in latest["items"]] == [CLOCK_NOTE, TRANSFER_NOTE]
         assert dec17_summaries(releases) == expected
         assert dec16_summaries(releases) == [WAREHOUSE_QUERY_NOTE]
-    assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"] is False
+    assert visible_releases("GSM", {"HR_MONTHLY_REPORT"})[0]["current"]
     assert december_feature_summaries(cm) == [ROTATION_RELEASE_NOTE, ANNOUNCEMENT_RELEASE_NOTE]
     assert [item["summary"] for release in cm if release["version"] == "2026.11.10.1" for item in release["items"]] == ["个人积点卡"]
     assert "我的信息新增个人月结游戏段位" not in gsm_text
@@ -311,7 +326,7 @@ def test_dec23_announcement_shows_current_items_and_is_read_once(monkeypatch) ->
     previous_version = "2026.12.23.1"
     monkeypatch.delenv("FZ_RECAP_ENABLED", raising=False)
     monkeypatch.setattr(auth, "APP_VERSION", previous_version)
-    monkeypatch.setattr(changelog_source, "APP_VERSION", previous_version)
+    use_release_history(monkeypatch, previous_version)
     with TestClient(app) as client:
         login(client, "HR01", "HR123")
         admin = client.get("/api/changelog/announcement").json()

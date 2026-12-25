@@ -7,7 +7,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 let server,browser,log='';
 (async()=>{try{
  const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
- server=spawn(path.join(root,'backend/.venv/Scripts/python.exe'),[path.join(__dirname,'rotation_daily_fixture.py'),work,String(port)],{cwd:path.join(root,'backend'),windowsHide:true});
+ server=spawn(path.join(root,'backend/.venv/Scripts/python.exe'),[path.join(__dirname,'rotation_daily_fixture.py'),work,String(port)],{cwd:path.join(root,'backend'),windowsHide:true,env:{...process.env,ROTATION_ROLE_FIXTURE:'1'}});
  server.stdout.on('data',d=>log+=d);server.stderr.on('data',d=>log+=d);
  const base='http://127.0.0.1:'+port;
  for(let i=0;;i++){try{if((await fetch(base+'/health')).ok)break;}catch{}assert(i<90&&server.exitCode===null,log);await pause(300);}
@@ -135,13 +135,23 @@ let server,browser,log='';
   await swap('person',{beforeConfirm:async()=>{
    assert((await context.request.post(base+'/api/rotation-board/daily/2026-10-06',{data:{action:'draft_close',revision:before.revision,close:'20:00'}})).ok());
   }});assert.deepEqual((await data()).draft.plan,before.draft.plan);
+  await page.locator('.rt-daily-settings > summary').click();
   assert.equal(await page.locator('#draftClose').inputValue(),'20:00');
+  await page.locator('.rt-daily-settings > summary').click();
   // Save succeeds but reconciliation fails: preserve the old board and block edits.
   await swap('person',{readFailure:true});
   assert(await page.locator('[data-daily-person="A#0"]').isDisabled());
+  await page.locator('.rt-daily-settings > summary').click();
+  await page.locator('[data-draft-line="A"] > summary').click();
+  assert(await page.locator('#draftClose').isDisabled());
+  assert(await page.locator('[data-draft][data-key="A#0"]').isDisabled());
+  await page.waitForFunction(()=>document.querySelectorAll('[data-role]').length===Object.keys(daily.data.draft.persons).length);
+  assert(await page.locator('[data-role]').count()>12);
+  assert.equal(await page.locator('[data-role]:enabled').count(),0,'late rows must respect the failed read');
   assert.match(await page.locator('[data-daily-error]').textContent(),/刷新班表/);
   await page.locator('[data-daily-reload]').click();await page.waitForFunction(()=>!daily.loading&&!daily.error);
   assert(!await page.locator('[data-daily-person="A#0"]').isDisabled());
+  assert(await page.locator('[data-role]').last().isEnabled());
   // Switching dates during a delayed save must not paint the saved date back.
   postGate=new Promise(r=>releasePost=r);
   await page.locator('[data-daily-person="A#0"]').dragTo(page.locator('[data-daily-person="B#0"]'));

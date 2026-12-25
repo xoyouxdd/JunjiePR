@@ -59,13 +59,18 @@ class Runtime:
         self.lock = threading.RLock()
         self.projection_lock = threading.Lock()
         self.version = 0
+        self.draft_version = 0
         self.sync_epoch = uuid4().hex
         self.cache: dict[tuple[int, str], tuple[int, dict]] = {}
         self.projections: dict[tuple, tuple[tuple, dict]] = {}
         self.personal_views: dict[tuple[int, str], dict] = {}
         self.personal_versions: dict[str, int] = {}
 
-    def bump(self):
+    def bump(self, *, affects_drafts=True):
+        # Publish the hint before the SSE version. A reader seeing a new
+        # board version must also see all draft invalidations through it.
+        if affects_drafts:
+            self.draft_version = self.version + 1
         self.version += 1
         with self.projection_lock:
             self.projections.clear()
@@ -89,7 +94,7 @@ def transaction(db: Session):
         if _TRANSACTION_KEY in db.info:
             yield
             return
-        pending = {"days": {}, "personal_views": {}, "people": set(), "changed": False}
+        pending = {"days": {}, "personal_views": {}, "people": set(), "changed": False, "affects_drafts": False}
         db.info[_TRANSACTION_KEY] = pending
         try:
             yield
@@ -106,7 +111,7 @@ def transaction(db: Session):
                     version, serialized = saved
                     RUNTIME.cache[key] = (version, json.loads(serialized))
             if pending["changed"]:
-                RUNTIME.bump()
+                RUNTIME.bump(affects_drafts=pending["affects_drafts"])
                 for key, (before, after) in pending["personal_views"].items():
                     pending["people"].update(pid for pid in before.keys() | after.keys() if before.get(pid) != after.get(pid))
                     RUNTIME.personal_views[key] = after
@@ -133,8 +138,12 @@ def transactional(fn):
     return wrapped
 
 
-def mark_changed(db: Session) -> None:
-    db.info[_TRANSACTION_KEY]["changed"] = True
+def mark_changed(db: Session, *, affects_drafts: bool = True) -> None:
+    pending = db.info[_TRANSACTION_KEY]
+    pending["changed"] = True
+    # A live save in the same transaction must not mask a roster/config edit.
+    if affects_drafts:
+        pending["affects_drafts"] = True
 
 
 def _dumps(value) -> str:
@@ -529,6 +538,13 @@ class DbHooks:
         self.db.add(RotationEvent(**self.event_values(typ, actor, pid, line, post, detail)))
 
     def event_values(self, typ, actor, pid, line, post, detail):
+        # Future recommendations depend on completed_push7, including batch
+        # inserts (which bypass log) and corrections of previous executions.
+        if typ in ('push7', 'workflow_restore') or (
+                typ in ('depart', 'manual_forecast_complete') and (detail or {}).get('purpose') == 'push7'):
+            pending = self.db.info.get(_TRANSACTION_KEY)
+            if pending is not None:
+                pending['affects_drafts'] = True
         if hasattr(actor, "kind"):
             actor_type = 'employee' if getattr(actor, 'formal', False) and getattr(actor, 'entered_by', None) else actor.kind
             actor_id, actor_name = actor.actor_id, actor.name
@@ -682,7 +698,7 @@ def save_day(db: Session, row: RotationDay, state: dict, *, notify: bool = True)
         if state['status'] in ('live', 'ended'):
             from app.rotation.daily import capture_snapshot
             capture_snapshot(db, row.attraction_id, state, settings, now)
-        mark_changed(db)
+        mark_changed(db, affects_drafts=state['status'] == 'draft')
 
 
 def _store_day(db: Session, row: RotationDay, state: dict) -> None:
@@ -1037,6 +1053,7 @@ def _board_payload(db: Session, attraction_id: int, *, committed_only: bool) -> 
     out = {
         "clock": clock_payload(cfg),
         "version": version,
+        "draftVersion": RUNTIME.draft_version,
         "syncEpoch": RUNTIME.sync_epoch,
         "settings": settings_of(cfg),
         "lines": lines_of(cfg),
@@ -1282,7 +1299,7 @@ def _set_person_name_mark(db: Session, cfg: RotationConfig, row: RotationDay, bo
     if marks.get('meal') is not visible:
         marks['meal'] = visible
         _store_day(db, row, state)
-        mark_changed(db)
+        mark_changed(db, affects_drafts=False)
     return {'ok': True}
 
 
@@ -1361,15 +1378,30 @@ def remember_initial_draft(state: dict, cfg: RotationConfig) -> None:
         state["initialSettings"] = settings_of(cfg)
 
 
+def _discarded_revision(db, attraction_id, day):
+    """Read before generation archives the discard event and its last version."""
+    event = tables_for(db).RotationEvent
+    last = (db.query(event.detail_json)
+            .filter_by(attraction_id=attraction_id, work_date=day, event_type='draft_discard')
+            .order_by(event.id.desc()).first())
+    if not last:
+        return 0
+    # Older discard events did not retain the counter. Start beyond legacy
+    # counters when rebuilding a draft discarded before this upgrade.
+    return json.loads(last.detail_json or '{}').get('discarded_revision', 1 << 31)
+
+
 def _record_draft_boundary(db, attraction_id, day, actor, row, action, minute):
     event = tables_for(db).RotationEvent
     previous = db.query(event).filter_by(attraction_id=attraction_id, work_date=day)
     hooks = DbHooks(db, attraction_id, day)
     hooks.now = minute
+    detail = {'previous_status': row.status if row else None}
+    if action == 'draft_discard':
+        detail['discarded_revision'] = row.version
     if not db.info.get('rotation_formal'):
         if action == 'draft_discard':
-            if hasattr(actor, 'kind'):
-                hooks.log(action, actor, None, None, None, {})
+            hooks.log(action, actor, None, None, None, detail)
         elif row:
             previous.delete(synchronize_session=False)
         return
@@ -1384,7 +1416,7 @@ def _record_draft_boundary(db, attraction_id, day, actor, row, action, minute):
     # Reserve the new run's first ID before deleting its predecessor. Current and
     # archived operations keep the same stable IDs across resets and pagination.
     db.flush()
-    values = hooks.event_values(action, actor, None, None, None, {'previous_status': row.status if row else None})
+    values = hooks.event_values(action, actor, None, None, None, detail)
     marker_id = db.execute(event.__table__.insert().values(**values)).inserted_primary_key[0]
     previous = previous.filter(event.id < marker_id)
     source = previous.filter(event.actor_type != 'system', event.event_type != 'workflow_checkpoint').statement
@@ -1434,6 +1466,10 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit
             action = 'draft_generate'
             if row:
                 action = 'draft_reopen' if body.get('restore_initial') else 'draft_regenerate'
+            else:
+                # Keep revision 0 for "absent", but never reuse a deleted
+                # draft's edit versions, even for revision-only clients.
+                baseline = _discarded_revision(db, attraction_id, day)
             _record_draft_boundary(db, attraction_id, day, actor, row, action, minute)
             if row is not None:
                 # 必须先清掉当日计时，避免重新预排仍被刚撤回的本周累计影响。
@@ -1466,7 +1502,7 @@ def do_draft_action(db: Session, attraction_id: int, actor, body: dict, *, audit
             state["confirmationEpoch"] = uuid4().hex
             state.pop("confirmations", None)
             if row is None:
-                row = RotationDay(attraction_id=attraction_id, work_date=day, status="draft", state_json="{}", version=0)
+                row = RotationDay(attraction_id=attraction_id, work_date=day, status="draft", state_json="{}", version=baseline)
                 db.add(row)
                 db.flush()
             save_day(db, row, state)

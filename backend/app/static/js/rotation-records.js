@@ -118,7 +118,11 @@ function detailText(item) {
   }
   if(item.type==='mode101_target')parts.push(d.target===null?'标记为待下线':d.target_name?'标记应到岗位：'+d.target_name:'修改应到岗位标记');
   if(item.type==='forecast_timeout')parts.push('到截止时间仍未确认上岗');
-  if(item.type==='post_close'&&d.mode==='rest')parts.push('原岗人员进入休息区');
+  if(item.type==='post_close'){
+    const outcome={pending:'下线，待确认休息',done:'结束轮岗',sick:'进入病假区',away:'出圈',notyet:'等待班次开始',empty:'空岗撤销'}[d.workerOutcome];
+    if(outcome)parts.push(outcome);
+    else if(d.mode==='rest'&&!d.workerOutcome)parts.push('原岗人员进入休息区');
+  }
   if(item.type==='initial_rest'&&Number.isFinite(d.until))parts.push('休息至 '+recordTime(d.until));
   return parts.join('，');
 }

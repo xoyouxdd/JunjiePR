@@ -74,7 +74,9 @@ def prestart(state, now):
 
 
 def plan_revision(state):
-    content = {'openingCleared':state.get('openingCleared', []), 'lines': state['lines'], 'plan': state['plan'], 'openingOp': state.get('openingOp', {}), 'closeAt': state.get('closeAt'),
+    # Prestart edits can tolerate live ticks, but not a new run with identical assignments.
+    content = {'confirmationEpoch': state.get('confirmationEpoch'),
+               'openingCleared':state.get('openingCleared', []), 'lines': state['lines'], 'plan': state['plan'], 'openingOp': state.get('openingOp', {}), 'closeAt': state.get('closeAt'),
                'persons': {pid: {k: p.get(k) for k in (
                    'role', 'start', 'end', 'state', 'plannedOther', 'initialPool', 'initialPoolRemaining', 'initialAway', 'manualPaused')}
                    for pid, p in state['persons'].items()}}
@@ -623,8 +625,11 @@ def edit(db,attraction_id,actor,work_date,body):
     state=S.day_state(row) if row else None
     live_edit=bool(state and state.get('ruleVersion') == 2 and work_date==today and prestart(state,now))
     revision=body.get('revision')
-    valid_live=live_edit and body.get('plan_revision')==plan_revision(state)
-    if not valid_live and (type(revision) is not int or revision!=(row.version if row else 0)):raise S.ConfirmationConflict('班表已更新，请刷新后重新调整')
+    matches_row = type(revision) is int and revision == (row.version if row else 0)
+    if state and 'plan_revision' in body and body['plan_revision'] != plan_revision(state):
+        raise S.ConfirmationConflict('班表已更新，请刷新后重新调整')
+    if not matches_row and not (live_edit and 'plan_revision' in body):
+        raise S.ConfirmationConflict('班表已更新，请刷新后重新调整')
     action=body.get('action')
     if not isinstance(action,str):raise S.ActionError('操作必须是字符串')
     if action in ('opening_tr', 'opening_op'):

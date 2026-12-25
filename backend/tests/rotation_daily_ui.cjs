@@ -78,9 +78,16 @@ async function main(){try{
     await dialog.getByRole('button',{name:'保存定岗预排',exact:true}).click();
     await page.locator('[data-daily-slot="A#0"]').getByText('预予定岗',{exact:true}).waitFor();
     assert.equal((await data()).draft.lines[0].posts[0].draftHold.reason,'预排测试');
+    const settings=page.locator('.rt-daily-settings > summary');
+    const openLineA=async()=>{
+      await settings.click();
+      await page.locator('[data-draft-line="A"] > summary').click();
+    };
+    await openLineA();
+    assert(await page.locator('[data-draft][data-key="A#0"]').isDisabled());
+    await settings.click();
     await firstPost.click();
     assert.equal(await dialog.locator('[data-daily-person-away],[data-daily-shift],[data-daily-person-sick],[data-daily-role],[data-daily-unseat]').count(),0);
-    assert(await page.locator('[data-draft][data-key="A#0"]').isDisabled());
     await dialog.getByRole('button',{name:'取消预予定岗',exact:true}).click();
     await dialog.getByRole('button',{name:'确认取消',exact:true}).click();
     await page.waitForFunction(()=>!daily.busy&&!daily.loading&&!RT.loading&&!RT.modalOpen);
@@ -165,7 +172,9 @@ async function main(){try{
     await page.waitForFunction(name=>!daily.busy&&!daily.loading&&!RT.editingPost&&document.querySelector('[data-daily-rename="A#0"]')?.textContent===name,originalName);
     assert.equal(renameWrites,2,'blur must save exactly once');
     let before=await data();await choose('A#0','B#0');
+    await openLineA();
     await page.waitForFunction(pid=>document.querySelector('[data-draft][data-key="A#0"]')?.value===pid,before.draft.plan.crew['B#0']);
+    await settings.click();
     let after=await data();assert.equal(after.draft.plan.crew['A#0'],before.draft.plan.crew['B#0']);
     assert.equal(after.draft.plan.crew['B#0'],before.draft.plan.crew['A#0']);
     if(engine==='edge'){
@@ -177,7 +186,8 @@ async function main(){try{
       // Real touch events with pointer capture and drop hit testing.
       await page.setViewportSize({width:390,height:1200});
       const source=page.locator('[data-daily-person="A#0"]'),target=page.locator('[data-daily-person="A#1"]');
-      await source.scrollIntoViewIfNeeded();const start=await source.boundingBox(),point=await target.boundingBox();
+      await source.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+      const start=await source.boundingBox(),point=await target.boundingBox();
       const cdp=await context.newCDPSession(page);
       const beforeTouch=await data();
       await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:start.x+20,y:start.y+20}]});
@@ -226,7 +236,10 @@ async function main(){try{
     await choose('A#0','B#0');
     assert.equal((await staleWrite).status(),409);
     await page.unroute('**/daily/2026-10-06',conflictRoute);
-    await page.waitForFunction(()=>document.querySelector('#draftClose')?.value==='20:00');
+    await page.waitForFunction(()=>daily.data?.draft?.closeAt==='20:00'&&!daily.loading&&!daily.busy);
+    await settings.click();
+    assert.equal(await page.locator('#draftClose').inputValue(),'20:00');
+    await settings.click();
     after=await data();assert.deepEqual(after.draft.plan,before.draft.plan,'stale write changed assignments');
     const originalPosts=after.draft.lines[0].posts.map(post=>post.key);
     const vacantIndex=originalPosts.length;

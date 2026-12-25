@@ -84,6 +84,9 @@ with TestClient(app) as client:
     if os.environ.get('ROTATION_OP_FIXTURE') == '1':
         for i in range(8):
             wb.active.append([str(9200000+i), f'早班{i}', '2026-10-06', '05:15-14:00' if i%2 else '05:00-14:00', ''])
+    if os.environ.get('ROTATION_ROLE_FIXTURE') == '1':
+        for i in range(23):
+            wb.active.append([str(9300000+i), f'角色测试{i}', '2026-10-06', '13:15-21:00', ''])
     if os.environ.get('ROTATION_SICK_FIXTURE') == '1':
         wb.active.append(['9100008', '班次病假测试', '2026-10-06', '07:15-16:15', 'SL'])
         wb.active.append(['9100009', '仅病假标记测试', '2026-10-06', '病假', ''])

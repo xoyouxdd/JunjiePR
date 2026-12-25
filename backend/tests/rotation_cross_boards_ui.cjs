@@ -37,7 +37,7 @@ async function ok(response){response=await response;assert(response.ok(),respons
   results.futureAutoSync=true;
 
   // Version signals must not destroy the active input or pending drag selection.
-  await pa.locator('#draftClose').evaluate(element=>{for(let parent=element.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;});
+  await pa.locator('.rt-daily-settings > summary').click();
   await pa.locator('#draftClose').focus();
   await pa.evaluate(()=>window.editProbe=document.querySelector('#draftClose'));
   assert(await pa.evaluate(()=>document.activeElement===editProbe));
@@ -59,6 +59,12 @@ async function ok(response){response=await response;assert(response.ok(),respons
 
   await pa.route(dailyUrl,route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({detail:'隔离读取失败'})}),{times:1});
   await swap();fresh=await ok(b.request.get(dailyUrl));
+  await pa.waitForFunction(()=>daily.retryAt>Date.now());
+  assert(await pa.locator('[data-daily-person="A#0"]').isEnabled());
+  await waitRevision(pa,fresh.revision);
+  // Explicit reload failures still protect the stale form until refreshed.
+  await pa.route(dailyUrl,route=>route.fulfill({status:503,json:{detail:'隔离读取失败'}}),{times:1});
+  await pa.locator('[data-daily-reload]').click();
   await pa.waitForFunction(()=>!!daily.error&&!daily.loading);
   assert(await pa.locator('[data-daily-person="A#0"]').isVisible());
   assert(await pa.locator('[data-daily-person="A#0"]').isDisabled());

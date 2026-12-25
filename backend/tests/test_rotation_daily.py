@@ -266,6 +266,89 @@ def read(rotation, day=FUTURE, at=None):
         return D.day_payload(db, rotation.attraction_id, day, at)
 
 
+@pytest.mark.parametrize('fixture', ['rotation', 'formal_rotation'])
+def test_discard_rebuild_never_reuses_old_daily_edits(request, fixture):
+    r = request.getfixturevalue(fixture)
+    prepare(r)
+
+    def submit(revision, action, **values):
+        with r.factory() as db:
+            D.edit(db, r.attraction_id, 'test', FUTURE, dict(action=action, revision=revision, **values))
+        return read(r)
+
+    before = submit(read(r)['revision'], 'draft_close', close='20:10')
+    for close in ('20:15', '20:20'):
+        assert submit(before['revision'], 'draft_discard')['revision'] == 0
+        rebuilt = submit(0, 'draft_generate')
+        assert rebuilt['revision'] > before['revision']
+        current = submit(rebuilt['revision'], 'draft_close', close=close)
+        for change in (
+            dict(action='draft_close', close='22:00', plan_revision=before['plan_revision']),
+            dict(action='draft_discard'),
+            dict(action='draft_generate'),
+            dict(action='draft_batch', changes=[dict(action='draft_swap_people', source='A#0', target='B#0')]),
+        ):
+            with pytest.raises(S.ConfirmationConflict):
+                submit(before['revision'], **change)
+        with r.factory() as db, pytest.raises(S.ConfirmationConflict):
+            D.draft_transfer_preview(db, r.attraction_id, FUTURE, {'revision': before['revision']})
+        after = read(r)
+        assert after['version'] == current['version']
+        assert after['revision'] == current['revision'] and after['draft'] == current['draft']
+        assert after['draft']['closeAt'] == close
+        before = after
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_failed_rebuild_keeps_discard_version_for_retry(formal_rotation, monkeypatch, legacy):
+    from test_rotation_transaction_boundaries import fail_commit
+    r = formal_rotation
+    prepare(r)
+    old = read(r)
+    with r.factory() as db:
+        D.edit(db, r.attraction_id, 'test', FUTURE, {'action': 'draft_discard', 'revision': old['revision']})
+        if legacy:
+            event = S.tables_for(db).RotationEvent
+            marker = db.query(event).filter_by(work_date=FUTURE, event_type='draft_discard').one()
+            marker.detail_json = '{"previous_status":"draft"}'
+            db.commit()
+    rebuild = {'action': 'draft_generate', 'revision': 0}
+    version = r.runtime.draft_version
+    with r.factory() as db:
+        fail_commit(db, monkeypatch)
+        with pytest.raises(RuntimeError, match='injected commit failure'):
+            D.edit(db, r.attraction_id, 'test', FUTURE, rebuild)
+    assert r.runtime.draft_version == version and read(r)['revision'] == 0
+    with r.factory() as db:
+        D.edit(db, r.attraction_id, 'test', FUTURE, rebuild)
+    replacement = read(r)
+    assert old['revision'] < replacement['revision'] < 2**53
+    with r.factory() as db, pytest.raises(S.ConfirmationConflict):
+        D.edit(db, r.attraction_id, 'test', FUTURE, {
+            'action': 'draft_close', 'close': '22:00',
+            'revision': replacement['revision'], 'plan_revision': old['plan_revision'],
+        })
+
+
+def test_prestart_revision_survives_ticks_but_not_an_identical_replacement(rotation):
+    live(rotation)
+    before = read(rotation, DAY)
+    with rotation.factory() as db, S.transaction(db):
+        row = S.day_row(db, rotation.attraction_id, DAY)
+        state = S.day_state(row)
+        state['confirmationEpoch'] = 'another-run'
+        S.save_day(db, row, state)
+    current = read(rotation, DAY)
+    assert current['plan_revision'] != before['plan_revision']
+    with pytest.raises(S.ConfirmationConflict):
+        daily_edit_today(rotation, before, action='draft_close', close='20:10')
+    with rotation.factory() as db, S.transaction(db):
+        row = S.day_row(db, rotation.attraction_id, DAY)
+        S.save_day(db, row, S.day_state(row))
+    daily_edit_today(rotation, current, action='draft_close', close='20:15')
+    assert read(rotation, DAY)['draft']['closeAt'] == '20:15'
+
+
 @pytest.mark.parametrize(('relief_end', 'candidate'), [('16:00', '2'), ('07:40', None)])
 def test_reading_future_draft_recommends_only_eligible_0715_relief(formal_rotation, relief_end, candidate):
     rotation = formal_rotation

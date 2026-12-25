@@ -405,6 +405,30 @@ def test_cache_copies_are_private_and_publish_only_after_commit(rotation, monkey
     assert not S.RUNTIME.cache[(rotation.attraction_id, DAY)][1]["lines"][0]["posts"][0]["open"]
 
 
+def test_draft_invalidation_is_committed_independently_of_live_updates(formal_rotation, monkeypatch):
+    r = formal_rotation
+    aid, runtime = r.attraction_id, r.runtime
+    draft(r)
+    before = runtime.version
+    assert runtime.draft_version == before
+    with r.factory() as db:
+        S.do_draft_action(db, aid, 'test', {'action': 'publish', 'date': DAY})
+        S.do_live_action(db, aid, 'test', {'action': 'post', 'line': 'A', 'i': 0, 'open': False})
+        current = S.committed_display_payload(db, aid)
+        assert current['version'] > before and current['draftVersion'] == before
+    with r.factory() as db:
+        fail_commit(db, monkeypatch)
+        with pytest.raises(RuntimeError, match='injected commit failure'), S.transaction(db):
+            S.mark_changed(db)
+    assert runtime.draft_version == before and runtime.version == current['version']
+    with r.factory() as db, S.transaction(db):
+        S.mark_changed(db)
+        row = S.day_row(db, aid, DAY)
+        S.save_day(db, row, S.day_state(row))
+        assert runtime.draft_version == before
+    assert runtime.draft_version == runtime.version == current['version'] + 1
+
+
 def test_failed_live_commit_rolls_back_state_and_side_effects(rotation, monkeypatch):
     live(rotation)
     before, cache_before, version_before = snapshot(rotation), deepcopy(S.RUNTIME.cache), S.RUNTIME.version

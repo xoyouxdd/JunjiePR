@@ -810,20 +810,7 @@ def schedule_closure(eng, line, i, now, *, preserve_sort=False):
         post.pop('mode101')
         if already_out:
             # No incoming employee should be assigned to a seat already due to close.
-            # The shadow has finished: leave the real worker pending confirmation.
-            worker = eng.P.get(post.get('occ'))
-            moves = []
-            if worker and worker['state'] == 'onpost':
-                was_seven = seven_target(worker)
-                outcome = {'sick': 'sick', 'out': 'away'}.get(worker.get('requestedExit'), 'rest')
-                if outcome == 'rest' and eng.scheduled_exit(worker, now):
-                    outcome = 'away'
-                moves = [{'pid': worker['pid'], 'from': post['key'], 'to': None, 'outcome': outcome}]
-                transfer_moves(eng, line, moves, now, max(now, worker.get('lineStart') or now))
-                if was_seven:
-                    clear_completed_seven_badges(worker, worker)
-            close_post(eng, line, i, now, 'system', update_sort=False,
-                       detail={'mode': '101_waiting_exit', 'moves': moves, 'update_sort_time': False})
+            close_post(eng, line, i, now, 'system', update_sort=False, mode='101_waiting_exit')
             return
     if post.get('closeMode') in WITHDRAWAL_MODES:
         withdraw_post(eng, line, i, now, 'system', post['closeMode'], preserve_sort=preserve_sort)
@@ -1343,6 +1330,18 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
     return initialized or before != json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
 
 
+def closure_exit_outcome(eng, move, now):
+    """Resolve only the worker leaving the line, before transfer consumes requests."""
+    worker = eng.P[move['pid']]
+    if worker.get('requestedExit') == 'sick':
+        return 'sick'
+    if move.get('outcome') == 'done' or now >= worker['end']:
+        return 'done'
+    if worker.get('requestedExit') == 'out' or eng.scheduled_exit(worker, now):
+        return 'away'
+    return exit_outcome(eng, worker, move, now)
+
+
 def closure_plan(eng, line, i, now, mode, *, for_preview=False):
     """Plan a same-line push from the seat being removed, using current occupancy."""
     posts = line['posts']
@@ -1388,7 +1387,9 @@ def closure_plan(eng, line, i, now, mode, *, for_preview=False):
         else:
             moves = [{'pid': worker['pid'], 'from': source['key'], 'to': None, 'outcome': 'rest'}]
     exit_move = moves[-1] if moves and not moves[-1]['to'] else None
-    outcome = exit_outcome(eng, eng.P[exit_move['pid']], exit_move, now) if exit_move else None
+    outcome = closure_exit_outcome(eng, exit_move, now) if exit_move else None
+    if exit_move:
+        exit_move['outcome'] = outcome
     update_sort = sort_time_advances(line, {'kind': kind, 'target': target}, moves, now, closing=True)
     return {'moves': moves, 'target': target, 'opening': opening_key, 'exit': exit_move, 'outcome': outcome,
             'updateSortTime': update_sort,
@@ -1424,23 +1425,11 @@ def withdraw_post(eng, line, i, now, actor, mode, plan=None, *, preserve_sort=Fa
     post = line['posts'][i]
     if post.get('hold') or post.get('mode101'):
         raise ActionError('请先解除定岗')
-    update_sort = False
-    moves = []
     if mode == 'rest':
-        worker = eng.P.get(post.get('occ'))
-        if worker and worker['state'] == 'onpost' and now < worker['end']:
-            pool(eng, worker['pid'], 'rest', now, actor)
-    else:
-        plan = plan if plan is not None else closure_plan(eng, line, i, now, mode)
-        moves = plan['moves']
-        update_sort = plan['updateSortTime'] and not preserve_sort
-        if moves:
-            stamp = max(now, *(eng.P[move['pid']].get('lineStart') or 0 for move in moves))
-            transfer_moves(eng, line, moves, now, stamp)
-            mode101.clear_returned(line, moves)
-            settle_openings(line, moves)
-    close_post(eng, line, i, now, actor, update_sort=update_sort,
-               detail={'mode': mode, 'moves': moves, 'update_sort_time': update_sort})
+        return close_post(eng, line, i, now, actor, update_sort=False, mode=mode)
+    plan = plan if plan is not None else closure_plan(eng, line, i, now, mode)
+    close_post(eng, line, i, now, actor, update_sort=plan['updateSortTime'] and not preserve_sort,
+               mode=mode, moves=plan['moves'])
 
 
 def release_closed_post_worker(eng, post, now):
@@ -1451,13 +1440,18 @@ def release_closed_post_worker(eng, post, now):
                  readyAt=None, breakStart=None, breakKind=None)
 
 
-def close_post(eng, line, i, now, actor, *, update_sort=None, detail=None):
+def close_post(eng, line, i, now, actor, *, update_sort=None, mode=None, moves=None):
     post = line['posts'][i]
     if post.get('hold') or post.get('mode101'):
         raise ActionError('请先解除定岗')
-    if update_sort is None:
+    if moves is None:
         worker = eng.P.get(post.get('occ'))
-        moves = [{'pid': worker['pid'], 'from': post['key'], 'to': None}] if worker and worker['state'] == 'onpost' else []
+        moves = []
+        if worker and worker['state'] == 'onpost':
+            move = {'pid': worker['pid'], 'from': post['key'], 'to': None}
+            move['outcome'] = closure_exit_outcome(eng, move, now)
+            moves.append(move)
+    if update_sort is None:
         update_sort = sort_time_advances(line, {'kind': 'push'}, moves, now, closing=True)
     from app.rotation import daily
     if daily.prestart(eng.d, now):
@@ -1466,12 +1460,32 @@ def close_post(eng, line, i, now, actor, *, update_sort=None, detail=None):
         for kind in ('seven', 'crew'):
             eng.d['plan'][kind].pop(key, None)
         daily.normalize_seven_assignments(eng.d, previous)
-    release_closed_post_worker(eng, post, now)
+    outgoing = eng.P[moves[-1]['pid']] if moves and not moves[-1]['to'] else None
+    if moves:
+        retire_seven = outgoing and seven_target(outgoing)
+        stamp = max(now, *(eng.P[move['pid']].get('lineStart') or 0 for move in moves))
+        transfer_moves(eng, line, moves, now, stamp)
+        if retire_seven:
+            # The opening duty ended without a reliever. Do not award a completion.
+            clear_completed_seven_badges(outgoing, outgoing)
+        if mode in WITHDRAWAL_PUSH_MODES:
+            mode101.clear_returned(line, moves)
+            settle_openings(line, moves)
     post.update(open=False, occ=None, manual=True, closedAuto=True, draftClosed=True, openRequest=False)
     post.pop('closeAfterRelief', None)
     if update_sort:
         set_sort_time(line, now)
-    eng.h.log('post_close', actor, None, line['id'], post['name'], detail or {})
+    detail = {'mode': mode, 'moves': moves, 'update_sort_time': update_sort}
+    if outgoing:
+        detail['workerOutcome'] = outgoing['state']
+        if outgoing.get('temporary'):
+            # Simulation-only temporary staff have no roster row for name lookup.
+            detail['rotation_identity'] = {'name': outgoing['name'], 'temporary': True}
+    elif not moves:
+        detail['workerOutcome'] = 'empty'
+    if moves:
+        detail['involved_people'] = [move['pid'] for move in moves]
+    eng.h.log('post_close', actor, outgoing['pid'] if outgoing else None, line['id'], post['name'], detail)
 
 
 def head_occupants(eng, now):
