@@ -12,6 +12,8 @@ const setup=async(i,w=1366)=>{
  const me=await (await p.request.get(url+'/api/me')).json()
  const allowed=[2,3,4,5,6].includes(i)
  assert.equal(me.recap_entry,allowed)
+ const announcement=p.locator('[data-announcement-close]')
+ await p.addLocatorHandler(announcement,()=>announcement.click())
  await p.goto(url+'/')
  await p.locator('.tabs-desktop [data-tab]').first().waitFor({state:'attached'})
  if(!allowed){
