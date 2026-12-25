@@ -1,4 +1,4 @@
-"""Local opt-in MOD Recap. The shared day has its own WAL and optimistic epoch."""
+"""MOD Recap. The shared day has its own WAL and optimistic epoch."""
 import json
 import os
 import re
@@ -24,7 +24,10 @@ STORE = DATA_DIR / "mod-recap.sqlite3"
 
 
 def enabled():
-    return os.getenv("FZ_RECAP_ENABLED") == "1" and environment_kind() == "local"
+    env = environment_kind()
+    if env == "production":
+        return os.getenv("FZ_RECAP_ENABLED", "1") == "1"
+    return env == "local" and os.getenv("FZ_RECAP_ENABLED") == "1"
 
 
 def allowed(user):

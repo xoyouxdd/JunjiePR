@@ -23,7 +23,7 @@ def item_visible(item: dict, role_code: str | set[str], permissions: set[str]) -
     """`role_code` may be a set: base identity plus acting duties all count."""
     if item.get("feature") == "recap":
         from app.routers import recap
-        if not recap.enabled():
+        if not recap.enabled() or (item.get("local_only") and recap.environment_kind() != "local"):
             return False
     if item.get("feature") == "monthly_ranks":
         from app.month_rank_policy import monthly_ranks_enabled

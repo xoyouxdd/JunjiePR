@@ -8,10 +8,27 @@ const setup=async(i,w=1366)=>{
  p.setDefaultTimeout(8000)
  const res=await p.request.post(url+'/api/login',{data:{employee_no:String(9738100+i),password:'rotation-local-2026'}})
  assert(res.ok())
- p.on('response',r=>{if(r.status()>=500)errors.push(r.url())});await p.goto(url+'/recap');await p.waitForFunction(()=>window.document.querySelector('#identity')?.innerText)
+ p.on('response',r=>{if(r.status()>=500)errors.push(r.url())})
+ const me=await (await p.request.get(url+'/api/me')).json()
+ const allowed=[2,3,4,5,6].includes(i)
+ assert.equal(me.recap_entry,allowed)
+ await p.goto(url+'/')
+ await p.locator('.tabs-desktop [data-tab]').first().waitFor({state:'attached'})
+ if(!allowed){
+   assert.equal(await p.locator('[data-tab="recap"]').count(),0)
+   for(const path of ['/recap','/api/recap'])assert.equal((await p.request.get(url+path)).status(),403)
+   assert.equal((await p.request.post(url+'/api/recap',{data:{}})).status(),403)
+   return p
+ }
+ if(w<600)await p.locator('[data-open-more]').click()
+ await p.locator('[data-tab="recap"]:visible').click()
+ await p.waitForURL(url+'/recap')
+ await p.waitForFunction(()=>window.document.querySelector('#identity')?.innerText)
  return p
 }
 const click=async(p,a)=>{await p.locator('[data-a="'+a+'"]:visible').first().click();await p.waitForTimeout(350)}
+for(const i of [0,1,7,10,5,6])await (await setup(i)).close()
+console.log('PASS recap entry, acting role, expired duty and denied page/read/write')
 const [p,f,z]=await Promise.all([setup(4),setup(3,390),setup(2)])
 await click(f,'nav:admin')
 assert.equal(await f.locator('[data-a=advance],#override12').count(),0)

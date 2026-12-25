@@ -1,6 +1,9 @@
 [
+  {"version": "2026.12.25.2", "date": "2026-12-25", "status": "candidate", "items": [
+    {"summary": "每日汇报正式开放", "detail": "从工作台进入「每日汇报」，安排值班分工、协作填写、核对并复制当日汇报。手机端可在「更多」中找到入口。", "audiences": ["TA_GSM", "GSM", "AM", "OM"], "feature": "recap"}
+  ]},
   {"version": "2026.12.25.1", "date": "2026-12-25", "status": "candidate", "items": [
-    {"summary": "每日汇报本地试用", "detail": "在工作台打开「每日汇报」，安排当日值班分工、协作填写汇报内容，并在收尾时核对和复制汇报。", "audiences": ["TA_GSM", "GSM", "AM", "OM"], "feature": "recap"}
+    {"summary": "每日汇报本地试用", "detail": "在工作台打开「每日汇报」，安排当日值班分工、协作填写汇报内容，并在收尾时核对和复制汇报。", "audiences": ["TA_GSM", "GSM", "AM", "OM"], "feature": "recap", "local_only": true}
   ]},
   {"version": "2026.12.23.1", "date": "2026-12-23", "status": "candidate", "items": [
     {"summary": "考勤声明归类与累计", "detail": "上班晚打卡归入迟到，下班提前打卡归入早退，下班忘记打卡后超时补打归入未打卡。迟到 30 分钟内和早退 30 分钟内的有效声明合并累计，用于判断是否触发升级。", "audiences": ["all"]},

@@ -123,7 +123,7 @@ def test_current_covered_sick_history_note_is_visible_to_every_role() -> None:
     assert item_visible(item, "SYSTEM_ADMIN", set())
 
 
-def test_recap_announcement_requires_local_feature_and_role(monkeypatch):
+def test_recap_announcement_requires_feature_and_role(monkeypatch):
     from app.routers import recap
 
     monkeypatch.setenv("FZ_RECAP_ENABLED", "1")
@@ -133,11 +133,30 @@ def test_recap_announcement_requires_local_feature_and_role(monkeypatch):
     for role in ("TA_GSM", "GSM", "AM", "OM"):
         latest = visible_releases(role, set())[0]
         assert latest["current"]
-        assert [item["summary"] for item in latest["items"]] == ["每日汇报本地试用"]
+        assert [item["summary"] for item in latest["items"]] == ["每日汇报正式开放"]
     for role in ("CM", "SUPERVISOR", "SYSTEM_ADMIN"):
         assert not visible_releases(role, set())[0]["current"]
     monkeypatch.delenv("FZ_RECAP_ENABLED")
     assert not visible_releases("GSM", set())[0]["current"]
+
+
+def test_recap_production_entry_and_permissions(monkeypatch):
+    from types import SimpleNamespace
+    from app.routers import recap
+
+    monkeypatch.setattr(recap, "environment_kind", lambda: "production")
+    monkeypatch.delenv("FZ_RECAP_ENABLED", raising=False)
+    for role in ("TA_GSM", "GSM", "AM", "OM", "CM", "TR", "SUPERVISOR", "TA_SUPERVISOR", "ADMIN", "SYSTEM_ADMIN"):
+        user = SimpleNamespace(role_codes={role}, rotation_temporary=False)
+        expected = role in {"TA_GSM", "GSM", "AM", "OM"}
+        assert recap.allowed(user) == expected
+        notes = visible_releases(role, set())
+        assert any(r["current"] for r in notes) == expected
+        assert all(r["version"] != "2026.12.25.1" for r in notes)
+        user.rotation_temporary = True
+        assert not recap.allowed(user)
+    monkeypatch.setenv("FZ_RECAP_ENABLED", "0")
+    assert not recap.enabled()
 
 
 def test_changelog_filters_by_role(monkeypatch) -> None:
