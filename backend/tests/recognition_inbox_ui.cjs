@@ -63,7 +63,36 @@ async function run() {
       await page.locator('#recognitionForm').getByText('认可图片（选填，最多1张）').waitFor();
       if (target==='SUPTEST01') await page.locator('[data-register-target=supervisor]').click();
       const form = page.locator('#recognitionForm');
-      await form.locator('[data-employee-search]').fill(target);
+      const input = form.locator('[data-employee-search]');
+      if(target==='CMTEST01'){
+        assert.match(await input.getAttribute('placeholder'),/拼音/);
+        const searches=[];
+        page.on('request',request=>{
+          const url=new URL(request.url());
+          if(url.pathname==='/api/employee-targets')searches.push(url.searchParams.get('keyword'));
+        });
+        await input.dispatchEvent('compositionstart');
+        await input.fill('ceshi');
+        await page.waitForTimeout(200);
+        assert.deepEqual(searches,[]);
+        await input.dispatchEvent('compositionend');
+        await form.locator('.employee-search-result').filter({hasText:target}).waitFor();
+        assert.deepEqual(searches,['ceshi']);
+        const id=form.locator('[name=employee_id]');
+        assert.equal(await id.inputValue(),'');
+        await input.fill('CSJ');
+        await form.locator('.employee-search-result').filter({hasText:target}).click();
+        assert(await id.inputValue());
+        await form.locator('[data-employee-attraction]').selectOption('');
+        assert.equal(await id.inputValue(),'');
+        assert.equal(await input.inputValue(),'');
+        await input.fill('CeShiJia');
+        await form.locator('.employee-search-result').filter({hasText:target}).waitFor();
+        assert.equal(await id.inputValue(),'');
+      }else{
+        if(target==='SUPTEST01')assert.doesNotMatch(await input.getAttribute('placeholder'),/拼音/);
+        await input.fill(target);
+      }
       await form.locator('.employee-search-result').filter({hasText:target}).click();
       const options = await context.request.get(base+'/api/options').then(response=>response.json());
       const me = await context.request.get(base+'/api/me').then(response=>response.json());

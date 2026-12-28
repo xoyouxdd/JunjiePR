@@ -139,6 +139,8 @@ def test_circle_hr_registers_frontline_performance_across_circles(hr_no):
             response = client.get('/api/employee-targets', params={'usage': usage, 'keyword': '合成'})
             assert response.status_code == 200, response.text
             assert {row['id'] for row in response.json()['items']} == {row['people']['CM'] for row in ROWS.values()}
+            pinyin = client.get('/api/employee-targets', params={'usage': usage, 'keyword': 'hecheng'})
+            assert pinyin.json() == response.json()
             response = client.get('/api/employee-targets', params={
                 'usage': usage, 'keyword': '合成', 'attraction_id': foreign['circle'],
             })

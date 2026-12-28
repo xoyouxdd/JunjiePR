@@ -1,6 +1,7 @@
 """Batched directory, group labels and employee search queries."""
 from __future__ import annotations
 from app.employee_numbers import employee_number
+from app.employee_pinyin import pinyin_rank
 
 from app.access_policy import REGULAR_ACCOUNT_ROLE_CODES
 from app.role_constants import SCORED_BASE_CODES
@@ -66,6 +67,7 @@ def search_employee_targets(
     include_intern: bool = False,
     require_active_circle: bool = False,
     allowed_circles: set[int] | None = None,
+    include_pinyin: bool = False,
 ) -> dict:
     """Return active, enabled targets of the given base roles in one bounded SQLite query."""
     if not role_codes or not set(role_codes) <= SCORED_BASE_CODES:
@@ -88,6 +90,20 @@ def search_employee_targets(
         import json
         params["allowed_circles"] = json.dumps(sorted(allowed_circles))
         circle_filter = "AND e.attraction_id IN (SELECT value FROM json_each(:allowed_circles))"
+    # Keep the same scoped query, including COUNT and LIMIT. Only try pinyin
+    # after all literal matches, never on the already truncated result page.
+    extra_match = extra_rank = ""
+    if include_pinyin and len(normalized) >= 2 and normalized.isascii() and normalized.isalpha():
+        # Register only on the physical SQLite connection used for this search.
+        # SQLAlchemy clears Connection.info when the DBAPI connection is replaced.
+        connection = db.connection()
+        if not connection.info.get("fz_pinyin_rank"):
+            connection.connection.driver_connection.create_function("fz_pinyin_rank", 2, pinyin_rank, deterministic=True)
+            connection.info["fz_pinyin_rank"] = True
+        params["pinyin"] = normalized.lower()
+        extra_match = "OR fz_pinyin_rank(e.name, :pinyin) IS NOT NULL"
+        extra_rank = """WHEN e.name LIKE :pattern ESCAPE '!' OR e.employee_no LIKE :pattern ESCAPE '!' THEN 4
+                    ELSE fz_pinyin_rank(e.name, :pinyin)"""
     rows = db.execute(
         text(
             f"""
@@ -132,6 +148,7 @@ def search_employee_targets(
                   :keyword = ''
                   OR e.name LIKE :pattern ESCAPE '!'
                   OR e.employee_no LIKE :pattern ESCAPE '!'
+                  {extra_match}
               )
             ORDER BY
                 CASE
@@ -139,7 +156,7 @@ def search_employee_targets(
                     WHEN e.name = :keyword THEN 1
                     WHEN e.employee_no LIKE :prefix ESCAPE '!' THEN 2
                     WHEN e.name LIKE :prefix ESCAPE '!' THEN 3
-                    ELSE 4
+                    {extra_rank or 'ELSE 4'}
                 END,
                 e.name ASC, e.employee_no ASC
             LIMIT :limit

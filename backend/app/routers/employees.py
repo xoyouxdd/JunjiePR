@@ -239,6 +239,7 @@ def employee_targets(
         include_intern=usage == "deduction",
         require_active_circle=cross_circle_performance,
         allowed_circles=user.admin_circles if user.base_role.code == "ADMIN" else None,
+        include_pinyin=usage in {"recognition", "deduction", "attendance"} and scope == "frontline",
     )
     result["search_scope"] = "全部景点圈在职CM/TR（请输入姓名或员工号）" if global_target_search else "本景点圈在职CM/TR"
     return result

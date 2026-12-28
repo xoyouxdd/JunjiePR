@@ -38,6 +38,8 @@ def test_supervisor_attendance_search_is_global_and_requires_keyword() -> None:
         found = client.get("/api/employee-targets", params={"usage": "attendance", "keyword": "CMTEST01"})
         assert found.status_code == 200, found.text
         assert any(row["employee_no"] == "CMTEST01" for row in found.json()["items"])
+        pinyin = client.get("/api/employee-targets", params={"usage": "attendance", "keyword": "ceshijia"})
+        assert any(row["employee_no"] == "CMTEST01" for row in pinyin.json()["items"])
 
 
 def test_ta_supervisor_attendance_search_stays_in_home_circle() -> None:
@@ -52,3 +54,9 @@ def test_ta_supervisor_attendance_search_stays_in_home_circle() -> None:
         assert result.status_code == 200, result.text
         assert result.json()["search_scope"] == "本景点圈在职CM/TR"
         assert any(row["employee_no"] == "CMTEST01" for row in result.json()["items"])
+        for usage in ("deduction", "attendance"):
+            pinyin = client.get("/api/employee-targets", params={
+                "usage": usage, "keyword": "ceshi", "attraction_id": dwarf_id,
+            }).json()
+            assert {row["attraction_id"] for row in pinyin["items"]} == {result.json()["items"][0]["attraction_id"]}
+            assert all(row["attraction_id"] != dwarf_id for row in pinyin["items"])

@@ -170,6 +170,16 @@ def test_recap_production_entry_and_permissions(monkeypatch):
     assert not recap.enabled()
 
 
+def test_pinyin_search_note_by_role():
+    release = next(row for row in RELEASES if row["version"] == "2026.12.28.2")
+    item, = release["items"]
+    assert item["summary"] == "员工拼音搜索"
+    for role in ("TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "HR_CIRCLE", "SYSTEM_ADMIN", "ADMIN"):
+        assert item_visible(item, role, set())
+    for role in ("CM", "TR"):
+        assert not item_visible(item, role, set())
+
+
 def test_dec28_changelog_by_role(monkeypatch):
     from app.routers import recap as recap_router
     monkeypatch.setattr(recap_router, "environment_kind", lambda: "local")

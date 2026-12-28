@@ -1,4 +1,7 @@
 [
+  {"version": "2026.12.28.2", "date": "2026-12-28", "status": "candidate", "items": [
+    {"summary": "员工拼音搜索", "detail": "在认可、扣分或考勤登记中查找一线员工时，可输入至少两个字母，按姓名全拼或拼音首字母搜索。姓名和工号仍可直接搜索，可查范围沿用原有权限。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "HR_CIRCLE", "SYSTEM_ADMIN", "ADMIN"]}
+  ]},
   {"version": "2026.12.28.1", "date": "2026-12-28", "status": "candidate", "items": [
     {"summary": "工作台语言与页面加载", "detail": "支持切换中文和英文。工作台按需加载各功能，记录列表分批读取。", "audiences": ["all"]},
     {"summary": "轮岗排班与大屏提示", "detail": "更新初始岗位安排。修改周班表时保留日表中未涉及的人工调整。轮岗大屏可显示调度人员填写的限时提示。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},

@@ -152,6 +152,10 @@ def test_separate_accounts_scope_and_rollback(isolated):
         assert not {"SYSTEM_ADMIN","ADMIN","HR_CIRCLE"} & {r["code"] for r in options["roles"]}
         result = ok(c.get("/api/employee-targets",params={"usage":"recognition","keyword":"92342"}))
         assert {r["id"] for r in result["items"]} == {r["id"] for r in people[:2]}
+        pinyin = ok(c.get("/api/employee-targets",params={"usage":"recognition","keyword":"ceshi"}))
+        assert pinyin["total"] == 2 and pinyin["items"] == result["items"]
+        assert c.get("/api/employee-targets",params={"usage":"deduction","keyword":"ceshi"}).status_code == 403
+        assert c.get("/api/employee-targets",params={"usage":"recognition","keyword":"ceshi","attraction_id":ids[2]}).status_code == 403
         assert c.get("/api/employee-targets",params={"usage":"deduction","keyword":"92342"}).status_code == 403
         assert c.get("/api/employee-targets",params={"usage":"recognition","keyword":"92342","attraction_id":ids[2]}).status_code == 403
         assert c.get("/api/sta-periods").status_code == 403
@@ -176,6 +180,7 @@ def test_separate_accounts_scope_and_rollback(isolated):
             assert db.get(AdminGrant,people[0]["id"]) is None
             assert db.query(UserAccount).filter_by(employee_id=people[0]["id"]).one().enabled
         ok(root.put(url,json=dict(action="grant",revision=1,features=["data"],circles=[ids[2]])))
+        assert c.get("/api/employee-targets",params={"usage":"recognition","keyword":"ceshi"}).status_code == 403
         assert c.get("/api/statistics",params={"month":"2026-10","attraction_id":ids[0]}).status_code == 403
         assert c.get("/api/hr/organization").status_code == 403
         assert ok(c.get("/api/me"))["admin_circles"] == [ids[2]]
