@@ -91,6 +91,17 @@ async function main(){
     await daily.goto(base+'/rotation-board');
     await daily.locator('[data-tab=draft]').click();
     await daily.locator('[data-daily-slot="A1#4"]').waitFor();
+    await daily.locator('[data-daily-date]').selectOption('2026-12-30');
+    await daily.waitForFunction(()=>daily.data?.date==='2026-12-30'&&!daily.loading);
+    await check(daily,'migrated',1600,1100);
+    assert.equal(await daily.locator('[data-daily-post="D2#0"]').innerText(),'河马池');
+    assert.equal(await daily.locator('[data-daily-post="D1#0"]').innerText(),'铁A');
+    assert.equal(await daily.locator('[data-daily-post="D1#2"]').innerText(),'下客1');
+    assert.match(await daily.locator('[data-daily-slot="D1#0"]').innerText(),/示例40/);
+    assert.match(await daily.locator('[data-daily-slot="D2#0"]').innerText(),/示例38/);
+    for(const pid of ['9500036','9500038']){
+      assert.equal(await daily.locator(`.rt-others [data-daily-pid="${pid}"]`).count(),1);
+    }
     await daily.locator('[data-daily-date]').selectOption('2026-12-29');
     await daily.waitForFunction(()=>daily.data?.date==='2026-12-29'&&!daily.loading);
     const url=base+'/api/rotation-board/daily/2026-12-29';

@@ -7,6 +7,7 @@ import pytest
 
 from app.rotation import daily, engine as E, service as S, weekly, weekly_plan
 from app.rotation.access import RotationActor
+from rotation_legacy_posts import onsite_lines
 from test_rotation_transaction_boundaries import formal_rotation, rotation
 
 
@@ -65,6 +66,44 @@ def test_only_old_standard_layout_is_replaced():
     assert E.initial_lines_for_date(lines, '2026-12-29') == lines
     new = E.initial_lines_for_date(E.DEFAULT_LINES, '2026-12-29')
     assert E.initial_lines_for_date(new, '2026-12-30') == new
+
+
+def test_onsite_template_resolves_both_hippo_posts_by_line_and_preserves_times():
+    lines = onsite_lines()
+    by_id = {line['id']: line for line in lines}
+    by_id['D1']['posts'][0]['closeAt'] = '13:00'
+    by_id['D2']['posts'][0]['closeAt'] = '17:00'
+    by_id['D1']['posts'][1]['closeAt'] = '15:00'
+    by_id['D2']['posts'][3]['openAt'] = '09:10'
+    by_id['D1']['walk'] = 6
+    lines.reverse()  # 同名岗不能依赖字典最后一次写入。
+    original = deepcopy(lines)
+    assert E.initial_lines_for_date(lines, '2026-12-28') is lines
+    target = E.initial_lines_for_date(lines, '2026-12-29')
+    assert names(target) == EXPECTED
+    after = {line['id']: line for line in target}
+    assert after['D1']['walk'] == 6 and after['D1']['posts'][0]['openAt'] == '09:10'
+    assert after['D2']['posts'][0]['closeAt'] == '17:00'
+    assert after['D2']['posts'][2]['closeAt'] == '15:00'
+    assert after['D2']['posts'][2]['seven'] == 4
+    assert not after['D2']['posts'][3].get('openAt')
+    assert E.initial_lines_for_date(target, '2026-12-30') is target
+    assert lines == original
+
+
+@pytest.mark.parametrize('removed', [('D2', 1), ('D1', 0), ('B1', 1)])
+def test_partial_legacy_template_without_deletion_log_requires_all_retained_posts(removed):
+    lines = onsite_lines()
+    lid, index = removed
+    next(line for line in lines if line['id'] == lid)['posts'].pop(index)
+    original = deepcopy(lines)
+    assert E.initial_lines_for_date(lines, '2026-12-29') is lines
+    migrated = E.initial_lines_for_date(lines, '2026-12-29', sources=E.post_sources(lines))
+    if lid == 'B1':
+        assert migrated is lines
+    else:
+        assert names(migrated) == EXPECTED
+    assert lines == original
 
 
 def seed(db, aid, days):
@@ -171,6 +210,48 @@ def old_draft(db, aid, day, *, edit=None, weekly=False, regenerate=False):
         return row.version, S.day_state(row)
 
 
+def check_moved_plan(before, after):
+    """37 岗仅改变位置和撤除的两个岗位。原岗身份、手调安排和人员状态逐项比对。"""
+    assert names(after['lines']) == EXPECTED
+    assert after['initialPostTemplate'] == '2026-12-29'
+    assert before['confirmationEpoch'] != after['confirmationEpoch']
+    for field in before.keys() - {'plan', 'lines', 'persons', 'confirmationEpoch', 'confirmations', 'weeklyVacancies', 'draftAlerts'}:
+        assert after[field] == before[field], field
+    old = {(line['id'], post['name']): post for line in before['lines'] for post in line['posts']}
+    keys = set()
+    for line in after['lines']:
+        for post in line['posts']:
+            name = {'铁A': '铁马A', '商店大出口': '大出口商店'}.get(post['name'], post['name'])
+            source = old.get((line['id'], name)) or next(p for (_, n), p in old.items() if n == name)
+            assert source['key'] == post['key'] and post['key'] not in keys
+            keys.add(post['key'])
+            for field in ('draftHold', 'draftClosed', 'closeAt', 'closeMode'):
+                assert post.get(field) == source.get(field)
+            if not (name == '大出口商店' and source.get('openAt') == '08:30' and not source.get('openRequest')):
+                assert post.get('openAt') == source.get('openAt')
+    before_seats = E.post_plan_by_key(before)
+    after_seats = E.post_plan_by_key(after)
+    assert len(keys) == len(old) - 2
+    for kind in ('seven', 'crew'):
+        assert after_seats[kind] == {k: pid for k, pid in before_seats[kind].items() if k in keys}
+    expected_people = deepcopy(before['persons'])
+    for seats in before_seats.values():
+        for key, pid in seats.items():
+            if key not in keys:
+                expected_people[pid]['plannedOther'] = True
+    assert after['persons'] == expected_people
+    for field in ('push7', 'lost'):
+        assert before['plan'].get(field) == after['plan'].get(field)
+    # release_reservation 会将旧版的按顺序推7点转换为明确的人员配对。
+    def relief_pairs(state):
+        targets = daily.push7_target_slots(state)
+        return {pid: targets[key] for key, pid in daily.seven_relief_slots(state).items()}
+    assert relief_pairs(after) == relief_pairs(before)
+    if 'push7Targets' in before['plan']:
+        assert after['plan']['push7Targets'] == before['plan']['push7Targets']
+    daily.validate_plan(after)
+
+
 @pytest.mark.parametrize('via', ['daily', 'automatic', 'weekly'])
 def test_existing_unedited_draft_switches_only_once(formal_rotation, via):
     day, aid = '2026-12-29', formal_rotation.attraction_id
@@ -220,13 +301,14 @@ def test_edited_legacy_draft_is_preserved_through_automatic_start(formal_rotatio
     with formal_rotation.factory() as db:
         seed(db, aid, [day])
         revision, original = old_draft(db, aid, day, edit=edit)
-        before = S.day_row(db, aid, day).state_json
-        assert daily.day_payload(db, aid, day)['revision'] == revision
-        assert S.day_row(db, aid, day).state_json == before
+        migrated = daily.day_payload(db, aid, day)
+        assert migrated['revision'] == revision + 1
+        check_moved_plan(original, migrated['draft'])
+        assert daily.day_payload(db, aid, day)['draft'] == migrated['draft']
         with S.transaction(db):
             S.set_sim_clock(S.load_config(db, aid), day, 60, paused=True)
         S.board_payload(db, aid)
-        assert S.day_state(S.day_row(db, aid, day))['initialDraft'] == original
+        assert S.day_state(S.day_row(db, aid, day))['initialDraft'] == migrated['draft']
 
 
 def test_history_and_superseded_roster_are_never_rewritten(formal_rotation):
@@ -310,7 +392,7 @@ def test_unmarked_regeneration_checks_the_current_run_before_automatic_switch(fo
         actual = S.board_payload(db, aid)['day']
         saved = S.day_state(S.day_row(db, aid, day))['initialDraft']
         if edit:
-            assert saved == before
+            check_moved_plan(before, saved)
         else:
             check_opening(actual['lines'])
             assert names(saved['lines']) == EXPECTED
@@ -336,14 +418,14 @@ def test_unlogged_old_edits_cannot_be_mistaken_for_a_clean_regeneration(formal_r
         assert db.query(event).filter_by(work_date=TODAY).order_by(event.id.desc()).first().event_type == 'draft_regenerate'
         assert not before['plan']['crew'].get('A1#0')
         if via == 'read':
-            assert daily.day_payload(db, aid, TODAY)['draft'] == before
+            check_moved_plan(before, daily.day_payload(db, aid, TODAY)['draft'])
         if via == 'weekly':
             with S.transaction(db):
                 weekly_plan.refresh(db, aid, TODAY, [], S.load_config(db, aid), before['rosterUploadId'], '周表', minute=0)
-            assert S.day_state(S.day_row(db, aid, TODAY)) == before
+            check_moved_plan(before, S.day_state(S.day_row(db, aid, TODAY)))
         set_clock(db, aid, TODAY, 60)
         S.tick_attraction(aid, formal=True)
-        assert S.day_state(S.day_row(db, aid, TODAY))['initialDraft'] == before
+        check_moved_plan(before, S.day_state(S.day_row(db, aid, TODAY))['initialDraft'])
 
 
 @pytest.mark.parametrize('edited', [False, True])
@@ -363,7 +445,7 @@ def test_new_generation_revision_does_not_depend_on_log_or_absolute_version(rota
         assert (original['generatedRevision'] == row.version) == (not edited)
         current = daily.day_payload(db, aid, day)
         if edited:
-            assert current['draft'] == original
+            check_moved_plan(original, current['draft'])
         else:
             check_opening(current['day']['lines'])
 
@@ -392,7 +474,7 @@ def test_old_regeneration_distinguishes_imported_op_from_later_weekly_edit(forma
         current = daily.day_payload(db, aid, TODAY)
         if edited:
             assert before['openingOp'] != generated['openingOp']
-            assert current['draft'] == before
+            check_moved_plan(before, current['draft'])
         else:
             check_opening(current['day']['lines'])
             assert current['draft']['openingOp'] == generated['openingOp']
@@ -467,6 +549,314 @@ def test_timed_post_can_take_a_qualified_earlier_starter():
 
 
 PREVIOUS, TODAY = '2026-12-28', '2026-12-29'
+
+
+@pytest.mark.parametrize('case', [
+    'transfer', 'rename_as_retired', 'closed_destination', 'already_deleted', 'name_collision',
+    'same_name_swap', 'rename_transfer_delete', 'both_deleted', 'closed_without_hold',
+    'removed_other', 'retired_transferred', 'insert_rename_delete', 'disabled_empty',
+])
+def test_onsite_legacy_post_identity_survives_edits_and_publication(formal_rotation, case):
+    aid = formal_rotation.attraction_id
+    with formal_rotation.factory() as db:
+        seed(db, aid, [TODAY])
+        with S.transaction(db):
+            S.update_config(S.load_config(db, aid), onsite_lines(), None, None)
+
+        def read():
+            return S.day_state(S.day_row(db, aid, TODAY))
+
+        def edit(action, **kwargs):
+            row = S.day_row(db, aid, TODAY)
+            daily.edit(db, aid, '测试', TODAY, dict(action=action, revision=row.version if row else 0, **kwargs))
+
+        def post(state, slot):
+            return E.Engine(state, E.DEFAULT_SETTINGS, None).plan_post(slot)[2]
+
+        def remove(slot):
+            edit('draft_set', kind='crew', key=slot, pid=None)
+            edit('draft_post_delete', post=slot)
+
+        expected = deepcopy(EXPECTED)
+        with patch.object(E, 'POST_TEMPLATE_DATE', '2099-01-01'):
+            edit('draft_generate')
+            original = read()
+            hippo = post(original, 'D2#0')['key']
+            if case == 'rename_transfer_delete':
+                edit('draft_rename_post', post='D2#0', expected_name='河马池', name='临时河马')
+            if case in ('transfer', 'rename_transfer_delete'):
+                edit('draft_post_transfer', line='D2', post_key=hippo, target_line='C2', target_i=2)
+            if case == 'rename_transfer_delete':
+                edit('draft_rename_post', post='C2#2', expected_name='临时河马', name='现场河马')
+                remove('D1#0')
+                remove('D2#0')
+                expected['D2'][0] = '现场河马'
+            if case == 'rename_as_retired':
+                edit('draft_rename_post', post='D2#0', expected_name='河马池', name='铁马C')
+                expected['D2'][0] = '铁马C'
+            if case == 'same_name_swap':
+                edit('draft_swap_posts', source='D1#0', target='D2#0')
+            if case == 'retired_transferred':
+                edit('draft_post_transfer', line='D1', post_key=post(original, 'D1#0')['key'],
+                     target_line='C2', target_i=1)
+            if case == 'insert_rename_delete':
+                edit('draft_post_create', line='D2', i=0, name='临时岗')
+                edit('draft_rename_post', post='D2#1', expected_name='河马池', name='现场河马')
+                edit('draft_post_delete', post='D2#0')
+                expected['D2'][0] = '现场河马'
+            if case == 'closed_destination':
+                edit('draft_post', post='D2#3', change='hold', reason='保留原定岗')
+            if case == 'disabled_empty':
+                edit('draft_set', kind='crew', key='D2#3', pid=None)
+            if case in ('closed_destination', 'closed_without_hold', 'disabled_empty'):
+                edit('draft_line', line='D1', active=False)
+            if case in ('already_deleted', 'both_deleted'):
+                remove('D2#1')
+            if case == 'both_deleted':
+                remove('D1#0')
+            if case == 'removed_other':
+                remove('B1#1')
+            if case == 'name_collision':
+                edit('draft_rename_post', post='D2#3', expected_name='铁马A', name='下客1')
+        before = read()
+        review = daily.day_payload(db, aid, TODAY)
+        draft = review['draft']
+        assert names(draft['lines']) == expected
+        assert post(draft, 'D2#0')['key'] == hippo
+        assert draft['plan']['crew']['D2#0'] == original['plan']['crew']['D2#0']
+        if case == 'disabled_empty':
+            assert next(line for line in draft['lines'] if line['id'] == 'D1')['standby']
+        else:
+            assert draft['plan']['crew']['D1#0'] == original['plan']['crew']['D2#3']
+        if case == 'removed_other':
+            assert post(draft, 'B1#1')['draftClosed'] and 'B1#1' not in draft['plan']['crew']
+        retired = {post(original, slot)['key'] for slot in ('D1#0', 'D2#1')}
+        for kind, seats in E.post_plan_by_key(before).items():
+            assert E.post_plan_by_key(draft)[kind] == {k: pid for k, pid in seats.items() if k not in retired}
+            for key in retired.intersection(seats):
+                assert draft['persons'][seats[key]]['plannedOther']
+        if case == 'closed_destination':
+            assert post(draft, 'D1#0')['draftHold'] == post(before, 'D2#3')['draftHold']
+        daily.validate_plan(draft)
+        assert daily.day_payload(db, aid, TODAY)['revision'] == review['revision']
+        set_clock(db, aid, TODAY, 60)
+        for reader in (S.board_payload, S.screen_payload):
+            day = reader(db, aid)['day']
+            assert names(day['lines']) == expected
+            occupants = {f"{line['id']}#{i}": p['occ'] for line in day['lines']
+                         for i, p in enumerate(line['posts']) if p.get('occ')}
+            assert occupants == {**draft['plan']['crew'], **draft['plan']['seven']}
+            d1 = next(line['posts'] for line in day['lines'] if line['id'] == 'D1')
+            if case in ('closed_destination', 'closed_without_hold'):
+                assert [p['open'] for p in d1] == [True, False, False, False]
+            if case == 'closed_destination':
+                assert d1[0]['plannedHold']
+                if reader is S.board_payload:
+                    assert d1[0]['plannedHoldReason'] == '保留原定岗'
+        assert read()['initialDraft'] == draft
+
+
+@pytest.mark.parametrize('via', ['weekly', 'automatic'])
+def test_edited_legacy_positions_at_overnight_cutoff_without_daily_read(formal_rotation, via):
+    aid = formal_rotation.attraction_id
+    with formal_rotation.factory() as db:
+        seed(db, aid, [TODAY])
+        night = {'people': {'night': {'name': '晚班'}}, 'days': {PREVIOUS: {'night': '20:00-02:30'}}}
+        S.save_roster(db, aid, night, scope='day', file_name='跨夜.xlsx', uploader_id=None, uploader_name='测试')
+        with S.transaction(db):
+            S.update_config(S.load_config(db, aid), onsite_lines(), None, None)
+        with patch.object(E, 'POST_TEMPLATE_DATE', '2099-01-01'):
+            def edit(action, **args):
+                row = S.day_row(db, aid, TODAY)
+                daily.edit(db, aid, '测试', TODAY, dict(action=action, revision=row.version if row else 0, **args))
+            edit('draft_generate')
+            draft = S.day_state(S.day_row(db, aid, TODAY))
+            hippo = E.Engine(draft, E.DEFAULT_SETTINGS, None).plan_post('D2#0')[2]
+            edit('draft_rename_post', post='D2#0', expected_name='河马池', name='铁马C')
+            edit('draft_post', post='D2#3', change='hold', reason='保留定岗')
+            edit('draft_line', line='D1', active=False)
+            edit('draft_set', kind='crew', key='D2#1', pid=None)
+            edit('draft_post_delete', post='D2#1')
+            edit('draft_post_transfer', line='D2', post_key=hippo['key'], target_line='C2', target_i=1)
+        if via == 'weekly':
+            with S.transaction(db):
+                weekly_plan.refresh(db, aid, TODAY, [], S.load_config(db, aid), draft['rosterUploadId'],
+                                    '周表', minute=0)
+        set_clock(db, aid, PREVIOUS, 1200)
+        assert S.board_payload(db, aid)['day']['date'] == PREVIOUS
+        for minute in (60, 150 - 1/60, 150, 150):
+            set_clock(db, aid, TODAY, minute)
+            S.tick_attraction(aid, formal=True)
+            for reader in (S.board_payload, S.screen_payload):
+                day = reader(db, aid, committed_only=True)['day']
+                assert day['date'] == (PREVIOUS if minute < 150 else TODAY)
+                if minute >= 150:
+                    lines = {line['id']: line['posts'] for line in day['lines'] if line['id'] != 'E'}
+                    assert sum(map(len, lines.values())) == 37
+                    assert lines['D2'][0]['key'] == hippo['key']
+                    assert lines['D2'][0]['occ'] == draft['plan']['crew']['D2#0']
+                    assert lines['D1'][0]['occ'] == draft['plan']['crew']['D2#3']
+                    assert lines['D1'][0]['plannedHold']
+        event = S.tables_for(db).RotationEvent
+        assert db.query(event).filter_by(work_date=TODAY, event_type='publish').one().minute == 150
+        # 按正式轮岗时钟推进，确认预予定岗在本人签到、班次开始后转为实际定岗。
+        pid = draft['plan']['crew']['D2#3']
+        set_clock(db, aid, TODAY, 420)
+        S.tick_attraction(aid, formal=True)
+        board = S.board_payload(db, aid, committed_only=True)['day']
+        worker = next(p for p in board['persons'] if p['pid'] == pid)
+        actor = RotationActor('employee', '测试', formal=True, member_employee_no=pid)
+        check_in = {'action': 'batch_check_in', 'pid': pid,
+                    'confirmation_token': worker['confirmationTokens']['batch_check_in']}
+        assert S.do_live_action(db, aid, actor, check_in)['executed']
+        for minute in (435, 465):
+            set_clock(db, aid, TODAY, minute)
+            S.tick_attraction(aid, formal=True)
+            for reader in (S.board_payload, S.screen_payload):
+                day = reader(db, aid, committed_only=True)['day']
+                posts = next(line['posts'] for line in day['lines'] if line['id'] == 'D1')
+                assert posts[0]['occ'] == posts[0]['hold']['pid'] == pid
+                assert posts[0]['hold']['since'] == 435 and posts[0]['hold']['reason'] == '保留定岗'
+                assert not any(p['open'] for p in posts[1:])
+
+
+@pytest.mark.parametrize('action', ['rename', 'swap', 'transfer'])
+def test_onsite_moved_or_renamed_post_preserves_its_worker(formal_rotation, action):
+    aid = formal_rotation.attraction_id
+    with formal_rotation.factory() as db:
+        seed(db, aid, [TODAY])
+        with S.transaction(db):
+            S.update_config(S.load_config(db, aid), onsite_lines(), None, None)
+        with patch.object(E, 'POST_TEMPLATE_DATE', '2099-01-01'):
+            daily.edit(db, aid, '测试', TODAY, dict(action='draft_generate', revision=0))
+            row = S.day_row(db, aid, TODAY)
+            generated = S.day_state(row)
+            source = E.Engine(generated, E.DEFAULT_SETTINGS, None).plan_post('D1#3')[2]
+            change = {
+                'rename': dict(action='draft_rename_post', post='D1#3', expected_name='下客1', name='现场下客'),
+                'swap': dict(action='draft_swap_posts', source='D1#3', target='B1#2'),
+                'transfer': dict(action='draft_post_transfer', line='D1', post_key=source['key'],
+                                 target_line='C2', target_i=2),
+            }[action]
+            daily.edit(db, aid, '测试', TODAY, dict(change, revision=row.version))
+            if action == 'rename':
+                for old, new in [('河马池', '临时河马'), ('临时河马', '保留河马池')]:
+                    daily.edit(db, aid, '测试', TODAY, dict(action='draft_rename_post', post='D2#0',
+                                                           expected_name=old, name=new,
+                                                           revision=S.day_row(db, aid, TODAY).version))
+            daily.edit(db, aid, '测试', TODAY, dict(action='draft_post', post='B1#4', change='open',
+                                                   time='09:15', revision=S.day_row(db, aid, TODAY).version))
+        draft = daily.day_payload(db, aid, TODAY)['draft']
+        expected = deepcopy(EXPECTED)
+        if action == 'rename':
+            expected['D1'][2] = '现场下客'
+            expected['D2'][0] = '保留河马池'
+        assert names(draft['lines']) == expected
+        assert draft['plan']['crew']['D2#0'] == generated['plan']['crew']['D2#0']
+        assert draft['plan']['crew']['D1#2'] == generated['plan']['crew']['D1#3']
+        assert draft['plan']['crew']['B1#2'] == generated['plan']['crew']['B1#2']
+        engine = E.Engine(draft, E.DEFAULT_SETTINGS, None)
+        assert engine.plan_post('D1#2')[2]['key'] == source['key']
+        assert engine.plan_post('B1#4')[2]['openAt'] == '09:15'
+        assert daily.day_payload(db, aid, TODAY)['draft'] == draft
+
+
+@pytest.mark.parametrize('via', ['daily', 'weekly', 'automatic'])
+def test_onsite_hand_edited_draft_keeps_real_posts_and_unseats_only_retired_staff(formal_rotation, via):
+    aid = formal_rotation.attraction_id
+    with formal_rotation.factory() as db:
+        seed(db, aid, [TODAY])
+        with S.transaction(db):
+            S.update_config(S.load_config(db, aid), onsite_lines(), None, None)
+        with patch.object(E, 'POST_TEMPLATE_DATE', '2099-01-01'):
+            def edit(action, **kwargs):
+                row = S.day_row(db, aid, TODAY)
+                daily.edit(db, aid, '测试', TODAY, dict(action=action, revision=row.version if row else 0, **kwargs))
+            edit('draft_generate')
+            edit('draft_swap_people', source='D1#0', target='D2#0')
+            edit('draft_set', kind='crew', key='A1#1', pid=None)
+            edit('draft_post', post='D2#3', change='hold', reason='保留定岗')
+            edit('draft_post', post='D1#0', change='hold', reason='原岗位撤除')
+            edit('draft_post', post='D1#4', change='close', time='14:00')
+            edit('draft_close', close='22:15')
+        row = S.day_row(db, aid, TODAY)
+        before, revision = S.day_state(row), row.version
+        seats = before['plan']['crew']
+        retired = {seats['D1#0'], seats['D2#1']}
+        assert len(retired) == 2 and 'A1#1' not in seats
+        with pytest.raises(S.ConfirmationConflict):
+            edit('draft_close', close='19:00')
+        if via == 'daily':
+            with patch.object(db, 'commit', side_effect=RuntimeError('rollback')):
+                with pytest.raises(RuntimeError, match='rollback'):
+                    daily.day_payload(db, aid, TODAY)
+            assert S.day_state(S.day_row(db, aid, TODAY)) == before
+            actual = daily.day_payload(db, aid, TODAY)
+            assert actual['revision'] == revision + 1
+            with pytest.raises(S.ConfirmationConflict):
+                daily.edit(db, aid, '测试', TODAY, dict(action='draft_close', revision=revision, close='19:00'))
+        if via == 'weekly':
+            with S.transaction(db):
+                weekly_plan.refresh(db, aid, TODAY, [], S.load_config(db, aid), before['rosterUploadId'],
+                                    '周表', minute=0)
+        if via != 'automatic':
+            reviewed = daily.day_payload(db, aid, TODAY)['draft']
+            check_moved_plan(before, reviewed)
+            assert daily.day_payload(db, aid, TODAY)['draft'] == reviewed
+        set_clock(db, aid, TODAY, 60)
+        S.tick_attraction(aid, formal=True)
+        S.tick_attraction(aid, formal=True)
+        after = S.day_state(S.day_row(db, aid, TODAY))['initialDraft']
+        check_moved_plan(before, after)
+        if via != 'automatic':
+            assert after == reviewed
+        crew = after['plan']['crew']
+        assert crew['D2#0'] == seats['D2#0'] and crew['D1#0'] == seats['D2#3']
+        assert after['plan']['seven']['D2#2'] == before['plan']['seven']['D1#1']
+        assert 'A1#1' not in crew and 'D2#3' not in crew
+        assert set(seats.values()) - set(crew.values()) == retired
+        for pid in retired:
+            assert pid in after['persons'] and not after['persons'][pid].get('initialPool')
+            assert after['persons'][pid]['plannedOther']
+            assert pid not in after['plan']['push7']
+        for reader in (S.board_payload, S.screen_payload):
+            day = reader(db, aid, committed_only=True)['day']
+            check_opening(day['lines'])
+            assert not retired.intersection(p.get('occ') for line in day['lines'] for p in line['posts'])
+        assert db.query(S.tables_for(db).RotationEvent).filter_by(work_date=TODAY, event_type='publish').count() == 1
+
+
+def test_onsite_released_staff_wait_for_manual_placement_after_weekly_absence(formal_rotation):
+    aid = formal_rotation.attraction_id
+    user = SimpleNamespace(id=8, name='主管', employee=SimpleNamespace(employee_no='001'))
+    actor = RotationActor('supervisor', user.name, formal=True, member_employee_no='001')
+    with formal_rotation.factory() as db:
+        seed(db, aid, [PREVIOUS, TODAY])
+        with S.transaction(db):
+            S.update_config(S.load_config(db, aid), onsite_lines(), None, None)
+        people = roster([PREVIOUS, TODAY], 0)
+        people['days'][TODAY] = {k: v for k, v in people['days'][TODAY].items() if int(k) < 35}
+        uid = S.save_roster(db, aid, people, scope='week', file_name='测试.xlsx',
+                            uploader_id=None, uploader_name='测试').id
+        _, original = old_draft(db, aid, TODAY, edit={'action': 'draft_close', 'close': '20:00'})
+        crew = original['plan']['crew']
+        released = [crew['D1#0'], crew['D2#1']]
+        args = {'upload': uid, 'revision': 1}
+        token = weekly.action(db, aid, PREVIOUS, {**args, 'action': 'lock'}, user, actor)['token']
+        cell = {**weekly.EMPTY, 'shift': '07:15-16:00', 'mark': '病假'}
+        weekly.action(db, aid, PREVIOUS, {**args, 'action': 'save', 'token': token,
+                      'changes': [{'day': TODAY, 'pid': crew['B1#0'], 'cell': cell}]}, user, actor)
+        view = daily.day_payload(db, aid, TODAY)
+        draft = view['draft']
+        assert names(draft['lines']) == EXPECTED
+        assert 'B1#0' not in draft['plan']['crew'] and len(draft['weeklyVacancies']) == 1
+        assert all(draft['persons'][pid]['plannedOther'] for pid in released)
+        daily.edit(db, aid, actor, TODAY, dict(action='draft_swap_people', source='person:' + released[0],
+                                               target='B1#0', revision=view['revision']))
+        draft = daily.day_payload(db, aid, TODAY)['draft']
+        assert draft['plan']['crew']['B1#0'] == released[0] and not draft['weeklyVacancies']
+        assert not draft['persons'][released[0]].get('plannedOther')
+        assert draft['persons'][released[1]]['plannedOther']
 
 
 @pytest.mark.parametrize('method', ['set', 'batch', 'clear_empty', 'live', 'legacy', 'retry'])

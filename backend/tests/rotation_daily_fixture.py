@@ -112,11 +112,13 @@ with TestClient(app) as client:
         ok(client.post(CLOCK, json={'action': 'set', 'date': '2026-10-05', 'time': '03:30'}))
         ok(client.get(f'{BOARD}/board'))
     if os.environ.get('ROTATION_INITIAL_POSTS_FIXTURE') == '1':
+        from unittest.mock import patch
+        from rotation_legacy_posts import onsite_lines
         ok(client.post(CLOCK, json={'action': 'set', 'date': '2026-12-28', 'time': '00:30'}))
-        ok(client.put(f'{BOARD}/config', json={'lines': S.E.DEFAULT_LINES}))
+        ok(client.put(f'{BOARD}/config', json={'lines': onsite_lines()}))
         week = Workbook()
         week.active.append(['工号', '姓名', '日期', '班次', '备注'])
-        for day in ('2026-12-28', '2026-12-29'):
+        for day in ('2026-12-28', '2026-12-29', '2026-12-30'):
             for i in range(41):
                 shift = '07:00-15:30' if i < 3 else '07:15-13:45' if i < 23 else '07:15-16:00'
                 if day == '2026-12-28' and i == 40:
@@ -125,6 +127,22 @@ with TestClient(app) as client:
         upload_roster(week)
         edit_daily(client, '2026-12-28', 'draft_generate')
         edit_daily(client, '2026-12-29', 'draft_generate')
+        # 另存一份切换前已手调的草稿，首次读取时由正式日表逻辑迁移。
+        with patch.object(S.E, 'POST_TEMPLATE_DATE', '2099-01-01'):
+            edit_daily(client, '2026-12-30', 'draft_generate')
+            url = f'{BOARD}/daily/2026-12-30'
+            for i, key in enumerate(('D1#0', 'D2#0', 'D2#1', 'D2#3'), 36):
+                old = ok(client.get(url))
+                assert sum(len(l['posts']) for l in old['draft']['lines'] if l['id'] != 'E') == 39
+                ok(client.post(url, json={'action': 'draft_set', 'kind': 'crew', 'key': key,
+                                          'pid': str(9500000+i), 'revision': old['revision']}))
+            # 两个河马池分属 D1 和 D2。把保留岗移出 D2，同时制造合线后的同名冲突。
+            old = ok(client.get(url))
+            d2 = next(line for line in old['draft']['lines'] if line['id'] == 'D2')
+            ok(client.post(url, json={'action': 'draft_rename_post', 'post': 'D2#3', 'expected_name': '铁马A',
+                                      'name': '下客1', 'revision': old['revision']}))
+            ok(client.post(url, json={'action': 'draft_post_transfer', 'line': 'D2', 'post_key': d2['posts'][0]['key'],
+                                      'target_line': 'C2', 'target_i': 2, 'revision': ok(client.get(url))['revision']}))
 
 import uvicorn
 uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='warning')

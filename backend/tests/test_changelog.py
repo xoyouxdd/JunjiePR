@@ -170,6 +170,16 @@ def test_recap_production_entry_and_permissions(monkeypatch):
     assert not recap.enabled()
 
 
+def test_rotation_template_note_by_role():
+    release = next(row for row in RELEASES if row["version"] == "2026.12.28.3")
+    item, = release["items"]
+    assert item["summary"] == "热力追踪初始岗位与跨夜预排"
+    for role in ("TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"):
+        assert item_visible(item, role, set())
+    for role in ("CM", "TR", "SYSTEM_ADMIN"):
+        assert not item_visible(item, role, set())
+
+
 def test_pinyin_search_note_by_role():
     release = next(row for row in RELEASES if row["version"] == "2026.12.28.2")
     item, = release["items"]

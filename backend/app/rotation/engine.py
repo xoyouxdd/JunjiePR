@@ -70,36 +70,95 @@ POSTS_1229 = {
     'D2': [{'name': '河马池'}, {'name': '铁马B'}, {'name': '铁马出口', 'seven': 4}, {'name': '商店大出口'}],
 }
 PREVIOUS_POST_NAMES = {'铁A': '铁马A', '商店大出口': '大出口商店'}
+_OPENING_POSTS = {line['id']: POSTS_1229.get(line['id'], line['posts'])
+                  for line in DEFAULT_LINES if not line.get('standby')}
 
 
-def initial_lines_for_date(lines, work_date):
-    """按班表工作日选择初始岗位，不改写已保存的线路、预排或开班快照。"""
+def post_sources(lines):
+    """每个原岗记录当前线路、原名和当前岗位。移岗时只移动引用。"""
+    return {line['id']: [(line['id'], p['name'], p) for p in line['posts']] for line in lines}
+
+
+def _legacy_posts(sources, target, *, partial=False):
+    """由原始线路和名称识别整套旧模板，返回保留岗对应的当前对象。"""
+    if not target.keys() <= sources.keys():
+        return None
+    retained = {PREVIOUS_POST_NAMES.get(p['name'], p['name']) for posts in target.values() for p in posts}
+    previous, removed = {}, set()
+    for lid, posts in sources.items():
+        for current, name, post in posts:
+            # 移出、移入或删除其他线岗位时，改为按八线核对。
+            if current is None:
+                if lid in _OPENING_POSTS and lid not in target:
+                    return None
+            elif (lid in target) != (current in target):
+                return None
+            if lid not in target:
+                continue
+            name = name.strip()
+            # 现场旧版 D1 河马池与标准旧版铁马C二选一。D2 河马池始终保留。
+            if lid == 'D1' and name == '河马池':
+                name = '铁马C'
+            if name in ('铁马C', '单人截流') and name not in removed:
+                removed.add(name)
+                continue
+            if name not in retained or name in previous:
+                return None
+            previous[name] = post
+    if previous.keys() != retained or (not partial and removed != {'铁马C', '单人截流'}):
+        return None
+    return previous
+
+
+def initial_lines_for_date(lines, work_date, *, sources=None):
+    """按班表工作日选择初始岗位，不改写配置、原草稿或历史快照。"""
     if work_date < POST_TEMPLATE_DATE:
         return lines
-    # 三条线一起切换，避免跨线岗位重复。保留后续自定义模板、各线路程和 E 线。
-    def layout(items):
-        return {line['id']: [post['name'] for post in line['posts']]
-                for line in items if line['id'] in POSTS_1229}
-
-    if layout(lines) != layout(DEFAULT_LINES):
+    draft = sources is not None
+    if not draft:
+        sources = post_sources(lines)
+    # 优先只动三条线。若已跨到其他线，按完整的八线岗位集合匹配，不动备用 E 线。
+    target = POSTS_1229
+    count = sum(len(posts) for lid, posts in sources.items() if lid != 'E')
+    previous = _legacy_posts(sources, target) if count == 39 else None
+    if previous is None:
+        target = _OPENING_POSTS
+        # 部分旧草稿缺少删岗记录，只有全部 37 个保留岗仍能逐一对应才接受。
+        previous = _legacy_posts(sources, target, partial=draft)
+    if previous is None:
         return lines
-    # 按原岗位继承自定义时间和停用标记，跨线挪动后不能按下标继承。
-    previous = {post['name']: post for line in lines if line['id'] in POSTS_1229 for post in line['posts']}
 
-    def migrate(post):
+    def migrate(post, reserved):
         name = post['name']
-        old = previous[PREVIOUS_POST_NAMES.get(name, name)]
-        result = dict(post)
-        for field in ('openAt', 'closeAt', 'draftClosed'):
-            if old.get(field):
-                result[field] = old[field]
+        source = PREVIOUS_POST_NAMES.get(name, name)
+        old = previous[source]
+        if old is None:
+            # 已手工删除的新模板保留岗只显示为撤岗，不恢复人员、开岗或定时。
+            return dict(post, key=uuid4().hex, openAt=None, closeAt=None, draftClosed=True,
+                        open=False, opened=True, manual=True, occ=None, since=None)
+        # 旧草稿的稳定标识、预予定岗、人工撤岗和时间都随岗位移动。
+        result = dict(old)
+        if old['name'].strip() == source or old['name'].strip() in reserved:
+            result['name'] = name
+        reserved.add(result['name'].strip())
+        if 'seven' in post:
+            result['seven'] = post['seven']
+        else:
+            result.pop('seven', None)
         # 原大出口商店默认 08:30 待加，新商店大出口随开园启用。
-        if name == '商店大出口' and old.get('openAt') == '08:30':
+        if name == '商店大出口' and old.get('openAt') == '08:30' and not old.get('openRequest'):
             result.pop('openAt')
         return result
 
-    return [{**line, 'posts': [migrate(post) for post in POSTS_1229[line['id']]]}
-            if line['id'] in POSTS_1229 else line for line in lines]
+    def migrate_line(line):
+        posts = target.get(line['id'])
+        if posts is None:
+            return line
+        # 跨线合并时优先保留标准岗名，冲突的手工别名回到本岗标准名。
+        reserved = {post['name'] for post in posts}
+        return {**line, 'posts': [migrate(post, reserved) for post in posts]}
+
+    return [migrate_line(line) for line in lines]
 
 
 STANDARD_POST_COUNT = 6
@@ -427,6 +486,7 @@ def build_draft(date, roster, config, settings, duty_counts, *, push7_history):
     hours = (roster.get('hours') or {}).get(date) or {}
     return {
         'date': date, 'status': 'draft', 'version': 1, 'ruleVersion': 2,
+        **({'initialPostTemplate': POST_TEMPLATE_DATE} if template is not config['lines'] else {}),
         'openTime': hours.get('open'), 'closeAt': hours.get('close') or settings.get('parkClose', '21:30'),
         'persons': persons, 'off': off,
         **initial_plan(persons, template, settings, duty_counts, push7_history=push7_history),

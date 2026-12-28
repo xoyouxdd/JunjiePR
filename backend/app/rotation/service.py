@@ -1315,24 +1315,121 @@ def _unchanged_since_generation(db, row, state):
     return True
 
 
+def _draft_post_sources(db, row, lines):
+    """在临时列表上倒推本轮操作。原岗指向当前岗位对象，不回放人员操作。"""
+    event = tables_for(db).RotationEvent
+    actions = ('draft_rename_post', 'draft_swap_posts', 'draft_post_transfer', 'draft_post_create', 'draft_post_delete')
+    changes = (db.query(event.event_type, event.post, event.detail_json)
+               .filter_by(attraction_id=row.attraction_id, work_date=row.work_date)
+               .filter(event.event_type.in_(actions))
+               .order_by(event.id.desc()))
+    slots = E.post_sources(lines)
+
+    def position(value):
+        lid, index = value.split('#')
+        if not index.isdecimal() or int(index) > len(slots[lid]):
+            raise ValueError('岗位位置与草稿不一致')
+        return slots[lid], int(index)
+
+    try:
+        for action, name, raw in changes:
+            change = json.loads(raw or '{}')
+            if action == 'draft_swap_posts':
+                left, i = position(change['source'])
+                right, j = position(change['target'])
+                left[i], right[j] = right[j], left[i]
+            elif action == 'draft_post_transfer':
+                source, target = slots[change['fromLine']], slots[change['toLine']]
+                i, j = change['fromPosition'] - 1, change['toPosition'] - 1
+                if not 0 <= i <= len(source) or not 0 <= j < len(target):
+                    return None
+                post = target[j][2]
+                if post is not None and post.get('key') != change['postKey']:
+                    return None
+                source.insert(i, target.pop(j))
+            else:
+                posts, i = position(change['post'])
+                if action == 'draft_post_delete':
+                    # 只恢复原名与位置，不继承被删除的人员或定岗。
+                    if not isinstance(name, str):
+                        return None
+                    posts.insert(i, (None, name, None))
+                elif action == 'draft_post_create':
+                    # 尚存的手工新增岗属于自定义布局，不能将其当作原岗或静默删除。
+                    if posts.pop(i)[0] not in (None, 'E'):
+                        return None
+                else:
+                    current, alias, post = posts[i]
+                    if alias != change['to'] or not isinstance(change['from'], str):
+                        return None
+                    posts[i] = current, change['from'], post
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        # 历史记录不完整时不能按同名岗位猜测人员归属。
+        return None
+    return slots
+
+
+def _draft_template(db, row, lines):
+    count = sum(len(line['posts']) for line in lines if line['id'] != 'E')
+    if not 37 <= count <= 39:
+        return lines
+    # 改名后可能恰好命中另一套旧模板，即便岗位名称全部匹配也要核对来源。
+    sources = _draft_post_sources(db, row, lines)
+    if sources is None:
+        return lines
+    return E.initial_lines_for_date(lines, row.work_date, sources=sources)
+
+
 def pending_initial_template(db, row, state):
-    """只有能确认生成后未调整的旧草稿可以自动换模板。"""
+    """只切换当前名单的未启用旧预排，已切换后的人工增减岗不再次套用模板。"""
     if (row.status != 'draft' or row.work_date < E.POST_TEMPLATE_DATE
             or state.get('status') != 'draft' or state.get('date') != row.work_date
+            or state.get('initialPostTemplate') == E.POST_TEMPLATE_DATE
             or state.get('ruleVersion') != 2 or state.get('initialDraft') or state.get('dailyOpening')):
         return None
     if state.get('version') != 1:
         return None
     lines = state['lines']
-    template = E.initial_lines_for_date(lines, row.work_date)
-    if template is lines or any(p.get('hold') or p.get('draftHold') for line in lines for p in line['posts']):
-        return None
-    if not _unchanged_since_generation(db, row, state):
+    template = _draft_template(db, row, lines)
+    if template is lines:
         return None
     upload = roster_upload_for(db, row.attraction_id, row.work_date)
     if not upload or upload.id != state.get('rosterUploadId'):
         return None
     return template
+
+
+def _move_draft_assignments(engine, template):
+    """按稳定岗位标识移动已有预排。撤掉的岗位释放人员，不重新分配或补人工空岗。"""
+    from app.rotation import daily
+    from app.rotation.post_transfer import release_reservation
+
+    state = engine.d
+    conflicts = daily.opening_conflicts(state)
+    assignments = E.post_plan_by_key(state)
+    assigned = assignments['crew'].keys() | assignments['seven'].keys()
+    disabled = {p['key'] for line in state['lines'] if line.get('standby') for p in line['posts']}
+    retained = set()
+    for line in template:
+        # 停用线接收有人岗位时，只恢复转入的安排。原停用岗位随原岗保持关闭。
+        if line.get('standby') and any(p['key'] in assigned for p in line['posts']):
+            line.update(standby=False, active=True)
+        for post in line['posts']:
+            if line.get('standby'):
+                continue
+            if post['key'] in disabled and not post.get('openRequest'):
+                post.update(draftClosed=True, open=False, opened=True, manual=True)
+            if not post.get('draftClosed'):
+                retained.add(post['key'])
+    released = [pid for seats in assignments.values() for key, pid in seats.items() if key not in retained]
+    for key in assigned - retained:
+        release_reservation(state, assignments, key)
+    state['lines'] = template
+    E.remap_post_plan(state, assignments)
+    # 仅清掉座位会将早班人员归入预排休息区，且可能被周表自动补位。
+    for pid in released:
+        daily.plan_pool(engine, pid, 'pool', {'pool': 'other'}, 'system')
+    daily.validate_plan(state, conflicts)
 
 
 def upgrade_initial_posts(db, cfg, row, state):
@@ -1342,13 +1439,26 @@ def upgrade_initial_posts(db, cfg, row, state):
         return
     aid, day = row.attraction_id, row.work_date
     settings = settings_of(cfg)
-    state.update(E.initial_plan(state['persons'], template, settings, duty_counts(db, aid, day),
-                                push7_history=completed_push7(db, aid, day)))
     from app.rotation.forecast import initialize
-    initialize(E.Engine(state, settings, None))
+    engine = E.Engine(state, settings, None)
+    pristine = (_unchanged_since_generation(db, row, state)
+                and not any(p.get('draftHold') or p.get('hold') for line in state['lines'] for p in line['posts']))
+    if pristine:
+        state.update(E.initial_plan(state['persons'], template, settings, duty_counts(db, aid, day),
+                                    push7_history=completed_push7(db, aid, day)))
+        initialize(engine)
+    else:
+        # 老记录可能尚无稳定标识。先给原岗补齐，再把这些标识带到新位置。
+        if initialize(engine):
+            template = _draft_template(db, row, state['lines'])
+        _move_draft_assignments(engine, template)
+    state['initialPostTemplate'] = E.POST_TEMPLATE_DATE
     state['confirmationEpoch'] = uuid4().hex
     state.pop('confirmations', None)
-    save_generated_draft(db, row, state)
+    if pristine:
+        save_generated_draft(db, row, state)
+    else:
+        save_day(db, row, state)
 
 
 def sync_prearranged_clock(db, cfg, attraction_id, day, minute):
