@@ -184,7 +184,7 @@ async function run7(a,id){
  if(a==='v7edit'){const r=z.items[id];r.t=$('[data-edit7="'+id+'"]').value;z.src=z.items.map(it=>it.editing??it.t).join('\n');analyze7(z);return}
  if(a==='v7drop'){z.items.splice(+id,1);sync7(z);return}
  if(a==='v7new'){const r=z.items[id],x=suggest(r.t);check(x.time&&x.title,'请补充时间和内容');delete r.old;r.target=crypto.randomUUID();r.v={时间:x.time,分类:x.cat||'其他',简述:x.title,处理经过:x.handled,邮件正文:r.t};r.selected=true;r.why='已选择单独新增';refresh7();return}
- if(a==='v7clear'){if(confirm('清空未写入的草稿？')){z.src='';analyze7(z)}return}
+ if(a==='v7clear'){if(recapConfirm('清空未写入的草稿？')){z.src='';analyze7(z)}return}
  if(a==='v7write'){if(writing13)return;writing13=true;
  const btn=main.querySelector('[data-a=v7write]');
  btn.disabled=true;

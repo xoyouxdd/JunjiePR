@@ -152,10 +152,6 @@ def month_close_work_queries(db: Session, month: str, attraction_id: int | None)
     """Only unresolved work that can alter this month blocks the close."""
     month_start = date.fromisoformat(f"{month}-01")
     month_end = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
-    employee_query = db.query(Employee.id)
-    if attraction_id is not None:
-        employee_query = employee_query.filter(Employee.attraction_id == attraction_id)
-    employee_ids = [row[0] for row in employee_query.all()]
     pending_recognitions = db.query(RecognitionRecord).filter(
         RecognitionRecord.recognition_month == month,
         RecognitionRecord.status == "pending",
@@ -190,9 +186,9 @@ def month_close_work_queries(db: Session, month: str, attraction_id: int | None)
         DeductionFollowUp.status == "pending",
     )
     if attraction_id is not None:
-        follow_up_query = follow_up_query.filter(
-            DeductionFollowUp.employee_id.in_(employee_ids) if employee_ids else DeductionFollowUp.id == -1
-        )
+        # Follow-ups use current membership. Other blockers retain their snapshot rules.
+        members = db.query(Employee.id).filter(Employee.attraction_id == attraction_id)
+        follow_up_query = follow_up_query.filter(DeductionFollowUp.employee_id.in_(members))
     transfer_query = db.query(CircleTransferRequest).filter(
         CircleTransferRequest.status == "pending",
         CircleTransferRequest.requested_at >= datetime.combine(month_start, datetime.min.time()),

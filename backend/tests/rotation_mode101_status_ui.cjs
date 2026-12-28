@@ -35,19 +35,27 @@ async function check(page,label){
   await page.setViewportSize({width:1920,height:1080});
   await page.screenshot({path:path.join(out,`${label}-active.png`),animations:'disabled'});
   await page.locator('.rt-top').screenshot({path:path.join(out,`${label}-active-header.png`),animations:'disabled'});
-  for(const width of [320,390,768,1920]){
-    await page.setViewportSize({width,height:850});
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,`${label} overflow ${width}`);
-    await page.evaluate(()=>window.scrollTo(0,400));
-    const box=await banner.boundingBox();assert(box.y>=0&&box.y+box.height<850,`${label} status must remain visible while scrolling`);
-    await page.evaluate(()=>window.scrollTo(0,0));
+  async function checkScroll(){
+    for(const width of [320,390,760,761,768,1920]){
+      await page.setViewportSize({width,height:850});
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,`${label} overflow ${width}`);
+      for(const offset of [400,900]){
+        await page.evaluate(y=>window.scrollTo({top:y,behavior:'instant'}),offset);
+        const box=await banner.boundingBox();
+        assert(box.y>=0&&box.y+box.height<850,`${label} 101 status at width ${width} after scroll ${offset}`);
+        if(label==='board'&&width<=768)assert((await page.evaluate(()=>scrollY))>=offset,'The fixture must exercise deep scrolling');
+      }
+      await page.evaluate(()=>window.scrollTo(0,0));
+    }
   }
+  await checkScroll();
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:path.join(out,`${label}-phone.png`),animations:'disabled'});
   await page.emulateMedia({reducedMotion:'reduce'});
   assert.equal(await banner.locator('strong').evaluate(el=>getComputedStyle(el).animationName),'none');
   await page.emulateMedia({reducedMotion:'no-preference'});
   await mode(page,'return');assert.match(await banner.innerText(),/待恢复 2 人/);
+  await checkScroll();
   assert.equal(await banner.locator('strong').evaluate(el=>getComputedStyle(el).animationName),'none');
   await page.setViewportSize({width:1920,height:1080});await page.screenshot({path:path.join(out,`${label}-returning.png`),animations:'disabled'});
   await page.locator('.rt-top').screenshot({path:path.join(out,`${label}-returning-header.png`),animations:'disabled'});
@@ -59,7 +67,7 @@ async function check(page,label){
   await page.evaluate(()=>{RT.data.day.status='ended';RT.render();});assert.equal(await banner.isVisible(),false);
   await page.evaluate(()=>{RT.data.day.status='live';RT.data.day.readOnly=true;RT.render();});assert.equal(await banner.isVisible(),false);
   await page.evaluate(()=>{RT.data.day.readOnly=false;RT.render();});assert.equal(await banner.isVisible(),true);
-  console.log(`${label}: active/returning/recovered, sticky at four widths, reduced motion, modal updates and ended/archive visibility PASS`);
+  console.log(`${label}: active/returning/recovered, sticky at six widths, reduced motion, modal updates and ended/archive visibility PASS`);
 }
 (async()=>{let browser;const fixture=createScreenFixture(snapshot(),{demo:true}),origin=await fixture.start();try{
   browser=await chromium.launch({channel:'msedge',headless:true});const errors=[];

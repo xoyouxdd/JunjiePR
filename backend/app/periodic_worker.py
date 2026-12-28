@@ -21,12 +21,11 @@ def _expire_internship_accounts():
 
 
 def _deliver_announcements():
-    from app.announcements import lock, sync_current
+    from app.announcements import sync_current
+    from app.services.announcement_sync import standalone_sync
 
     with SessionLocal() as db:
-        lock(db)
-        sync_current(db)
-        db.commit()
+        standalone_sync(db, sync_current)
 
 
 def _clear_warehouse_photos():

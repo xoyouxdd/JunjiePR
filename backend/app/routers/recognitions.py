@@ -1100,6 +1100,14 @@ def direct_review_query(db: Session, reviewer_id: int, *, pending: bool):
     return query.filter(RecognitionRecord.status.in_(("confirmed", "rejected")))
 
 
+def review_revision():
+    # Read the record and its version in the same statement, including when a
+    # second decision has returned the record to an earlier status.
+    return select(func.coalesce(func.max(RecognitionReview.id), 0)).where(
+        RecognitionReview.recognition_id == RecognitionRecord.id
+    ).correlate(RecognitionRecord).scalar_subquery()
+
+
 @router.get("/reviews")
 def reviews(
     view: Literal["queue", "history"] = "queue",
@@ -1117,13 +1125,14 @@ def reviews(
     else:
         query = query.order_by(RecognitionRecord.submitted_at.asc(), RecognitionRecord.id.asc())
     total = query.count()
-    rows = query.offset(offset).limit(limit).all()
+    rows = query.add_columns(review_revision()).offset(offset).limit(limit).all()
     readonly_ids = set(db.scalars(select(RecognitionInboxItem.recognition_id).where(
-        RecognitionInboxItem.recognition_id.in_([row.id for row in rows]),
+        RecognitionInboxItem.recognition_id.in_([row.id for row, _ in rows]),
     )).all()) if view == "history" and rows else set()
     return {
         "view": view,
-        "items": [{**recognition_payload(row), "review_read_only": row.id in readonly_ids} for row in rows],
+        "items": [{**recognition_payload(row), "review_read_only": row.id in readonly_ids,
+                   "review_revision": rev} for row, rev in rows],
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -1164,10 +1173,10 @@ def supervisor_reviews(
     else:
         query = query.filter(RecognitionRecord.status == "pending").order_by(RecognitionRecord.submitted_at.asc(), RecognitionRecord.id.asc())
     total = query.count()
-    rows = query.offset(offset).limit(limit).all()
+    rows = query.add_columns(review_revision()).offset(offset).limit(limit).all()
     return {
         "view": view,
-        "items": [recognition_payload(row) for row in rows],
+        "items": [{**recognition_payload(row), "review_revision": rev} for row, rev in rows],
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -1210,7 +1219,9 @@ def apply_recognition_review(db: Session, row: RecognitionRecord, payload: dict,
         "confirmed": {"restore"},
         "rejected": {"restore"},
     }
-    if action not in allowed_actions.get(before, set()):
+    expected = payload.get("expected_revision", 0)
+    if (type(expected) is not int or not 0 <= expected < 2**63
+            or action not in allowed_actions.get(before, set())):
         raise HTTPException(409, {
             "code": "RECOGNITION_REVIEW_STATE_CHANGED",
             "message": "记录状态已经变化，请刷新后按当前状态操作",
@@ -1222,7 +1233,8 @@ def apply_recognition_review(db: Session, row: RecognitionRecord, payload: dict,
         raise HTTPException(400, "复核说明不能超过1000字")
     claimed = db.execute(
         update(RecognitionRecord)
-        .where(RecognitionRecord.id == row.id, RecognitionRecord.status == before)
+        .where(RecognitionRecord.id == row.id, RecognitionRecord.status == before,
+               review_revision() == expected)
         .values(
             status=after,
             reviewed_by=user.id,
@@ -1270,28 +1282,29 @@ def apply_recognition_review(db: Session, row: RecognitionRecord, payload: dict,
                 recognition_id=row.id,
             )
         )
-    db.add(
-        RecognitionReview(
-            recognition_id=row.id,
-            action=action,
-            before_status=before,
-            after_status=after,
-            reviewer_id=user.id,
-            reviewer_name=user.name,
-            reviewer_role_code=user.role.code,
-            reviewer_base_role_code=user.base_role.code,
-            note=row.review_note,
-        )
+    review = RecognitionReview(
+        recognition_id=row.id,
+        action=action,
+        before_status=before,
+        after_status=after,
+        reviewer_id=user.id,
+        reviewer_name=user.name,
+        reviewer_role_code=user.role.code,
+        reviewer_base_role_code=user.base_role.code,
+        note=row.review_note,
     )
+    db.add(review)
     write_audit(db, user.employee, "复核签卡", "recognition", row.id, before={"status": before}, after={"status": after}, reason=row.review_note, ip_address=client_ip(request))
     sync_activity_points(db, row)
     try:
+        db.flush()
+        result = {**recognition_payload(row), "review_revision": review.id}
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "该员工本月已有其他表扬信记录，当前记录不能还原") from exc
     invalidate_data_caches()
-    return {"ok": True, "record": recognition_payload(row)}
+    return {"ok": True, "record": result}
 
 
 @router.get("/my-entries")

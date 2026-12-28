@@ -165,8 +165,8 @@ function wx5(t,i,stamp6,repeated){
 }
 async function wxAct(a){
  if(wxBusy)return;
- if(a==='sample'){if(!$('#source').value.trim()||confirm('替换为虚构示例？'))$('#source').value=sampleMsg;return}
- if(a==='backwx'){if(confirm('返回原文会放弃整理后的修改，继续？'))wxOpen();return}
+ if(a==='sample'){if(!$('#source').value.trim()||recapConfirm('替换为虚构示例？'))$('#source').value=sampleMsg;return}
+ if(a==='backwx'){if(recapConfirm('返回原文会放弃整理后的修改，继续？'))wxOpen();return}
  if(a==='parse'){
  source=$('#source').value.trim();check(source&&!private5(source),'请使用虚构文字，移除号码、邮箱和链接');
  const parsed=blocks(source);check(parsed.length,'未识别到事件');

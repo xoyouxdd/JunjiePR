@@ -12,7 +12,7 @@ import { clearSubmissionKey, requireSubmittedDate, submissionData } from './subm
 import { checkDeductionEvent, showExistingDeductionEvent } from './deduction-event.js';
 import { confirmDeductionEntryDate } from './deduction-dates.js';
 import { gotoTab } from './navigation.js';
-import { toast } from './toast.js';
+import { scopedErrorToast, toast } from './toast.js';
 
 const canRegisterAllDeductionLevels=()=>has('DEDUCTION_ALL')||has('HR_PERFORMANCE_REGISTER');
 const canChooseEffectiveDate=code=>(state.options?.deduction_effective_date_levels||[]).includes(code);
@@ -116,6 +116,8 @@ function bindDeductionUpgradeHint(){
 
 function bindDeductionV2244(){
   const page=captureViewContext();
+  const submitError=scopedErrorToast();
+  registerPageCleanup(submitError.clear);
   const form=document.getElementById('deductionForm'),submit=document.getElementById('deductionSubmit'),material=bindDeductionMaterialPicker(form),stateBox=document.getElementById('deductionMaterialState');
   const supervisorTarget=Boolean(form.querySelector('[data-employee-picker][data-target-scope="supervisor"]'));
   form.onsubmit=async event=>{
@@ -137,6 +139,7 @@ function bindDeductionV2244(){
           if(!reviewerId)return;
           data.set('reviewer_id',reviewerId);
           const out=await api('/api/deduction-upgrades',{method:'POST',body:data});
+          submitError.clear();
           clearSubmissionKey(form);form.reset();material.reset();if(!page.isCurrent()){toast('声明已登记');return;}
           if(out.processing)showDeductionMaterialState(stateBox,out.record);
           if(!showPerformanceRegistrationFeedback('upgrade',out))toast(out.processing?'扣分登记已提交，材料正在生成PDF。生成结果请到“我的登记记录”查看。':'声明升级工单已提交，等待审核');
@@ -157,7 +160,7 @@ function bindDeductionV2244(){
           try{out=await post();}
           catch(error){
             if(error.detail?.code!=='DEDUCTION_ENTRY_PREVIEW_CHANGED')throw error;
-            toast(error.message,true);
+            if(page.isCurrent())submitError.show(error.message);
           }
         }
         if(!out)return;
@@ -165,6 +168,7 @@ function bindDeductionV2244(){
         if(!await confirmModal('确认提交声明',materialMessage,'确认提交'))return;
         out=await post();
       }
+      submitError.clear();
       clearSubmissionKey(form);form.reset();material.reset();if(!page.isCurrent()){toast('声明已登记');return;}
       if(out.record?.material_status==='processing')showDeductionMaterialState(stateBox,out.record);
       const feedbackOptions=canChooseEffectiveDate(levelCode)?{onViewRecord:record=>{state.deductionEntryFocus=record;gotoTab('entries');}}:undefined;
@@ -172,7 +176,7 @@ function bindDeductionV2244(){
     }catch(error){
       const detail=error?.detail;
       if(detail?.code==='SAME_DEDUCTION_EVENT'&&detail.record&&page.isCurrent())await showExistingDeductionEvent(detail.record,page);
-      else if(!(await handlePendingMaterialConflict(error,page,stateBox)))toast(error.message,true);
+      else if(!(await handlePendingMaterialConflict(error,page,stateBox))&&page.isCurrent())submitError.show(error.message);
     }finally{delete form.dataset.submitting;submit.disabled=false;}
   };
 }

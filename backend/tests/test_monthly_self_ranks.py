@@ -652,3 +652,31 @@ def test_rank_policy_migration_preserves_existing_rows():
         ensure_month_rank_rule_columns(connection)
         assert connection.execute(text("SELECT id, total_score, equal_count, rule_version FROM employee_month_rank_snapshots")).one() == (1, 12.5, 0, "strict-lower-v1")
     engine.dispose()
+
+def test_comments_use_one_batch_for_previous_effective_generation(system, monkeypatch):
+    from app.services import monthly_ranks
+
+    db, client, circles, _, make, _, _, _ = system
+    people = [make(f"batch-comment-{i}", points=20 - i) for i in range(16)]
+    for index, person in enumerate(people):
+        db.add(AttendanceMonthlyScore(
+            employee_id=person.id, attendance_month="2026-09", eligible=True, final_score=index,
+        ))
+    db.commit()
+    close(client, circles[0].id, month="2026-09")
+    close(client, None, month="2026-09")
+    calls = []
+    lookup = monthly_ranks._sealed_scores
+
+    def counted(db, month, employee_ids):
+        calls.append((month, set(employee_ids)))
+        return lookup(db, month, employee_ids)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(monthly_ranks, "_sealed_scores", counted)
+        close(client, circles[0].id)
+    assert calls == [("2026-09", {p.id for p in people})]
+    for person in people:
+        selected = sealed_self_score(db, MONTH, person.id)
+        assert selected.comment_text == build_month_comment(db, selected)
+        assert "上月" in selected.comment_text

@@ -48,7 +48,7 @@ function letterPaper(detail, recipient) {
       ${detail.signer && detail.signer!==detail.sender ? `<p class="rf-caption">签卡人 ${esc(detail.signer)}</p>` : ''}
       ${detail.poc_period ? `<p class="rf-caption">认可周期 ${esc(detail.poc_period)}</p>` : ''}
     </div>
-    <blockquote><small>${detail.poc_period?'特别贡献原因':'认可原文'}</small><p>${esc(detail.content)}</p></blockquote>
+    <blockquote><small>${detail.poc_period?'特别贡献原因':'认可原文'}</small><p translate="no">${esc(detail.content)}</p></blockquote>
     ${image}
     <div class="rf-thanks"><small>感谢寄语</small><p>${esc(detail.thanks)}</p></div>
     <div class="rf-credit"><div><strong>实际增加</strong><small>${esc(scoreMonth)} PR 积分</small></div><strong>${scoreLabel}</strong>

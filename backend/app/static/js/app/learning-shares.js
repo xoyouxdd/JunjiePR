@@ -13,7 +13,7 @@ const date=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'
 const lines=value=>esc(value||'').replace(/\n/g,'<br>');
 const url='/api/learning';
 let articleSequence=0;
-export async function renderLearningShares(){
+export async function renderLearningShares(firstRead){
  const request=beginViewRequest();let serial=0,options,choice,view='circle',page=1,keyword='',category='',draftPage=1,expiryTimer,assetController,blobUrl,listPosition;
  let article,articleActive=false,returningToList=false;
  const alive=()=>request.isCurrent();const busy=new WeakSet();
@@ -26,7 +26,15 @@ export async function renderLearningShares(){
  function observeWatermarks(){watermarkObserver?.disconnect();watermarkObserver=new ResizeObserver(entries=>{for(const entry of entries){const layer=entry.target.querySelector('.learning-watermarks');if(!layer)continue;const count=Math.max(4,Math.ceil(entry.target.clientHeight/110)*2);if(layer.childElementCount!==count)layer.innerHTML=Array.from({length:count},()=>`<span>${esc(options.viewer.name)} · ${esc(options.viewer.employee_no)}<br>学习资料 · 请勿外传</span>`).join('');}});app.querySelectorAll('.learning-reading').forEach(frame=>watermarkObserver.observe(frame));}
  function guard(fn){return async event=>{const button=event?.currentTarget;if(button&&busy.has(button))return;if(button){busy.add(button);button.disabled=true;}try{await fn(event);}catch(e){if(alive()&&e.name!=='AbortError')toast(e.message,true);}finally{if(button){busy.delete(button);if(button.isConnected)button.disabled=false;}}};}
  function back(fn=returnToList){app.querySelector('[data-learning-back]')?.addEventListener('click',guard(fn));}
- async function loadOptions(){options=await api(url+'/options');if(!choice||!options.circles.some(c=>c.id===choice))choice=options.circles.find(c=>c.own)?.id||options.circles[0]?.id;}
+ async function loadOptions(seq){
+  const read=firstRead ?? api(url+'/options');
+  firstRead=null;
+  const {initial_circle_id,initial_page,...fresh}=await read;
+  if(!alive()||seq!==serial)return;
+  options=fresh;
+  if(!choice||!options.circles.some(c=>c.id===choice))choice=options.circles.find(c=>c.own)?.id||options.circles[0]?.id;
+  if(initial_circle_id===choice&&view==='circle'&&page===1&&!keyword&&!category)return initial_page;
+ }
  const circle=()=>options.circles.find(c=>c.id===choice);
  function captureListPosition(button,selector,id){
    return {selector,id,offset:button.getBoundingClientRect().top,scrollY:window.scrollY,searchInput:app.querySelector('[name=keyword]')?.value};
@@ -82,8 +90,8 @@ export async function renderLearningShares(){
  }
  function watermarks(){return `<div class="learning-watermarks" aria-hidden="true">${Array.from({length:12},()=>`<span>${esc(options.viewer.name)} · ${esc(options.viewer.employee_no)}<br>学习资料 · 请勿外传</span>`).join('')}</div>`;}
  function frame(body){return `<div class="learning-reading"><div class="learning-reading-content">${body}</div>${watermarks()}</div>`;}
- async function list(){const seq=++serial;await loadOptions();if(!alive()||seq!==serial)return;const c=circle();if(!c){draw('<h2>岗位知识库</h2><p>暂无有效景点圈</p>');return;}
- const query=`&keyword=${encodeURIComponent(keyword)}${category?'&category='+encodeURIComponent(category):''}`;const [data,drafts]=await Promise.all([api(`${url}?circle_id=${choice}&view=${view}&page=${page}${query}`),view==='mine'&&options.can_draft?api(`${url}/drafts?page=${draftPage}${query}`):Promise.resolve(null)]);if(!alive()||seq!==serial)return;
+ async function list(){const seq=++serial;const initial=await loadOptions(seq);if(!alive()||seq!==serial)return;const c=circle();if(!c){draw('<h2>岗位知识库</h2><p>暂无有效景点圈</p>');return;}
+ const query=`&keyword=${encodeURIComponent(keyword)}${category?'&category='+encodeURIComponent(category):''}`;const [data,drafts]=await Promise.all([initial??api(`${url}?circle_id=${choice}&view=${view}&page=${page}${query}`),view==='mine'&&options.can_draft?api(`${url}/drafts?page=${draftPage}${query}`):Promise.resolve(null)]);if(!alive()||seq!==serial)return;
  const waiting=options.pending_revisions+options.approvals;
  const empty=category?`<div class="learning-empty"><p>当前分类下没有匹配的攻略。</p><button type="button" class="secondary" data-category="">查看全部分类</button></div>`
    : `<p class="empty">${keyword?'没有找到匹配的攻略。':view==='star'?'这个景点圈暂无星标攻略。':'这里暂无资料。'}</p>`;
@@ -298,5 +306,5 @@ export async function renderLearningShares(){
  app.querySelectorAll('[data-review-reject]').forEach(b=>b.onclick=()=>reasonForm('退回修改','请说明需要修改的内容。',async reason=>{await api(`${url}/${id}/revisions/${b.dataset.reviewReject}/decision`,json('POST',{action:'reject',reason,expected_version:a.version}));if(alive())await reload();},reload));
  }
  async function transfer(a){const seq=++serial,data=await api(`${url}/owners?circle_id=${a.circle_id}`);if(!alive()||seq!==serial)return;draw(`<button class="secondary" data-learning-back>‹ 返回</button><h2>交接负责人</h2><p>交接后的修改稿由新负责人确认，已有待确认稿也会一并交接。</p><form class="form-stack"><label>新负责人<select name="employee_id" required><option value="">请选择本圈具备发布资格的人员</option>${data.items.map(e=>`<option value="${e.id}">${esc(e.name)} · ${esc(e.employee_no)}</option>`).join('')}</select></label><label>交接说明<textarea name="reason" required maxlength="500"></textarea></label><button class="primary" type="submit">确认交接</button></form>`);back(()=>detail(a.id));const form=app.querySelector('form');form.onsubmit=guard(async e=>{e.preventDefault();const data=new FormData(form);await api(`${url}/${a.id}/transfer`,json('POST',{employee_id:Number(data.get('employee_id')),reason:data.get('reason'),expected_version:a.version}));clearFormEdits(form);if(alive()&&form.isConnected)await detail(a.id);});}
- if(state.learningApprovals){state.learningApprovals=false;await loadOptions();if(alive())await approvals();}else await list();
+ if(state.learningApprovals){state.learningApprovals=false;const seq=++serial;await loadOptions(seq);if(alive()&&seq===serial)await approvals();}else await list();
 }

@@ -26,6 +26,11 @@ const today = () => {const value=new Date();return `${value.getFullYear()}-${pad
 
 const monthNow = () => today().slice(0, 7);
 
+export function hrTag(html,tone=''){return `<span class="org-tag ${tone}">${html}</span>`;}
+
+// 组名在本景点圈内去掉圈名显示（热力追踪A组 → A组）；HR改过的名字原样显示。
+export function hrGroupShortName(group,circleName=''){return circleName&&group.name.startsWith(circleName)&&group.name.length>circleName.length?group.name.slice(circleName.length):group.name;}
+
 // YYYY-MM of a local Date, and of the month `delta` months away from a YYYY-MM string.
 const monthKey = value => `${value.getFullYear()}-${pad2(value.getMonth()+1)}`;
 const shiftMonth = (month, delta) => {const [year,index]=String(month).split('-').map(Number);return monthKey(new Date(year,index-1+delta,1));};

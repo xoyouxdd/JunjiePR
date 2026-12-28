@@ -15,6 +15,33 @@ const root=path.resolve(__dirname,'../..'),sleep=ms=>new Promise(r=>setTimeout(r
   const h=await admin.request.get(base+'/health').then(r=>r.json());for(const c of [admin,hr])await c.request.post(base+'/api/changelog/announcement/read',{data:{version:h.version}});
   const fixture=await admin.request.post(base+'/__fixture/month-close-scope',{data:{index:index++,local:false}}).then(r=>r.json());
   const page=await admin.newPage(),hrPage=await hr.newPage();for(const p of [page,hrPage])p.on('pageerror',e=>errors.push(e.message));
+  // A bookmarked report URL still passes through the ordinary role menu.
+  const denied=[];
+  hrPage.on('request',r=>{if(/monthly-report\.js|hr-monthly-reports/.test(r.url()))denied.push(r.url());});
+  await hrPage.goto(base+'/?view=hrMonthlyReport');
+  await hrPage.locator('.workbench-heading').waitFor();
+  assert.deepEqual(denied,[]);
+  // A failed first options read must not lose the draft carried by the export task.
+  const recovery=await admin.newPage();
+  recovery.on('pageerror',e=>errors.push(e.message));
+  await recovery.goto(base+'/');
+  await recovery.locator('.workbench-heading').waitFor();
+  await recovery.route('**/api/hr-monthly-reports/options',route=>route.fulfill({
+    status:503,json:{detail:'合成月报选项读取失败'},
+  }),{times:1});
+  await recovery.evaluate(async({month,attraction_id})=>{
+    const imports=JSON.parse(document.querySelector('script[type=importmap]').textContent).imports;
+    const {state}=await import(imports['./static/js/app/state.js']);
+    const {gotoTab}=await import(imports['./static/js/app/navigation.js']);
+    state.hrReportRecovery={owner:state.me.id,config:{month,attraction_id,notes:'原月报草稿'},files:[]};
+    gotoTab('hrMonthlyReport');
+  },fixture);
+  await recovery.getByText('合成月报选项读取失败').waitFor();
+  await recovery.locator('[data-retry-page]').click();
+  await recovery.waitForFunction(()=>document.querySelector('#hrReportNotes')?.value==='原月报草稿');
+  assert.equal(await recovery.locator('#hrReportFilter [name=month]').inputValue(),fixture.month);
+  assert.equal(await recovery.locator('#hrReportFilter [name=attraction_id]').inputValue(),String(fixture.attraction_id));
+  await recovery.close();
   const writes=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/reopen'))writes.push(r.postDataJSON());});
   async function query(p,select){await p.goto(base+'/');await p.locator('.tabs-desktop [data-tab=monthClose]').click();await p.locator('#monthCloseForm [name=month]').fill(fixture.month);if(select)await p.locator('#monthCloseForm [name=attraction_id]').selectOption(String(fixture.attraction_id));await p.locator('#monthCloseForm [type=submit]').click();await p.locator('#monthCloseResult').getByText('实际生效范围：').waitFor();}
   await query(hrPage,false);assert.equal(await hrPage.locator('[data-month-reopen]').count(),0);assert.match(await hrPage.locator('#monthCloseResult').innerText(),/联系最高管理员/);

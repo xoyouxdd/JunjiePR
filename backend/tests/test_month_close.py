@@ -577,3 +577,201 @@ def test_loa_global_gate_message_and_registration_after_correct_reopen():
         login(client,'HR-BEAR')
         saved=client.post('/api/loa-periods',json=body)
         assert saved.status_code==200,saved.text
+
+
+@pytest.mark.parametrize("mode", ["resume", "revoked", "continuous", "clock_first", "late_lock", "late_attendance"])
+def test_month_close_yields_to_rotation_before_commit(monkeypatch, mode):
+    """A replay must not retain the writer, old authorization or partial snapshots."""
+    from app.routers import governance
+    from app.v2_models import (
+        AttendanceMonthlyScore, EmployeeMonthOrganizationSnapshot, EmployeeMonthRankSnapshot,
+    )
+
+    month = {"resume": "2096-01", "revoked": "2096-02", "continuous": "2096-03", "clock_first": "2096-04",
+             "late_lock": "2096-05", "late_attendance": "2096-06"}[mode]
+    reason = f"轮岗优先月结回归 {month}"
+    capture = governance.capture_month_organization_snapshots
+    attempts = []
+    handoffs = []
+    late = []
+    attendance = governance.prepare_rank_attendance
+    prepared = []
+
+    def during_attendance(db, month, attraction_id, checkpoint):
+        attendance(db, month, attraction_id, checkpoint)
+        prepared.append(month)
+        checkpoint()
+
+    def after_organization(*args):
+        count = capture(*args)
+        assert count > 0
+        attempts.append(count)
+        return count
+
+    def pending():
+        if mode == "late_attendance":
+            # Stay busy even after the last rollback. A fourth attempt must
+            # still be able to finish and commit exactly one set of snapshots.
+            return len(prepared) >= 3 or len(attempts) > len(handoffs)
+        if mode == "late_lock":
+            return len(handoffs) == 2 or len(attempts) > len(handoffs)
+        if mode == "clock_first":
+            return len(handoffs) >= 2 and len(attempts) > len(handoffs)
+        return len(attempts) > len(handoffs) and (mode == "continuous" or not handoffs)
+
+    def wait_without_writer(**kwargs):
+        if not attempts:
+            return
+        with SessionLocal() as other:
+            governance.reserve_month_write(other)
+            assert not other.query(MonthClosure).filter_by(closure_month=month).count()
+            assert not other.query(AttendanceMonthlyScore).filter_by(attendance_month=month).count()
+            assert not other.query(EmployeeMonthOrganizationSnapshot).filter_by(score_month=month).count()
+            assert not other.query(EmployeeMonthRankSnapshot).filter_by(score_month=month).count()
+            assert not other.query(AuditLog).filter_by(reason=reason).count()
+            if mode == "revoked":
+                account = other.query(UserAccount).filter_by(login_account="HR01").one()
+                other.query(UserSession).filter_by(account_id=account.id).delete()
+            other.commit()
+        if mode in {"late_lock", "late_attendance"} and len(handoffs) == 2:
+            assert not late and len(attempts) == 2
+            assert len(prepared) == (3 if mode == "late_attendance" else 2)
+            assert kwargs["last_attempt"]
+            late.append(True)
+            return
+        handoffs.append(bool(kwargs.get("last_attempt")))
+
+    monkeypatch.setattr(governance, "capture_month_organization_snapshots", after_organization)
+    monkeypatch.setattr(governance, "prepare_rank_attendance", during_attendance)
+    monkeypatch.setattr(governance, "rotation_action_pending", pending)
+    monkeypatch.setattr(governance, "clock_write_pending",
+                        lambda: mode == "clock_first" and len(attempts) > len(handoffs))
+    monkeypatch.setattr(governance, "yield_before_background_write", wait_without_writer)
+    with TestClient(app) as client:
+        restore_test_accounts()
+        login(client, "HR01", "HR123")
+        response = client.post(f"/api/month-closes/{month}/close", json={"reason": reason})
+        assert response.status_code == (401 if mode == "revoked" else 200), response.text
+        assert len(handoffs) == {"continuous": 2, "clock_first": 4, "late_lock": 2, "late_attendance": 2}.get(mode, 1)
+        assert sum(handoffs) == int(mode in {"continuous", "clock_first", "late_lock", "late_attendance"})
+        assert bool(late) == (mode in {"late_lock", "late_attendance"})
+        assert len(attempts) == len(handoffs) + int(mode != "revoked")
+        assert len(set(attempts)) == 1
+        with SessionLocal() as db:
+            closed = int(mode != "revoked")
+            assert db.query(MonthClosure).filter_by(closure_month=month).count() == closed
+            assert db.query(AuditLog).filter_by(reason=reason).count() == closed
+            assert db.query(EmployeeMonthOrganizationSnapshot).filter_by(score_month=month).count() == closed * attempts[0]
+            assert bool(db.query(EmployeeMonthRankSnapshot).filter_by(score_month=month).count()) == bool(closed)
+
+
+@pytest.mark.parametrize("stage", ["waiting", "reserved"])
+def test_month_close_rechecks_session_after_clock_handoff(monkeypatch, stage):
+    from app import activity_priority as priority
+    from app.routers import governance
+
+    month, reason = "2096-07", "时钟等待后重新验证"
+    from app.rotation import service
+    waits = []
+    reserve = governance.reserve_month_write
+
+    def lock_and_signal(db):
+        reserve(db)
+        if stage == "reserved" and not waits:
+            priority.set_clock_retry(True)
+
+    def revoke_during_handoff(predicate, timeout):
+        assert not waits and not predicate()
+        if stage == "reserved":
+            assert timeout == .6
+        else:
+            assert 0 < timeout <= 4.
+        waits.append(True)
+        with SessionLocal() as other:
+            reserve(other)
+            assert not other.query(MonthClosure).filter_by(closure_month=month).count()
+            account = other.query(UserAccount).filter_by(login_account="HR01").one()
+            other.query(UserSession).filter_by(account_id=account.id).delete()
+            other.commit()
+        priority.set_clock_retry(False)
+        return False
+
+    with TestClient(app) as client:
+        restore_test_accounts()
+        login(client, "HR01", "HR123")
+        # Own the retry signal for the test. The normal idle ticker could
+        # otherwise clear it before the request reaches the chosen phase.
+        monkeypatch.setattr(service, "set_clock_retry", lambda waiting: None)
+        monkeypatch.setattr(priority, "_clock_retry", stage == "waiting")
+        monkeypatch.setattr(governance, "reserve_month_write", lock_and_signal)
+        if stage == "reserved":
+            monkeypatch.setattr(priority._guard, "wait_for", revoke_during_handoff)
+        else:
+            monkeypatch.setattr(priority._guard, "wait", lambda timeout:
+                                revoke_during_handoff(lambda: not priority._clock_retry, timeout))
+        response = client.post(f"/api/month-closes/{month}/close", json={"reason": reason})
+        assert waits == [True]
+        assert response.status_code == 401, response.text
+        with SessionLocal() as db:
+            assert not db.query(MonthClosure).filter_by(closure_month=month).count()
+            assert not db.query(AuditLog).filter_by(reason=reason).count()
+
+
+def test_final_close_can_yield_a_clean_lock_once_after_two_confirmations(monkeypatch):
+    from app.routers import governance
+
+    month, reason = "2096-08", "两次确认后的最后一次让锁"
+    phases = []
+    original = governance._close_reserved_month
+
+    def release(db):
+        phases.append("release")
+        assert phases.count("release") <= 3
+        db.rollback()
+        return True
+
+    def calculate(*args, **kwargs):
+        phases.append("calculate")
+        if phases.count("calculate") <= 2:
+            raise governance._YieldMonthWriter("action")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(governance, "handoff_reserved_writer", release)
+    monkeypatch.setattr(governance, "yield_before_background_write", lambda **kwargs: None)
+    monkeypatch.setattr(governance, "_close_reserved_month", calculate)
+    with TestClient(app) as client:
+        restore_test_accounts()
+        login(client, "HR01", "HR123")
+        response = client.post(f"/api/month-closes/{month}/close", json={"reason": reason})
+        assert response.status_code == 200, response.text
+        assert phases == ["release", "calculate"] * 3
+        with SessionLocal() as db:
+            assert db.query(MonthClosure).filter_by(closure_month=month).count() == 1
+            assert db.query(AuditLog).filter_by(reason=reason).count() == 1
+
+
+def test_close_requeued_behind_bulk_writer_gives_one_extra_clean_handoff(monkeypatch):
+    from app.routers import governance
+
+    attempts = []
+    month, reason = '2096-09', '后台二次排队检查'
+
+    def give_way(db):
+        assert not db.dirty and not db.new and not db.deleted
+        attempts.append("clean")
+        assert len(attempts) <= 2
+        db.rollback()
+        return True
+
+    monkeypatch.setattr(governance, 'handoff_reserved_writer', give_way)
+    monkeypatch.setattr(governance, 'queued_clock_retry', lambda started: True)
+    monkeypatch.setattr(governance, 'yield_before_background_write', lambda **kwargs: None)
+    with TestClient(app) as client:
+        restore_test_accounts()
+        login(client, "HR01", "HR123")
+        response = client.post(f"/api/month-closes/{month}/close", json={"reason": reason})
+        assert response.status_code == 200, response.text
+        assert attempts == ["clean", "clean"]
+        with SessionLocal() as db:
+            assert db.query(MonthClosure).filter_by(closure_month=month).count() == 1
+            assert db.query(AuditLog).filter_by(reason=reason).count() == 1

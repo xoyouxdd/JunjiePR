@@ -11,7 +11,8 @@ from html import escape
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from starlette.datastructures import MutableHeaders
 from fastapi.staticfiles import StaticFiles
 
 from app.routers import v2
@@ -35,6 +36,7 @@ from app.recognition_timing import RecognitionTimingMiddleware
 from app.request_timing import RequestTimingMiddleware
 from app.workbench_reads import WorkbenchReadGate
 from app.activity_priority import ActivityAdmission
+from app.services.background_admission import BackgroundAdmission
 from app.static_compression import StaticTextGZipMiddleware
 from app.http_utils import client_ip
 
@@ -203,34 +205,32 @@ async def validation_error_response(request: Request, exc: RequestValidationErro
 ROTATION_SESSION_MARKER = 'rc_rotation_session_change'
 
 
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
-    if (request.method == 'POST' and response.status_code == 200 and
+def add_security_headers(request: Request, status: int, headers: MutableHeaders):
+    if (request.method == 'POST' and status == 200 and
             getattr(request.scope.get('route'), 'path', '') in ('/api/login','/api/logout','/api/rotation-screen/logout')):
         # Public change notification only. Access still requires the HttpOnly session.
-        response.set_cookie(ROTATION_SESSION_MARKER, secrets.token_hex(16), secure=request_is_https(request),
-                            samesite='lax', max_age=365 * 86400)
+        marker = Response()
+        marker.set_cookie(ROTATION_SESSION_MARKER, secrets.token_hex(16), secure=request_is_https(request),
+                          samesite='lax', max_age=365 * 86400)
+        headers.append('set-cookie', marker.headers['set-cookie'])
     for name, value in SECURITY_HEADERS.items():
-        response.headers.setdefault(name, value)
-    if request.url.path.startswith('/static/images/avatars/') and response.status_code == 200:
-        response.headers.setdefault('Cache-Control', 'no-cache' if request.url.path.endswith('/catalog.json') else 'public, max-age=3600')
-    elif request.url.path.startswith('/static/images/attendance-medals/') and response.status_code == 200:
+        headers.setdefault(name, value)
+    if request.url.path.startswith('/static/images/avatars/') and status == 200:
+        headers.setdefault('Cache-Control', 'no-cache' if request.url.path.endswith('/catalog.json') else 'public, max-age=3600')
+    elif request.url.path.startswith('/static/images/attendance-medals/') and status == 200:
         # Content-addressed, public artwork only; no employee data is cached here.
-        response.headers.setdefault('Cache-Control', 'public, max-age=31536000, immutable')
+        headers.setdefault('Cache-Control', 'public, max-age=31536000, immutable')
         if request.url.path.endswith('.webp'):
             # Windows registry MIME associations may otherwise report text/plain.
-            response.headers['Content-Type'] = 'image/webp'
+            headers['Content-Type'] = 'image/webp'
     if request_is_https(request):
-        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-    return response
+        headers.setdefault("Strict-Transport-Security", "max-age=31536000")
 
 
 CSRF_PROTECTED_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
-@app.middleware("http")
-async def reject_cross_site_state_changes(request: Request, call_next):
+def reject_cross_site_state_changes(request: Request):
     """Defence-in-depth against CSRF on cookie-authenticated API writes.
 
     SameSite=Lax cookies already stop most cross-site posts; this additionally
@@ -245,10 +245,37 @@ async def reject_cross_site_state_changes(request: Request, call_next):
             actual = f"{parts.scheme}://{parts.netloc}".lower()
             if actual != expected:
                 return JSONResponse(status_code=403, content={"detail": "跨站请求已被拒绝"})
-    return await call_next(request)
+    return None
 
 
-# Mount outside the HTTP middleware stack. Only the activity routes are queued.
+class RequestSecurity:
+    """Check the origin before dispatch and decorate the original response start.
+
+    Avoid two request/response relay tasks per queued phone. No buffering of
+    uploads, downloads or the rotation event stream.
+    """
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        rejection = reject_cross_site_state_changes(request)
+        if rejection is not None:
+            return await rejection(scope, receive, send)
+
+        async def secured_send(message):
+            if message['type'] == 'http.response.start':
+                add_security_headers(request, message['status'], MutableHeaders(scope=message))
+            await send(message)
+
+        return await self.app(scope, receive, secured_send)
+
+
+app.add_middleware(RequestSecurity)
+# Queue bursts before authentication checks out a shared DB connection.
+app.add_middleware(BackgroundAdmission)
 app.add_middleware(ActivityAdmission)
 
 

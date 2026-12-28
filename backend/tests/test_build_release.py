@@ -226,6 +226,53 @@ def test_precheck_does_not_run_tests_or_create_package(monkeypatch):
     assert calls == ["clean", "contract", "sources"]
 
 
+def test_local_delivery_is_optional_but_missing_enrolled_check_fails(tmp_path, monkeypatch):
+    import subprocess
+
+    mod = load_build_release()
+    monkeypatch.setattr(mod, "WORKSPACE", tmp_path)
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    mod.check_local_delivery(sources=[])
+    subprocess.run(["git", "config", "--local", "junjiepr.deliveryIsolation", "true"],
+                   cwd=tmp_path, check=True)
+    with pytest.raises(RuntimeError, match="isolation is incomplete"):
+        mod.check_local_delivery(sources=[])
+
+
+def test_local_delivery_failure_stops_collection(tmp_path, monkeypatch):
+    mod = load_build_release()
+    backend, scripts = tmp_path / "backend", tmp_path / "scripts"
+    (backend / "app").mkdir(parents=True)
+    (backend / "app" / "sample.py").write_text("example", encoding="utf-8")
+    scripts.mkdir()
+    for name in mod.SCRIPT_FILES:
+        (scripts / name).write_text("example", encoding="utf-8")
+    monkeypatch.setattr(mod, "BACKEND_ROOT", backend)
+    monkeypatch.setattr(mod, "SCRIPTS_ROOT", scripts)
+
+    def reject(*, sources):
+        assert {name for _, name in sources} == {"backend/app/sample.py"} | {
+            f"scripts/{name}" for name in mod.SCRIPT_FILES
+        }
+        raise RuntimeError("local rejection")
+
+    monkeypatch.setattr(mod, "check_local_delivery", reject)
+    with pytest.raises(RuntimeError, match="local rejection"):
+        mod.release_sources()
+
+
+def test_archive_recheck_cannot_trigger_build(tmp_path, monkeypatch):
+    mod = load_build_release()
+    sample = tmp_path / "fixture.bin"
+    calls = []
+    monkeypatch.setattr(mod.sys, "argv", ["build_release.py", "--check-archive", str(sample)])
+    monkeypatch.setattr(mod, "check_local_delivery", lambda *, archive: calls.append(archive))
+    monkeypatch.setattr(mod, "ensure_clean_checkout", lambda: pytest.fail("entered build"))
+    monkeypatch.setattr(mod, "run_test_suite", lambda: pytest.fail("ran suite"))
+    mod.main()
+    assert calls == [sample]
+
+
 def test_invalid_release_contract_blocks_before_full_suite(monkeypatch):
     mod = load_build_release()
     monkeypatch.setattr(mod.sys, "argv", ["build_release.py"])

@@ -12,6 +12,7 @@ import { backPersonal, pushPersonal, syncPersonalHistory } from './personal-hist
 import { confirmHistoryExit } from './submission.js';
 import { avatarMarkup, showAvatarSettings } from './avatars.js';
 import { showAppearanceSettings } from './appearance.js';
+import { bindLanguagePicker } from '../language.js';
 
 const avatarAllowed=()=>!['HR_CIRCLE','HR_ADMIN','ADMIN'].includes(state.me?.base_role_code||state.me?.role_code)&&!state.me?.rotation_temporary;
 const openAvatarSettings=()=>{document.getElementById('appearanceBtn')?.focus({preventScroll:true});showAvatarSettings({onSaved:renderUserBadge});};
@@ -137,7 +138,7 @@ function updateIdentityMemberCount(count){
 function mobileIdentityCard(){
   const p=userIdentityParts();
   const rows=[['姓名',p.name],['工号',p.employeeNo],['角色',p.role],['景点圈',p.circle]].filter(([,v])=>v);
-  return `<section class="mobile-identity-card" aria-label="我的身份"><dl>${rows.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}<div data-identity-member-count${p.members?'':' hidden'}><dt>组员</dt><dd>${esc(p.members)}</dd></div></dl>${avatarAllowed()?'<button type="button" class="secondary" data-avatar-settings>个人外观与头像</button>':'<button type="button" class="secondary" data-appearance-settings>个人外观</button>'}</section>`;
+  return `<section class="mobile-identity-card" aria-label="我的身份"><dl>${rows.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd${k==='角色'?' data-role-label':''}>${esc(v)}</dd></div>`).join('')}<div data-identity-member-count${p.members?'':' hidden'}><dt>组员</dt><dd>${esc(p.members)}</dd></div></dl>${avatarAllowed()?'<button type="button" class="secondary" data-avatar-settings>个人外观与头像</button>':'<button type="button" class="secondary" data-appearance-settings>个人外观</button>'}</section>`;
 }
 
 const NAV_FOOTER_IDS=['password'];
@@ -381,6 +382,14 @@ function showAboutSystem(trigger){
       <h2>FZ团队工作台</h2>
       <p class="field-hint" data-about-version aria-live="polite">正在读取版本…</p>
     </div>
+    <div class="about-language" role="group" aria-labelledby="aboutLanguageTitle">
+      <span id="aboutLanguageTitle">系统语言</span>
+      <div class="about-language-options" translate="no">
+        <button type="button" lang="zh-CN" data-language="zh-CN">简体中文</button>
+        <button type="button" lang="en" data-language="en">English</button>
+      </div>
+    </div>
+    <p class="field-hint about-system-status" data-language-status role="status"></p>
     <section class="about-system-editions" aria-label="版本积累">
       <p class="about-system-edition-total" role="status"><strong data-about-edition-count>—</strong><span data-about-edition-label>个版本有记录</span></p>
       <p class="about-system-origin">从 2026 年 7 月的试点起步</p>
@@ -411,6 +420,7 @@ function showAboutSystem(trigger){
     <p class="field-hint about-system-status" data-about-status role="status" aria-live="polite"></p>
   </section>`;
   document.body.appendChild(overlay);
+  bindLanguagePicker(overlay);
   const close=overlay.querySelector('[data-about-close]');
   let saving=false,credits=null;
   const layer=bindDialogLayer(overlay,{initialFocus:close,allowClose:()=>!saving,onClose:()=>{const target=trigger?.getClientRects().length?trigger:tabs.querySelector('[data-open-more]');target?.focus({preventScroll:true});}});
@@ -428,7 +438,7 @@ function showAboutSystem(trigger){
   };
   api('/api/changelog').then(paintVersions).catch(()=>paintVersions({}));
   const names=overlay.querySelector('[data-about-maintainers]'),feedback=overlay.querySelector('[data-about-feedback]'),edit=overlay.querySelector('[data-about-edit]'),form=overlay.querySelector('[data-about-form]'),input=form.elements.maintainers,feedbackInput=form.elements.feedback,cancel=overlay.querySelector('[data-about-cancel]'),status=overlay.querySelector('[data-about-status]'),updates=overlay.querySelector('[data-about-updates]');
-  const paintCredits=()=>{names.textContent=credits.maintainers;feedback.textContent=credits.feedback||'—';edit.hidden=!credits.can_edit;};
+  const paintCredits=()=>{names.translate=feedback.translate=false;names.textContent=credits.maintainers;feedback.textContent=credits.feedback||'—';edit.hidden=!credits.can_edit;};
   api('/api/about-system').then(data=>{if(!overlay.isConnected)return;credits=data;paintCredits();}).catch(()=>{if(overlay.isConnected){names.textContent='名单读取失败，请重新打开';feedback.textContent='—';}});
   edit.onclick=()=>{if(!credits?.can_edit)return;input.value=credits.maintainers;feedbackInput.value=credits.feedback;form.hidden=false;edit.hidden=true;status.textContent='';input.focus();};
   cancel.onclick=()=>{form.hidden=true;status.textContent='';paintCredits();edit.focus();};

@@ -22,7 +22,11 @@ import argparse
 import json
 import os
 import shutil
+import socket
 import subprocess
+import tempfile
+import time
+import urllib.request
 import sys
 from pathlib import Path
 
@@ -33,6 +37,7 @@ ROOT = HERE.parent
 PYTHON = sys.executable
 ESM_VM_TESTS = {"frontend_api_errors.cjs", "self_recognition_batch_fields.cjs", "view_lifecycle.cjs"}
 BROWSER_DOMAINS = {
+    "recap": ("recap_ui.cjs", "recap_rollover.cjs"),
     "rotation": ("rotation_", "supervisor_roster_"),
     "communication": ("announcement_", "learning_", "video_"),
     "personal": ("appearance_", "avatar_", "activities_", "activity_", "monthly_", "attendance_medal", "legacy_points", "personal_"),
@@ -45,7 +50,7 @@ def collect_tests(suite: str) -> list[tuple[Path, str]]:
     if suite in {"all", "python"}:
         files.extend((path, "python") for path in sorted(HERE.glob("test_*.py")))
     for path in sorted(HERE.glob("*.cjs")):
-        kind = "browser" if path.name.endswith("_ui.cjs") or path.name == "frontend_modules.cjs" else "node"
+        kind = "browser" if path.name.endswith("_ui.cjs") or path.name in {"frontend_modules.cjs", "recap_rollover.cjs"} else "node"
         if suite in {"all", kind}:
             files.append((path, kind))
     return files
@@ -93,8 +98,48 @@ def run_command(command, on_line=print) -> int:
             raise
 
 
+def run_recap(node, names):
+    """Rollover consumes the state produced by the UI and load checks on one disposable server."""
+    passed = set()
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        port = str(candidate.getsockname()[1])
+    root = tempfile.mkdtemp(prefix="recap-fixture-")
+    try:
+        with subprocess.Popen([PYTHON, "tests/recap_fixture.py", root, port, "--stop-on-eof"],
+                              cwd=ROOT, stdin=subprocess.PIPE) as server:
+            try:
+                deadline = time.monotonic() + 90
+                while server.poll() is None and time.monotonic() < deadline:
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as response:
+                            if json.load(response).get("environment") not in {"test", "local"}:
+                                raise ValueError("unexpected recap fixture environment")
+                        break
+                    except OSError:
+                        time.sleep(.3)
+                else:
+                    raise RuntimeError("recap fixture failed to start")
+                if run_command([node, "tests/recap_ui.cjs", port, root]) == 0:
+                    passed.add("recap_ui.cjs")
+                    if (run_command([PYTHON, "tests/recap_load.py", port]) == 0
+                            and run_command([node, "tests/recap_rollover.cjs", port]) == 0):
+                        passed.add("recap_rollover.cjs")
+            finally:
+                server.stdin.close()
+                try:
+                    server.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    server.terminate()
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"recap fixture: {error}", file=sys.stderr)
+    return [(name, name in passed) for name in names]
+
+
 def run_browser_domain(node, domain, names) -> list[tuple[str, bool]]:
     print(f"\n=== browser suite: {domain} ({len(names)} fixtures) ===", flush=True)
+    if domain == "recap":
+        return run_recap(node, names)
     summaries = []
 
     def report(line, **kwargs):

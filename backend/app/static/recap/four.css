@@ -23,5 +23,5 @@
 }
 @media(max-width:640px){.steps{grid-template-columns:1fr!important;gap:6px}.steps>div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}.steps>div button{width:100%;white-space:nowrap}.steps>div:last-child{grid-column:auto!important}.paper #part0>div:first-child{display:none}.paper #part0 .guide4{font-size:12px}.paper .shiftLine{grid-template-columns:25px repeat(3,minmax(0,1fr))}.paper .shiftLine strong{grid-column:auto}.paper .shiftLine .seat:nth-child(5){grid-column:2}.quote{max-height:115px}}
 .suggestion:has([name=采用]:not(:checked)){border:1px dashed #dcab5d;background:#fffcf5}
-.suggestion:has([name=采用]:not(:checked)) .pick:first-child:after{content:'未选，不会写入';color:#975816;font-size:12px}
+.suggestion:has([name=采用]:not(:checked)) .pick:first-child:after{content:'未选，不会写入';color:#975816;font-size:12px} html[lang="en"] .suggestion:has([name=采用]:not(:checked)) .pick:first-child:after { content:"Not selected. Will not be saved."; }
 .suggestion .before{overflow-wrap:anywhere}

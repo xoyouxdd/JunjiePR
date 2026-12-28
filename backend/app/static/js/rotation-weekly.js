@@ -2,6 +2,7 @@
 const weekUI={catalog:[],doc:null,token:'',edits:new Map(),person:'',day:'',query:'',timer:null,busy:false,load:0,sort:'default',descending:false,sortDay:'',summary:false,end:null};
 const weekApi='/api/rotation-board/weeks';
 let weekScratch='';
+function weekConfirm(message){return window.confirm(window.FZLanguage?.text(message) ?? message);}
 const boardNotes={workDay:'',day:'',open:false,data:null,request:0,error:''};
 function boardDayNotes(day){
   if(boardNotes.workDay!==day)Object.assign(boardNotes,{workDay:day,day,open:false,data:null,error:'',request:boardNotes.request+1});
@@ -179,7 +180,7 @@ function weekPaste(e,table,dates){
 function weekChanged(pid,day){const edits=weekUI.edits.get(weekKey(pid,day));return !!(edits&&edits.cell.shift!==weekEntry(pid,day).shift||weekUI.changed.has(weekKey(pid,day)))}
 function weeklyLeave(){
   if(weekUI.busy)return false;
-  if(weekUI.edits.size&&!window.confirm('放弃本次未保存的周表修改？'))return false;
+  if(weekUI.edits.size&&!weekConfirm('放弃本次未保存的周表修改？'))return false;
   if(weekUI.token)void weekPost('release').catch(()=>{});
   weekUI.token='';weekUI.edits.clear();clearInterval(weekUI.timer);weekUI.load++;return true
 }
@@ -296,6 +297,6 @@ async function weekCommand(action,extra={}){
 }
 function weekVersions(){
   const w=weekUI.doc;
-  openModal(`<h3>周班表版本记录</h3>${w.history.map(h=>`<details><summary>V${h.revision} · ${esc(h.author)} · ${esc(h.time)} · ${h.changes.length} 处修改</summary>${h.changes.map(x=>`<p>${esc(x.day)} · ${esc(w.people[x.pid]?.name||x.pid)} · ${weekText(x.before)} → ${weekText(x.after)}${x.before.note!==x.after.note?' · 备注已更新':''}</p>`).join('')}${weekUI.token&&h.revision!==w.revision&&!weekUI.edits.size?`<button data-wrestore="${h.revision}">恢复此版本</button>`:''}</details>`).join('')}<button data-close>关闭</button>`,host=>host.querySelectorAll('[data-wrestore]').forEach(b=>b.onclick=()=>{if(window.confirm('恢复此版本？今天 06:30 前的修改会同步到当天，未来日期照常同步。')){closeModal();weekCommand('save',{restore:Number(b.dataset.wrestore)})}}))
+  openModal(`<h3>周班表版本记录</h3>${w.history.map(h=>`<details><summary>V${h.revision} · ${esc(h.author)} · ${esc(h.time)} · ${h.changes.length} 处修改</summary>${h.changes.map(x=>`<p>${esc(x.day)} · ${esc(w.people[x.pid]?.name||x.pid)} · ${weekText(x.before)} → ${weekText(x.after)}${x.before.note!==x.after.note?' · 备注已更新':''}</p>`).join('')}${weekUI.token&&h.revision!==w.revision&&!weekUI.edits.size?`<button data-wrestore="${h.revision}">恢复此版本</button>`:''}</details>`).join('')}<button data-close>关闭</button>`,host=>host.querySelectorAll('[data-wrestore]').forEach(b=>b.onclick=()=>{if(weekConfirm('恢复此版本？今天 06:30 前的修改会同步到当天，未来日期照常同步。')){closeModal();weekCommand('save',{restore:Number(b.dataset.wrestore)})}}))
 }
 function weeklyDailyNotes(people){const selected=people.filter(p=>p.weekly?.note||p.weekly?.mark);return selected.length?`<section class="panel"><h3>周表标记与当日备注</h3>${selected.map(p=>`<p>${esc(p.name)} · ${esc(p.cell)}　${esc(weekMark(p.weekly))}　${esc(p.weekly.note)}</p>`).join('')}</section>`:''}

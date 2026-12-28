@@ -33,17 +33,26 @@ def timed_relief_owners(eng, now):
     return owners
 
 
-def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, preview_shift=False, protected=(), timed_owners=None, now=None):
+def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, preview_shift=False, protected=(),
+           timed_owners=None, now=None, open_indexes=None):
     """Return this line's highest eligible purpose, never a reserved person twice."""
-    ix = [i for i in indexes(line, at) if not line['posts'][i].get('closeAfterRelief')]
+    if open_indexes is None:
+        open_indexes = indexes(line, at)
+    ix = [i for i in open_indexes if not line['posts'][i].get('closeAfterRelief')]
     if not ix:
         return None
     needs = []
     has_101_exit = False
+    opening = vacancy = False
     for i in ix:
         post = line['posts'][i]
+        pid = occupant(eng, post, at)
+        if not pid:
+            vacancy = True
+            if post.get('openRequest') or scheduled_opening(post):
+                opening = True
+        p = eng.P.get(pid)
         if mode101.returning(post):
-            p = eng.P.get(occupant(eng, post, at))
             if (mode101.waiting_exit(post) and p and p['state'] == 'onpost' and p['pid'] not in reserved
                     and not has_101_exit):
                 kind = 'push7' if seven_target(p) and p.get('requestedExit') != 'sick' else 'mode101_exit'
@@ -53,7 +62,6 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
                 needs.append((PRIORITY['mode101_exit'], 0, 0, 0, kind, p['pid']))
                 has_101_exit = True
             continue
-        p = eng.P.get(occupant(eng, post, at))
         if not p or p['pid'] in reserved:
             continue
         opening_crew = preview_shift and p['state'] == 'notyet' and not (p.get('manualPaused') or p.get('initialPool'))
@@ -94,10 +102,9 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
                 elif due_exit:
                     rank = PRIORITY['timed_out_due']
             needs.append((rank, due, started, position, kind, p['pid']))
-    if any((post.get('openRequest') or scheduled_opening(post)) and not occupant(eng, post, at)
-           for post in (line['posts'][i] for i in ix)):
+    if opening:
         needs.append((PRIORITY['opening'], 0, 0, 0, 'opening', None))
-    if any(not occupant(eng, line['posts'][i], at) for i in ix):
+    if vacancy:
         needs.append((PRIORITY['vacancy'], 0, 0, 0, 'vacancy', None))
     if not needs:
         available = handoff_indexes(eng, line, ix, at)
@@ -110,25 +117,49 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
 
 
 def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=None, *,
-                  now, preview_shift=False, protected=(), batch=False, timed_owners=None):
-    options = []
+                  now, preview_shift=False, protected=(), batch=False, timed_owners=None, line_demands=None):
+    best = None
+    # The candidate cannot move during this pass. Lines opening at a
+    # different time still need their own eligibility decision.
+    eligible_at = {}
+    ready = readiness(p)
+    push_cutoff = None
     for order, real in enumerate(eng.d['lines']):
         line = seats[real['id']]
-        option_at = at
-        if not batch and line.get('active') and not any(
-                not line['posts'][i].get('closeAfterRelief') for i in indexes(line, at)):
-            from app.rotation.engine import _m
-            future = [_m(x['openAt']) for x in line['posts']
-                      if scheduled_opening(x) and _m(x['openAt']) > at]
-            if future:
-                option_at = min(future)
-        if not p.get('manualRestored') and not eng.can_board(p, max(option_at, readiness(p)), now):
-            continue
-        purpose = demand(eng, line, option_at, reserved, p['pid'], seven_owners, preview_shift=preview_shift,
-                         protected=protected, timed_owners=timed_owners, now=now)
+        saved = line_demands.get(line['id']) if line_demands is not None else None
+        if saved is not None and (saved[0] != at or not saved[4].isdisjoint(reserved)):
+            saved = None
+        if saved is None:
+            option_at = at
+            open_indexes = indexes(line, at)
+            if not batch and line.get('active') and not any(
+                    not line['posts'][i].get('closeAfterRelief') for i in open_indexes):
+                from app.rotation.engine import _m
+                future = [_m(x['openAt']) for x in line['posts']
+                          if scheduled_opening(x) and _m(x['openAt']) > at]
+                if future:
+                    option_at = min(future)
+                    open_indexes = indexes(line, option_at)
+        else:
+            _, option_at, purpose, ix, _ = saved
+        if not p.get('manualRestored'):
+            arrival = max(option_at, ready)
+            if arrival not in eligible_at:
+                eligible_at[arrival] = eng.can_board(p, arrival, now)
+            if not eligible_at[arrival]:
+                continue
+        if saved is None:
+            purpose = demand(eng, line, option_at, reserved, p['pid'], seven_owners, preview_shift=preview_shift,
+                             protected=protected, timed_owners=timed_owners, now=now, open_indexes=open_indexes)
+            ix = handoff_indexes(eng, line, open_indexes, option_at, purpose['target']) if purpose else None
+            if line_demands is not None:
+                # Only an occupant of this exact line can acquire a new
+                # reservation that changes demand. Include closed and future
+                # positions as well. Keep recalculating the route and rank.
+                occupants = {post.get('occ') for post in line['posts']} - reserved
+                line_demands[line['id']] = (at, option_at, purpose, ix, occupants)
         if not purpose:
             continue
-        ix = handoff_indexes(eng, line, indexes(line, option_at), option_at, purpose['target'])
         if seven_owners:
             waiting = set()
             for i in ix:
@@ -148,15 +179,22 @@ def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=N
             if all(occupied) and any(owners and owners.get(occupied[-1], p['pid']) != p['pid']
                                      for owners in (seven_owners, timed_owners)):
                 continue
-        if (purpose['kind'] == 'push' and not late_shift(eng, p)
-                and not returning_from_break(p, option_at)
-                and option_at >= max(q['end'] for q in eng.P.values()) - eng.S.get('closeStopPush', 20)):
+        if purpose['kind'] == 'push' and not late_shift(eng, p) and not returning_from_break(p, option_at):
+            if push_cutoff is None:
+                push_cutoff = max(q['end'] for q in eng.P.values()) - eng.S.get('closeStopPush', 20)
+            if option_at >= push_cutoff:
+                continue
+        prefix = (option_at > at + EPS, purpose['priority'], purpose['due'], purpose['standingSince'],
+                  purpose['position'], round(sort_time(line) * 60))
+        # The remaining fields only decide ties. Keep the original complete
+        # tuple for the selected option, including the stable real line order.
+        if best is not None and prefix > best_prefix:
             continue
-        key = (option_at > at + EPS, purpose['priority'], purpose['due'], purpose['standingSince'], purpose['position'],
-               round(sort_time(line) * 60), following_post_times(eng, line, ix, option_at, starts, max_posts),
-               -len(ix), order)
-        options.append((key, real, purpose, option_at))
-    return min(options, key=lambda x: x[0]) if options else None
+        key = (*prefix, following_post_times(eng, line, ix, option_at, starts, max_posts), -len(ix), order)
+        if best is None or key < best[0]:
+            best_prefix = prefix
+            best = (key, real, purpose, option_at)
+    return best
 
 
 def assignment_for(p, line, purpose, at, now):

@@ -89,7 +89,7 @@ def claim(db, share, version, **values):
 
 
 @router.get('/options')
-def options(db: Session = Depends(get_db), user: V2User = Depends(member)):
+def options(db: Session = Depends(get_db), user: V2User = Depends(member), initial: bool = False):
     grants = {r.circle_id:r for r in db.query(Access).filter_by(employee_id=user.id)}
     leader = domain.current_leader_for_employee(db, user.id)
     circles = domain.circles(db)
@@ -98,7 +98,7 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(member)):
     pending = db.query(Revision).join(Share, Share.id == Revision.share_id).filter(
         Share.owner_id == user.id, Share.circle_id == home_circle,
         Share.status == 'published', Revision.status == 'pending').count() if can_publish else 0
-    return {'circles':[{'id':c.id,'name':c.name,'readable':domain.readable(db,user,c.id),
+    result = {'circles':[{'id':c.id,'name':c.name,'readable':domain.readable(db,user,c.id),
         'own':c.id==user.employee.attraction_id,'can_edit':domain.editing(user,c.id),
         'can_manage':domain.management(user,c.id),
         'access_status':grants[c.id].status if not domain.direct_read(user,c.id) and c.id in grants and grants[c.id].home_circle_id==user.employee.attraction_id else None,
@@ -108,10 +108,20 @@ def options(db: Session = Depends(get_db), user: V2User = Depends(member)):
         'pending_revisions':pending,'approvals':len(domain.approval_rows(db,user)),
         'leader':{'id':leader.id,'name':leader.name} if leader else None,
         'viewer':{'name':user.name,'employee_no':user.employee.employee_no}}
+    if initial and circles:
+        # Match the existing selector. Unreadable titles keep their locked state.
+        circle_id = next((c.id for c in circles if c.id == home_circle), circles[0].id)
+        result['initial_circle_id'] = circle_id
+        result['initial_page'] = _list_page(db, user, circle_id, 'circle', 1, '', None)
+    return result
 
 
 @router.get('')
 def listing(circle_id: int, view: str = 'circle', page: int = Query(1, ge=1), keyword: str = Query('', max_length=100), category: Category | None = None, db: Session = Depends(get_db), user: V2User = Depends(member)):
+    return _list_page(db, user, circle_id, view, page, keyword, category)
+
+
+def _list_page(db, user, circle_id, view, page, keyword, category):
     circle_or_fail(db,circle_id)
     q = db.query(Share).filter_by(circle_id=circle_id, status='published')
     if view == 'star':

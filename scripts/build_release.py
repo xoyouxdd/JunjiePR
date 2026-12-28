@@ -134,6 +134,32 @@ def source_files(path: Path, root: Path):
         raise RuntimeError(f"unsupported release source type: {path}")
 
 
+def check_local_delivery(*, sources=None, archive: Path | None = None) -> None:
+    """Run this checkout's local policy, shared by all linked Git worktrees."""
+    def local_git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=WORKSPACE, capture_output=True, check=True, encoding="utf-8"
+        ).stdout.strip()
+
+    common = Path(local_git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    policy = common / "delivery-isolation"
+    if not policy.exists():
+        # A missing installation in an enrolled repository must fail closed.
+        settings = local_git("config", "--local", "--name-only", "--list").lower().splitlines()
+        if "junjiepr.deliveryisolation" not in settings:
+            return
+    checker = policy / "guard.py"
+    hook = Path(local_git("rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push"))
+    if not checker.is_file() or hook != common / "hooks/pre-push" or not hook.is_file():
+        raise RuntimeError("Local delivery isolation is incomplete")
+    command = [sys.executable, "-B", "-I", "-X", "utf8", str(checker)]
+    if archive is not None:
+        subprocess.run([*command, "archive", str(archive.resolve(strict=True))], cwd=WORKSPACE, check=True)
+    else:
+        names = [path.relative_to(WORKSPACE).as_posix() for path, _ in sources]
+        subprocess.run([*command, "sources"], cwd=WORKSPACE, check=True, input=json.dumps(names).encode())
+
+
 def release_sources() -> list[tuple[Path, str]]:
     """Return an explicit whitelist without traversing unrelated runtime trees."""
     checked_source(BACKEND_ROOT)
@@ -153,6 +179,7 @@ def release_sources() -> list[tuple[Path, str]]:
         if not stat.S_ISREG(checked_source(path).st_mode):
             raise RuntimeError(f"deployment script must be a regular file: {path}")
         sources.append((path, f"scripts/{name}"))
+    check_local_delivery(sources=sources)
     return sources
 
 
@@ -197,8 +224,13 @@ def run_test_suite() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check-only", action="store_true", help="Validate checkout/version/docs/source whitelist without tests, packaging or deployment")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-only", action="store_true", help="Validate checkout/version/docs/source whitelist without tests, packaging or deployment")
+    mode.add_argument("--check-archive", type=Path, help="Apply local isolation to an existing archive without building or deploying")
     args = parser.parse_args()
+    if args.check_archive is not None:
+        check_local_delivery(archive=args.check_archive)
+        return
     ensure_clean_checkout()
     version = read_app_version()
     ensure_release_contract(version)
@@ -230,6 +262,7 @@ def main() -> None:
             json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
         )
         archive.writestr("RELEASE-NOTES.md", render_release_notes(version))
+    check_local_delivery(archive=temp_path)
     temp_path.replace(destination)
     digest = hashlib.sha256(destination.read_bytes()).hexdigest().upper()
     print(f"{destination.name} {digest}")

@@ -9,7 +9,7 @@ import { openOriginalUpgrade } from './deduction-event.js';
 import { deductionDateAction, openDeductionDateCorrection } from './deduction-dates.js';
 import { declarationMaterialUploader, deductionLevelLabel, esc, fmt, monthNow, portalPath } from './format.js';
 import { refreshActionBadge } from './navigation.js';
-import { app, has, state } from './state.js';
+import { app, declarationQuery, has, state } from './state.js';
 
 const declarationLevelTones={STATEMENT:0,MEMO:1,WARNING_1:2,WARNING_2:3};
 let disposeDeclarationSearch=null;
@@ -66,7 +66,7 @@ function declarationRecordCard(row,levels=[],types=[],readOnly=false){
   if(row.original_month_history)reason=`本单已在 ${row.deduction_month} 重新生效，原月份保留记录和材料。`;
   const points=Number.isFinite(row.actual_points)?(row.actual_points?'−'+row.actual_points:'0'):'—';
   const uploader=declarationMaterialUploader(row);
-  return `<article class="declaration-record ${row.upgrade_role==='result'?'declaration-upgrade-result':''}" data-declaration-record="${row.id}"><header class="declaration-record-heading"><div class="declaration-card-identity"><strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small><span class="field-hint">${esc(row.level_name)} #${row.id}</span>${declarationStatusBadge(row.business_status)}${original?'<span class="badge ok">已原单升级</span>':''}</div></header>
+  return `<article class="declaration-record ${row.upgrade_role==='result'?'declaration-upgrade-result':''}" data-declaration-record="${row.id}"><header class="declaration-record-heading"><div class="declaration-card-identity"><strong translate="no">${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small><span class="field-hint">${esc(row.level_name)} #${row.id}</span>${declarationStatusBadge(row.business_status)}${original?'<span class="badge ok">已原单升级</span>':''}</div></header>
     <div class="declaration-record-context"><time>${row.incident_on?'生效日':'事件日期'} ${esc(row.occurred_on)}</time>${row.deduction_month?`<span>绩效月份 ${esc(row.deduction_month)}</span>`:''}</div>${classification(row)}
     <p class="declaration-description">${esc(row.description)}</p>${row.handling_status?`<p class="field-hint">${esc(row.handling_status)}</p>`:''}
     ${escalation?`<p class="declaration-description"><strong>二级警告升级备注</strong> ${esc(escalation.reason)}
@@ -113,15 +113,13 @@ function declarationRecordDetails(row,levels,types,related,group){
   return `<section class="declaration-pair" data-declaration-pair="${left.id}"><div class="declaration-original">${declarationRecordCard(left,levels,types,left.id!==row.id||row.original_month_history)}</div><aside class="declaration-upgrade-side" data-declaration-side${right?' data-default-side':' hidden'}>${right}<div data-declaration-relation-view class="declaration-relation-view" aria-live="polite" hidden></div></aside></section>`;
 }
 
-async function renderDeclarationStatistics(){
+async function renderDeclarationStatistics(firstRead){
   disposeDeclarationSearch?.();
   if(!has('DECLARATION_STATS_VIEW')){app.innerHTML='<section class="panel"><div class="error">当前账号没有声明登记统计查看权限</div></section>';return;}
   const request=beginViewRequest();
   const focus=state.declarationRecordFocus;
   delete state.declarationRecordFocus;
-  const initialParams=new URLSearchParams({month:focus?.month||monthNow(),status:focus?'':'current'});
-  if(focus)initialParams.set('keyword','#'+focus.id);
-  const initial=await api('/api/declaration-statistics?'+initialParams);
+  const initial=await (firstRead??api(declarationQuery(focus,monthNow())));
   if(!request.isCurrent())return;
   const levelOptions=initial.levels.map(row=>`<option value="${row.id}">${esc(row.name)}</option>`).join('');
   const circleOptions=initial.attractions.map(row=>`<option value="${row.id}">${esc(row.name)}</option>`).join('');
@@ -214,7 +212,7 @@ async function renderDeclarationStatistics(){
     const openDetails=(detail,rows)=>{
       const group=`declaration-list-${detail.dataset.declarationCircleDetail??detail.dataset.declarationLevelDetail}`;
       detail.innerHTML=rows.length?rows.map(row=>`<details class="declaration-list-row" data-declaration-list-row="${row.id}" name="${esc(group)}">
-        <summary class="declaration-summary"><span class="declaration-summary-person"><strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small><time datetime="${esc(row.occurred_on)}">${esc(row.occurred_on)}</time></span><span class="declaration-summary-action"><span>查看内容 ›</span><span>收起内容 ⌃</span></span></summary>
+        <summary class="declaration-summary"><span class="declaration-summary-person"><strong translate="no">${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small><time datetime="${esc(row.occurred_on)}">${esc(row.occurred_on)}</time></span><span class="declaration-summary-action"><span>查看内容 ›</span><span>收起内容 ⌃</span></span></summary>
         <div class="declaration-cards declaration-list-content"></div></details>`).join(''):'<div class="empty">当前范围没有符合条件的记录</div>';
       detail.querySelectorAll('[data-declaration-list-row]').forEach((item,index)=>{
         const content=item.lastElementChild;
@@ -407,7 +405,7 @@ async function renderDeclarationStatistics(){
         const data=await api('/api/declaration-statistics?'+filters,{signal:searchController.signal});
         if(id!==searchSequence||!isCurrent())return;
         const rows=[...new Map((data.detail_records||data.records).map(row=>[row.employee_id,row])).values()];
-        choices.innerHTML=rows.length?rows.slice(0,30).map((row,index)=>`<button type="button" class="employee-search-result" role="option" aria-selected="false" data-search-result="${index}"><strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small></button>`).join(''):'<div class="employee-search-empty">当前月份及筛选条件下没有匹配记录</div>';
+        choices.innerHTML=rows.length?rows.slice(0,30).map((row,index)=>`<button type="button" class="employee-search-result" role="option" aria-selected="false" data-search-result="${index}"><strong translate="no">${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small></button>`).join(''):'<div class="employee-search-empty">当前月份及筛选条件下没有匹配记录</div>';
         choices.hidden=false;search.setAttribute('aria-expanded','true');
         searchHint.textContent=rows.length>30?`找到 ${rows.length} 名员工，显示前 30 名，请继续输入缩小范围`:`找到 ${rows.length} 名员工，可选择或直接查询`;
         choices.querySelectorAll('[data-search-result]').forEach(button=>button.onclick=()=>{const row=rows[Number(button.dataset.searchResult)];search.value=row.employee_no;closeSearch();searchHint.textContent=`已选择 ${row.employee_name} · ${row.employee_no}`;search.focus();});

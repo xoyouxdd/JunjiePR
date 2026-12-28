@@ -3,6 +3,7 @@ const different=(x,y)=>JSON.stringify(x)!==JSON.stringify(y)
 function command(before,after,date){
  const old=before.days[date], d=after.days[date]
  const cmd={epoch:before.epoch,day:date,actor:document.body.dataset.employee}
+ if(d?.restoreRequest)return {...cmd,op:'restore',...d.restoreRequest}
  if(after.date!==before.date)return {...cmd,op:'advance'}
  const sent=Object.keys(before.days).find(k=>!after.days[k]||different(before.days[k].sent11,after.days[k].sent11))
  if(sent)return {...cmd,day:sent,op:'receipt',sent:!!after.days[sent]?.sent11||!after.days[sent]}

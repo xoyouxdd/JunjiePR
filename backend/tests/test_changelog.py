@@ -170,7 +170,28 @@ def test_recap_production_entry_and_permissions(monkeypatch):
     assert not recap.enabled()
 
 
+def test_dec28_changelog_by_role(monkeypatch):
+    from app.routers import recap as recap_router
+    monkeypatch.setattr(recap_router, "environment_kind", lambda: "local")
+    use_release_history(monkeypatch, "2026.12.28.1")
+    monkeypatch.setenv("FZ_RECAP_ENABLED", "1")
+    common = "工作台语言与页面加载"
+    rotation = "轮岗排班与大屏提示"
+    recap = "每日汇报恢复"
+    warehouse = "库存更正核对"
+    for role, expected in {
+        "CM": [common], "SYSTEM_ADMIN": [common],
+        "SUPERVISOR": [common, rotation, warehouse],
+        "GSM": [common, rotation, recap, warehouse],
+        "OM": [common, recap, warehouse],
+    }.items():
+        release = visible_releases(role, set())[0]
+        assert release["current"]
+        assert [item["summary"] for item in release["items"]] == expected
+
+
 def test_changelog_filters_by_role(monkeypatch) -> None:
+    use_release_history(monkeypatch, "2026.12.26.1")
     monkeypatch.delenv("FZ_RECAP_ENABLED", raising=False)
     def dec17_summaries(releases):
         previous = next(release for release in releases if release["version"] == "2026.12.17.1")

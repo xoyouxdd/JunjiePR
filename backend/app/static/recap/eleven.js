@@ -51,7 +51,7 @@ async function receipt11(date,undo=false){
  check(f&&finalized(d)&&canSign(db,d,me),'请由该日汇总 MOD 核对定稿')
  if(!old)check(preview?.rev===d.rev&&preview.run===db.run,'请刷新预览')
  const msg=undo?'撤销本次发送确认？':date+' 定稿 V'+f.n+' 已在 Outlook 发送并检查附件？\n'+(old?'该运营日已结束，确认将立即永久清除本日定稿和明细。':'进入下一运营日后，自动清除定稿、明细、图片和微信原文。只留未结待办和次日安排。')
- if(!confirm(msg))return
+ if(!recapConfirm(msg))return
  await tx((x,current,u)=>{
  const rec=x.days[date]
  check(rec&&rec.rev===d.rev&&canSign(x,rec,u)&&finalized(rec)&&latest(rec).rev===f.rev&&sent11(d)===sent11(rec),'版本或发送状态已变化，请刷新')

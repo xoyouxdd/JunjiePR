@@ -10,10 +10,9 @@ import { gotoTab } from './navigation.js';
 import { coveredSickDisclosure, entryCard, entryRow, splitCoveredSickRecords, statusBadge } from './records.js';
 import { mountRecognitionGrid } from './recognition-grid.js';
 import { app, state } from './state.js';
-import { toast } from './toast.js';
+import { scopedErrorToast, toast } from './toast.js';
 
 async function renderEntries(){
-  const request=beginViewRequest();
   const isSupervisor=['TA_SUPERVISOR','SUPERVISOR'].includes(state.me.role_code);
   const isGsm=['GSM','TA_GSM'].includes(state.me.role_code);
   const pocOnly=['AM','OM'].includes(state.me.role_code);
@@ -26,7 +25,11 @@ async function renderEntries(){
     <div class="entry-heading"><h2>${title}</h2><button type="button" id="allHistoryBtn" class="secondary">查看全部历史</button></div>
     <p class="field-hint">${description}</p>
     <form id="entryFilter" class="entry-filter">${scopeField}<label>开始日期<input name="start_date" type="date" value="${monthStart()}"></label><label>结束日期<input name="end_date" type="date" value="${today()}"></label><label>记录类型<select name="record_type">${recordTypes}${isGsm?'<option value="all_follow_ups">全部景点圈重复违规跟进单</option>':''}</select></label><label>状态<select name="status"><option value="">全部</option><option value="confirmed">已确认</option><option value="pending">待复核 / 待经理跟进</option><option value="issued">已开具</option><option value="rejected">不通过</option><option value="pending_material">待补充材料</option><option value="material_processing">材料生成中</option><option value="material_failed">材料生成失败</option><option value="active">已生效</option><option value="covered">已覆盖</option><option value="void">已作废</option></select></label><label>员工搜索<input name="keyword" placeholder="姓名/员工号"></label><button type="submit" class="primary">查询</button></form></section><div id="entryResults"></div></div>`;
-  const form=document.getElementById('entryFilter');let currentPage=1,materialPage=1,materialStatus='',disposeGrid=null;
+  const form=document.getElementById('entryFilter');
+  const resultsHost=document.getElementById('entryResults');
+  const loadError=scopedErrorToast();
+  let displayed=null,lockedButtons=null,disposeGrid=null;
+  registerPageCleanup(loadError.clear);
   registerPageCleanup(()=>disposeGrid?.());
   const page=captureViewContext(form,{latest:false});
   const focusDeduction=record=>{
@@ -34,29 +37,56 @@ async function renderEntries(){
     form.elements.end_date.value=record.occurred_on;
     form.elements.record_type.value='deduction';
     form.elements.status.value='';
-    currentPage=1;
   };
-  const load=async(record)=>{if(!page.isCurrent())return;
+  // Keep both cursors tied to the displayed rows until the latest pair of reads succeeds.
+  const load=async(record,changes={})=>{if(!page.isCurrent())return;
     if(record)focusDeduction(record);
     const request=beginViewRequest();
-    const qs=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));qs.set('page',String(currentPage));qs.set('page_size','100');
+    const next={entryPage:1,materialPage:1,materialStatus:'',materialScope:state.pendingMaterialScope||'mine',...displayed,...changes};
+    if(!displayed||record||changes.search){
+      next.entryPage=1;
+      next.query=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));
+    }
+    const {materialScope,materialStatus}=next;
+    const qs=new URLSearchParams(next.query);
+    qs.set('page',String(next.entryPage));qs.set('page_size','100');
     if(qs.get('record_type')==='all_follow_ups'){
       qs.set('scope','all_follow_ups');
       qs.set('record_type','follow_up');
     }
-    const materialScope=state.pendingMaterialScope||'mine';
+    if(!lockedButtons){
+      lockedButtons=resultsHost.querySelectorAll('.pagination button:enabled');
+      lockedButtons.forEach(button=>button.disabled=true);
+      resultsHost.setAttribute('aria-busy','true');
+    }
     let results;
     try {
       results=await Promise.all([
         api('/api/my-entries?'+qs),
-        canCollaborate?api('/api/deductions/pending-materials?'+new URLSearchParams({scope:materialScope,page:String(materialPage),page_size:'50',status:materialStatus})):Promise.resolve({items:[]}),
+        canCollaborate?api('/api/deductions/pending-materials?'+new URLSearchParams({scope:materialScope,page:String(next.materialPage),page_size:'50',status:materialStatus})):Promise.resolve({items:[]}),
       ]);
     } catch(error) {
       if(!request.isCurrent()||error?.name==='AbortError')return;
-      throw error;
+      if(!displayed)throw error;
+      const scope=resultsHost.querySelector('[data-pending-material-scope]');
+      const status=resultsHost.querySelector('[data-pending-material-status]');
+      if(scope)scope.value=displayed.materialScope;
+      if(status)status.value=displayed.materialStatus;
+      loadError.show(error.message||'未能加载记录，已保留原页，请重试。');
+      return;
+    } finally {
+      if(request.isCurrent()){
+        lockedButtons.forEach(button=>button.disabled=false);
+        lockedButtons=null;
+        resultsHost.removeAttribute('aria-busy');
+      }
     }
     if(!request.isCurrent())return;
+    loadError.clear();
     const [data,pendingMaterials]=results;
+    const materialPage=pendingMaterials.page??next.materialPage;
+    displayed={query:next.query,entryPage:data.page,materialPage,materialScope,materialStatus};
+    if(canCollaborate)state.pendingMaterialScope=materialScope;
     const collaboration=(pendingMaterials.items||[]);
     const previousMaterials=document.querySelector('#entryResults > .entry-materials');
     const expanded=previousMaterials?.open??(materialScope==='all');
@@ -64,7 +94,7 @@ async function renderEntries(){
     const collaborationPanel=canCollaborate?`<details class="panel entry-materials" ${expanded?'open':''}>
       <summary>待补充声明材料 <span class="badge ${materialCount?'warn':''}">${materialCount} 条</span><small>${materialScope==='all'?'全部景点圈':'我的景点圈'}${materialStatus==='material_failed'?' · 生成失败':materialStatus?' · 待补充':''}</small></summary>
       <p class="field-hint">TA主管、主管、TA GSM和GSM均可协作补充；补齐并处理成功后才会正式扣分。本人提交且尚未计分的记录可作废。</p><div class="entry-material-filters"><label class="material-scope-filter">景点圈范围<select data-pending-material-scope><option value="mine" ${materialScope==='mine'?'selected':''}>我的景点圈</option><option value="all" ${materialScope==='all'?'selected':''}>全部景点圈</option></select></label><label>材料状态<select data-pending-material-status><option value="">全部待处理</option><option value="pending_material" ${materialStatus==='pending_material'?'selected':''}>待补充材料</option><option value="material_failed" ${materialStatus==='material_failed'?'selected':''}>材料生成失败</option></select></label></div>
-      ${collaboration.length?`<div class="mobile-only work-card-list">${collaboration.map(row=>{const own=Number(row.submitter_id)===Number(state.me.id);const origin=own?'<small class="material-inline-state">我提交</small>':'<small class="material-inline-state">协作补充</small>';const uploader=declarationMaterialUploader(row);const ownVoid=own?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:'';return `<article class="work-card"><div class="work-card-head"><strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small>${statusBadge(row)}</div><p>${esc(row.occurred_on)} · ${esc(row.deduction_type)}</p><p>${origin}</p>${uploader?`<p class="field-hint">${uploader}</p>`:''}<div class="work-card-actions"><button data-entry-material-retry="${row.id}" class="secondary">补充材料</button>${ownVoid}</div></article>`;}).join('')}</div><div class="desktop-only table-wrap sticky-col"><table><thead><tr><th>登记时间</th><th>员工</th><th>事件日期</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody>${collaboration.map(row=>{const own=Number(row.submitter_id)===Number(state.me.id);const origin=own?'<br><small class="material-inline-state">我提交</small>':'<br><small class="material-inline-state">协作补充</small>';const uploader=declarationMaterialUploader(row);const ownVoid=own?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:'';return `<tr><td>${esc(row.submitted_at)}</td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.occurred_on)}</td><td>${esc(row.deduction_type)} · ${esc(row.deduction_level)}${origin}<br>${esc(row.description)}${uploader?`<br><small>${uploader}</small>`:''}</td><td>${statusBadge(row)}</td><td><button data-entry-material-retry="${row.id}" class="secondary">补充材料</button>${ownVoid}</td></tr>`;}).join('')}</tbody></table></div>`:'<div class="empty">当前范围暂无待补充声明材料</div>'}<div class="pagination"><button type="button" class="secondary" data-material-prev ${materialPage<=1?'disabled':''}>上一页</button><span>第${materialPage}页，共${Number(pendingMaterials.total??collaboration.length)}条</span><button type="button" class="secondary" data-material-next ${materialPage*50>=Number(pendingMaterials.total??collaboration.length)?'disabled':''}>下一页</button></div></details>`:'';
+      ${collaboration.length?`<div class="mobile-only work-card-list">${collaboration.map(row=>{const own=Number(row.submitter_id)===Number(state.me.id);const origin=own?'<small class="material-inline-state">我提交</small>':'<small class="material-inline-state">协作补充</small>';const uploader=declarationMaterialUploader(row);const ownVoid=own?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:'';return `<article class="work-card"><div class="work-card-head"><strong translate="no">${esc(row.employee_name)}</strong><small>${esc(row.employee_no)}</small>${statusBadge(row)}</div><p>${esc(row.occurred_on)} · ${esc(row.deduction_type)}</p><p>${origin}</p>${uploader?`<p class="field-hint">${uploader}</p>`:''}<div class="work-card-actions"><button data-entry-material-retry="${row.id}" class="secondary">补充材料</button>${ownVoid}</div></article>`;}).join('')}</div><div class="desktop-only table-wrap sticky-col"><table><thead><tr><th>登记时间</th><th>员工</th><th>事件日期</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody>${collaboration.map(row=>{const own=Number(row.submitter_id)===Number(state.me.id);const origin=own?'<br><small class="material-inline-state">我提交</small>':'<br><small class="material-inline-state">协作补充</small>';const uploader=declarationMaterialUploader(row);const ownVoid=own?` <button data-entry-void="${row.id}" class="secondary">作废</button>`:'';return `<tr><td>${esc(row.submitted_at)}</td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td><td>${esc(row.occurred_on)}</td><td>${esc(row.deduction_type)} · ${esc(row.deduction_level)}${origin}<br>${esc(row.description)}${uploader?`<br><small>${uploader}</small>`:''}</td><td>${statusBadge(row)}</td><td><button data-entry-material-retry="${row.id}" class="secondary">补充材料</button>${ownVoid}</td></tr>`;}).join('')}</tbody></table></div>`:'<div class="empty">当前范围暂无待补充声明材料</div>'}<div class="pagination"><button type="button" class="secondary" data-material-prev ${materialPage<=1?'disabled':''}>上一页</button><span>第${materialPage}页，共${Number(pendingMaterials.total??collaboration.length)}条</span><button type="button" class="secondary" data-material-next ${materialPage*50>=Number(pendingMaterials.total??collaboration.length)?'disabled':''}>下一页</button></div></details>`:'';
     const {visible,covered}=splitCoveredSickRecords(data.items);
     const table=items=>`<div class="desktop-only table-wrap sticky-col" data-entry-native><table><thead><tr><th>登记时间</th><th>类别</th><th>员工</th><th>业务日期</th><th>内容</th><th>分值/天数</th><th>状态</th><th>操作</th></tr></thead><tbody>${items.map(entryRow).join('')}</tbody></table></div>`;
     const coveredContent=`<div class="mobile-only work-card-list">${covered.map(entryCard).join('')}</div>${table(covered)}`;
@@ -77,15 +107,15 @@ async function renderEntries(){
       const panel=document.getElementById('entryResults').lastElementChild;
       disposeGrid=mountRecognitionGrid(panel,visible,()=>bindEntryActions(load));
     }
-    document.querySelector('[data-pending-material-scope]')?.addEventListener('change',event=>{state.pendingMaterialScope=event.target.value;materialPage=1;load();});
-    document.querySelector('[data-pending-material-status]')?.addEventListener('change',event=>{materialStatus=event.target.value;materialPage=1;load();});
-    document.querySelector('[data-material-prev]')?.addEventListener('click',()=>{materialPage--;load();});
-    document.querySelector('[data-material-next]')?.addEventListener('click',()=>{materialPage++;load();});
-    document.getElementById('entryPrev').onclick=()=>{if(currentPage>1){currentPage--;load()}};
-    document.getElementById('entryNext').onclick=()=>{if(currentPage*data.page_size<data.total){currentPage++;load()}};
+    resultsHost.querySelector('[data-pending-material-scope]')?.addEventListener('change',event=>load(null,{materialScope:event.target.value,materialPage:1}));
+    resultsHost.querySelector('[data-pending-material-status]')?.addEventListener('change',event=>load(null,{materialStatus:event.target.value,materialPage:1}));
+    resultsHost.querySelector('[data-material-prev]')?.addEventListener('click',()=>load(null,{materialPage:materialPage-1}));
+    resultsHost.querySelector('[data-material-next]')?.addEventListener('click',()=>load(null,{materialPage:materialPage+1}));
+    document.getElementById('entryPrev').onclick=()=>load(null,{entryPage:data.page-1});
+    document.getElementById('entryNext').onclick=()=>load(null,{entryPage:data.page+1});
   };
-  form.onsubmit=e=>{e.preventDefault();currentPage=1;load()};
-  document.getElementById('allHistoryBtn').onclick=()=>{form.querySelector('[name=start_date]').value='';form.querySelector('[name=end_date]').value='';currentPage=1;load()};
+  form.onsubmit=e=>{e.preventDefault();load(null,{search:true})};
+  document.getElementById('allHistoryBtn').onclick=()=>{form.querySelector('[name=start_date]').value='';form.querySelector('[name=end_date]').value='';load(null,{search:true})};
   const focus=state.deductionEntryFocus;
   delete state.deductionEntryFocus;
   await load(focus);

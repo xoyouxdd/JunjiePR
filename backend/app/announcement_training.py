@@ -22,12 +22,17 @@ def candidates(db, scope="all", circle_id=None):
 
 def settings(db, version_id):
     config = db.get(Config, version_id)
+    trainer_ids = [t.employee_id for t in db.query(Trainer).filter_by(version_id=version_id, active=True)] if config else []
+    return training_fields(config, trainer_ids)
+
+
+def training_fields(config, trainer_ids):
     return {"training_required": bool(config), "trainer_scope": config.trainer_scope if config else "circle",
             "trainer_circle_id": config.circle_id if config else None,
-            "trainer_ids": [t.employee_id for t in db.query(Trainer).filter_by(version_id=version_id, active=True)] if config else []}
+            "trainer_ids": trainer_ids if config else []}
 
 
-def set_trainers(db, version, scope, circle_id, ids):
+def set_trainers(db, version, scope, circle_id, ids, *, notify_now=True):
     from app import announcements as domain
     if not set(ids) <= {e["id"] for e in candidates(db, scope, circle_id)}:
         raise HTTPException(400, "请选择范围内在职、账号启用且非LOA的TR")
@@ -42,22 +47,31 @@ def set_trainers(db, version, scope, circle_id, ids):
         trainer.active = id in ids
         if not trainer.active:
             end_codes(db, version.id, id)
-        elif not was_active:
+        elif not was_active and notify_now:
             domain.notify(db, id, version.announcement_id, f"training:{version.id}:{datetime.now().isoformat()}", "training", f"请跟进培训：《{version.title}》V{version.number}")
     for id in ids:
         if id not in existing:
             db.add(Trainer(version_id=version.id, employee_id=id, active=True))
-        if id not in existing:
+        if id not in existing and notify_now:
             domain.notify(db, id, version.announcement_id, f"training:{version.id}:{datetime.now().isoformat()}",
                           "training", f"请跟进培训：《{version.title}》V{version.number}")
     db.flush()
 
 
-def authorized(db, version_id, trainer_id):
-    config = db.get(Config, version_id)
-    grant = db.query(Trainer).filter_by(version_id=version_id, employee_id=trainer_id, active=True).first()
-    allowed = bool(config and grant and trainer_id in {e["id"] for e in candidates(db, config.trainer_scope, config.circle_id)})
-    return allowed
+def authorized(db, version_id, trainer_id, *, page=None):
+    if page is None:
+        config = db.get(Config, version_id)
+        grant = db.query(Trainer).filter_by(version_id=version_id, employee_id=trainer_id, active=True).first()
+    else:
+        config = page.configs.get(version_id)
+        grant = trainer_id in page.trainers.get(version_id, ())
+    if not config or not grant:
+        return False
+    key = (config.trainer_scope, config.circle_id)
+    eligible = page.eligible_trainers if page is not None else {}
+    if key not in eligible:
+        eligible[key] = {e["id"] for e in candidates(db, *key)}
+    return trainer_id in eligible[key]
 
 
 def reconcile(db):
@@ -152,8 +166,8 @@ def evidence(db, delivery, code):
     row.trainer_name, row.trainer_no, row.verified_at = trainer.name, trainer.employee_no, datetime.now()
 
 
-def receipt_fields(db, delivery_id):
-    row = db.get(Evidence, delivery_id)
+def receipt_fields(db, delivery_id, *, evidence=None):
+    row = db.get(Evidence, delivery_id) if evidence is None else evidence.get(delivery_id)
     return {"trainer_id": row.trainer_id if row else None, "trainer_name": row.trainer_name if row else "",
             "trainer_no": row.trainer_no if row else "", "training_session_id": row.code_id if row else None,
             "training_verified_at": row.verified_at if row else None}

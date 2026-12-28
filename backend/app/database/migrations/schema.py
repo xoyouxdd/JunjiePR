@@ -4,6 +4,40 @@ from __future__ import annotations
 from sqlalchemy import text
 
 
+def remove_redundant_delivery_indexes(db) -> None:
+    """Retain the unique (version, recipient) lookup and the per-person inbox.
+
+    The application filters status within a version or an employee. The old
+    status-only index can scan everyone's pending deliveries for a single
+    version. Only remove the original plain indexes on a recognized schema.
+    """
+    if db.get_bind().dialect.name != "sqlite":
+        return
+    # SQLite's legacy driver does not start a transaction for DDL. Keep
+    # both drops and the migration ledger entry under the same commit.
+    if not db.connection().connection.driver_connection.in_transaction:
+        db.execute(text("BEGIN IMMEDIATE"))
+    indexes = db.execute(text("PRAGMA main.index_list('announcement_deliveries')")).all()
+
+    def columns(name):
+        return tuple((col, desc, collation) for col, desc, collation in db.execute(text(
+            'SELECT name, "desc", coll FROM pragma_index_xinfo(:index_name, :schema_name) '
+            'WHERE "key" = 1 ORDER BY seqno'), {"index_name": name, "schema_name": "main"}))
+
+    shapes = {name: (unique, origin, columns(name))
+              for _, name, unique, origin, partial in indexes if not partial}
+    version = ("version_id", 0, "BINARY")
+    person = ("employee_id", 0, "BINARY")
+    if not any(unique and keys == (version, person) for unique, _, keys in shapes.values()):
+        return
+    if not any(keys == (person,) for _, _, keys in shapes.values()):
+        return
+    for col in ("version_id", "status"):
+        name = "ix_announcement_deliveries_" + col
+        if shapes.get(name) == (0, "c", ((col, 0, "BINARY"),)):
+            db.execute(text(f'DROP INDEX IF EXISTS main."{name}"'))
+
+
 def ensure_score_exclusion_period_type(db) -> None:
     columns = {row[1] for row in db.execute(text("PRAGMA table_info(employee_loa_periods)"))}
     if columns and "period_type" not in columns:

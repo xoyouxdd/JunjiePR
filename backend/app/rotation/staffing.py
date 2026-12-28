@@ -5,7 +5,7 @@ from app.rotation.engine import rotation_end, _m
 
 
 def warnings(eng, now, horizon=60):
-    if eng.d.get('status') != 'live' or eng.d.get('closed'):
+    if eng.d.get('status') != 'live' or F.after_park_close(eng, now):
         return []
     until = min(now + horizon, rotation_end(eng.d))
     posts = [(line, post) for line in eng.d['lines'] if line.get('active')
@@ -30,7 +30,7 @@ def warnings(eng, now, horizon=60):
     result = []
     previous = None
     for at in points:
-        if at >= rotation_end(eng.d):
+        if at >= rotation_end(eng.d) or F.after_park_close(eng, at):
             continue
         retained = [(line, post) for line, post in posts
                     if not (post.get('occ') in eng.P and eng.P[post['occ']]['state'] == 'notyet'

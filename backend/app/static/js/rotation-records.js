@@ -70,6 +70,7 @@ function detailText(item) {
     if(d.skipped_count)parts.push('跳过 '+d.skipped_count+' 人');
   }
   if(item.type==='config_save'){
+    if(d.screenTicker)parts.push(`大屏备注保留 ${d.screenTicker.minutes} 分钟，每轮滚动 ${d.screenTicker.seconds} 秒`);
     if(d.setting_keys?.length){
       const labels=Object.fromEntries(SETTING_LABELS);
       parts.push(d.setting_keys.map(key=>labels[key]||key).join('、'));

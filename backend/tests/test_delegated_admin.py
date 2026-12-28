@@ -61,6 +61,25 @@ def create(c, no, role="ADMIN", **kw):
     return c.post("/api/hr/employees", json=dict(employee_no=no, name="测试"+no, role_code=role, **kw))
 
 
+def test_delegated_stock_restores_only_the_main_warehouse(isolated):
+    app, _ = isolated
+    with TestClient(app) as hr, TestClient(app) as admin:
+        login(hr)
+        ok(create(hr, "9234100", admin_grant=dict(features=["stock"], circles=None)))
+        login(admin, "9234100", "4100")
+        ok(admin.post("/api/password", json=dict(current_password="4100", new_password="Test-4100!",
+                                                 confirm_password="Test-4100!")))
+        base = "/api/warehouse"
+        assert ok(admin.get("/api/me"))["admin_features"] == ["stock"]
+        assert ok(admin.get(base + "/bootstrap"))["permissions"]["manage_warehouse"]
+        item = ok(admin.post(base + "/items", json=dict(name="委托主仓测试", unit="箱")))["id"]
+        url = f"{base}/items/{item}"
+        ok(admin.post(url + "/archive", json=dict(employee_no="9234100")))
+        assert admin.post(url + "/restore-global?warehouse=d23", json={}).status_code == 403
+        assert ok(admin.post(url + "/restore-global", json={})) == {"restored":"global"}
+        assert admin.post(url + "/restore-global", json={}).status_code == 409
+
+
 def test_lifecycle(isolated):
     app, SessionLocal = isolated
     with TestClient(app) as root:

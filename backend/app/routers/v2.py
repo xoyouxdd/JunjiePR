@@ -51,7 +51,11 @@ from app.warehouse.transfers import router as transfer_router
 
 router = APIRouter(prefix="/api", tags=["v2"])
 
+# Keep the high-frequency rotation prefixes ahead of the general API list.
+# These routers still use the same dependency and admission chains.
 for _module in (
+    rotation_board,
+    rotation_screen,
     admin_accounts,
     archived_scores,
     activities,
@@ -74,8 +78,6 @@ for _module in (
     organization,
     recognitions,
     quarterly_efficiency,
-    rotation_board,
-    rotation_screen,
     sick_leaves,
     sick_leave_import,
     statistics,

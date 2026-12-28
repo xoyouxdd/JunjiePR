@@ -340,6 +340,22 @@ def latest_receipt_photos(db: Session, item_ids: set[int]) -> dict[int, dict]:
             for item_id, photo, transaction_id, posted_at in rows}
 
 
+def correction_history(db: Session, transaction_id: int) -> dict:
+    history = defaultdict(list)
+    for row in db.query(WarehouseMovement).join(
+        WarehouseTransaction, WarehouseMovement.transaction_id == WarehouseTransaction.id,
+    ).filter(WarehouseTransaction.related_id == transaction_id, WarehouseTransaction.kind == "correction"):
+        history[row.item_id, row.position_id].append(row)
+    return history
+
+
+def correction_state(base, related):
+    field = {"direct": "direct_quantity", "outbound": "usage_delta"}.get(base.kind, "delta")
+    return {"original_quantity": getattr(base, field),
+            "effective_quantity": getattr(base, field) + sum(getattr(row, field) for row in related),
+            "correction_version": max((row.id for row in related), default=0)}
+
+
 def transaction_data(db: Session, tx: WarehouseTransaction, *, detail: bool = True) -> dict:
     lines = tx.payload.get("lines", [])
     receipts = tx.payload.get("receipts", [])
@@ -367,6 +383,10 @@ def transaction_data(db: Session, tx: WarehouseTransaction, *, detail: bool = Tr
                               "delta": row.delta, "quantity_before": row.quantity_before, "quantity_after": row.quantity_after,
                               "usage_delta": row.usage_delta, "direct_quantity": row.direct_quantity,
                               "occurred_at": stamp(row.occurred_at)} for row in movements]
+        if tx.kind in {"inbound", "outbound"} and tx.status == "posted":
+            history = correction_history(db, tx.id)
+            for raw, view in zip(movements, data["movements"]):
+                view.update(correction_state(raw, history[raw.item_id, raw.position_id]))
     return data
 
 
@@ -831,21 +851,21 @@ def correct_transaction(db: Session, user: V2User, original: WarehouseTransactio
     base = db.query(WarehouseMovement).filter_by(transaction_id=original.id, item_id=body.item_id, position_id=body.position_id).one_or_none()
     if base is None or base.kind not in {"inbound", "outbound", "direct"}:
         raise HTTPException(404, "原单没有这项物资货位或直用记录")
-    related = db.query(WarehouseMovement).join(
-        WarehouseTransaction, WarehouseMovement.transaction_id == WarehouseTransaction.id,
-    ).filter(WarehouseTransaction.related_id == original.id, WarehouseTransaction.kind == "correction",
-             WarehouseMovement.item_id == body.item_id, WarehouseMovement.position_id == body.position_id).all()
-    if base.kind == "direct":
-        previous_quantity = base.direct_quantity + sum(row.direct_quantity for row in related)
-    elif base.kind == "outbound":
-        previous_quantity = base.usage_delta + sum(row.usage_delta for row in related)
-    else:
-        previous_quantity = base.delta + sum(row.delta for row in related)
-    change = body.quantity - previous_quantity
+    if not get_item(db, body.item_id).active:
+        raise HTTPException(409, "物资已归档，请先恢复档案再纠正原单")
+    get_item(db, body.item_id, active=True)
+    current = correction_state(base, correction_history(db, original.id)[key])
+    # Legacy position edits still carry a position version. Direct use has no
+    # position, so a missing revision can only refer to the original movement.
+    if (body.correction_version is not None or base.kind == "direct") and (
+            body.correction_version or 0) != current["correction_version"]:
+        raise HTTPException(409, "原单已被纠正，请重新查看当前有效数量再提交")
+    change = body.quantity - current["effective_quantity"]
     if change == 0:
         raise HTTPException(409, "新数量与当前有效原单数量相同")
     tx = new_transaction(db, user, "correction", now, reason=body.reason, related_id=original.id)
     if base.kind == "direct":
+        tx.payload = {"receipts": [{"item_id": body.item_id, "direct_quantity": body.quantity}]}
         add_movement(db, tx, body.item_id, None, "correction", 0, now, direct_quantity=change, usage_at=base.usage_at)
     else:
         tx.payload = {"lines": [{"item_id": body.item_id, "position_id": body.position_id, "quantity": body.quantity}]}

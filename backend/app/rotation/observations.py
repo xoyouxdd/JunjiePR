@@ -119,7 +119,8 @@ def start_capacity_worker(factory, stop):
 def sample_capacity(db, aid, eng, now):
     """Sample at observed times only. Clock gaps never create synthetic rows."""
     from app.rotation import forecast as F
-    if (eng.d['status'] != 'live' or not eng.P or now < min(p['start'] for p in eng.P.values())):
+    if (eng.d['status'] != 'live' or not eng.P or F.after_park_close(eng, now)
+            or now < min(p['start'] for p in eng.P.values())):
         return
     table = tables_for(db).RotationCapacitySample
     bucket = int(now // 5)
@@ -155,7 +156,7 @@ def sample_capacity(db, aid, eng, now):
         for pid in ready:
             p = eng.P[pid]
             assignment = p.get('assign')
-            if assignment:
+            if assignment and 'boardingPausedAt' not in p:
                 opening = assignment.get('notBefore', 0)
                 if opening <= now < F.deadline(eng, p, now, opening):
                     with_route.append(pid)

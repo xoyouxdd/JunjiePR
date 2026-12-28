@@ -64,7 +64,7 @@ let source='',wxBusy=false;
 function wxExit(){dlg.classList.remove('wechat');source='';wxBusy=false}
 function wxCancel(){
  if(wxBusy)return;
- if(($('#source')?.value.trim()||source)&&!confirm('放弃本次整理？未采用的内容不会写入汇报。'))return;
+ if(($('#source')?.value.trim()||source)&&!recapConfirm('放弃本次整理？未采用的内容不会写入汇报。'))return;
  abandon()
 }
 function wxOpen(){

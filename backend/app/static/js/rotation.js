@@ -553,7 +553,7 @@ function draftPersonMenu(pid,key,data,send){
 function dailyHold(key,hold,send){
   const change=(change,reason)=>send({action:'draft_post',post:key,change,reason});
   if(hold)return confirmBox('取消预予定岗','取消这一天的定岗安排。','确认取消',()=>change('resume'));
-  formBox('设置持续定岗','<p class="field-hint">预排人员实际到岗后生效。</p><label>定岗说明（选填）<input name="reason" maxlength="100"></label>',
+  formBox('设置持续定岗','<p class="field-hint">预排人员实际到岗后生效。</p>'+forecastHoldReasonField(),
     v=>change('hold',v.reason),{okText:'保存定岗预排'});
 }
 function dailyPoolMove(person,pool,send,returnToForm){
@@ -858,7 +858,18 @@ function bindDraft(){
   });
   const send=body=>dailySend(body);
   $app.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{
-    if(b.dataset.d==='generate')void send({action:'draft_generate'});
+    if(b.dataset.d==='generate'){
+      const {date,revision}=daily.data;
+      if(revision===0)return void send({action:'draft_generate'});
+      const rosterRevision=daily.data.roster.revision;
+      confirmBox('重新生成预排',`将按最新班表重新生成 ${esc(date)} 的预排。已手动调整的岗位、人员、闭园时间和任务安排会被覆盖。确认继续吗？`,'确认重新生成',()=>{
+        if(daily.date!==date||daily.data?.revision!==revision||daily.data?.roster?.revision!==rosterRevision){
+          toast('班表已更新，请核对后重新操作',true);
+          return;
+        }
+        return send({action:'draft_generate',confirm_regenerate:true,roster_revision:rosterRevision});
+      },{warn:true,lockWhileSubmitting:true});
+    }
     if(b.dataset.d==='discard')confirmBox('放弃预排','仅移除此日未发布预排，上传班表保留；再次打开未来日期会重新生成预排。','确认放弃',()=>send({action:'draft_discard'}));
     if(b.dataset.d==='publish')confirmBox('发布当天轮岗','将开始运行当天轮岗，未来日期不允许提前发布。','确认发布',()=>send({action:'publish'}));
   });
@@ -1286,6 +1297,13 @@ function settingsView() {
     return `<label>${label}<input name="${key}" ${isTime ? 'type="time"' : `type="number" step="1" min="${min}"`} value="${esc(value)}" required></label>`;
   };
   return `<section class="panel"><h2>轮岗参数</h2><form id="settingsForm" class="rt-form-grid">${SETTING_LABELS.map(field).join('')}<div class="rt-row"><button type="submit" class="primary">保存参数</button></div></form></section>
+    ${cfg.screenTicker && me.capabilities.can_settings ? `<section class="panel"><h2>休息室大屏 · 任务提醒</h2>
+      <p class="field-hint">只播出圈和持续定岗时手填的调度备注。保留时间从填写时算起，取消安排或回圈即停播。</p>
+      <form id="screenTickerForm" class="rt-form-grid">
+        <label>备注保留时间（分钟）<input name="minutes" type="number" min="1" max="60" step="1" required value="${esc(cfg.screenTicker.minutes)}"><small>1–60 分钟</small></label>
+        <label>每轮滚动时间（秒）<input name="seconds" type="number" min="5" max="300" step="1" required value="${esc(cfg.screenTicker.seconds)}"><small>5–300 秒，时间越长滚动越慢</small></label>
+        <div class="rt-row"><button type="submit" class="primary">保存播放设置</button></div>
+      </form></section>` : ''}
     ${lateShiftSettings(cfg.late_shifts)}
     <section class="panel"><h2>线和岗位</h2><p class="field-hint">每条线按顺序列出岗位，第一个是入口岗，最后一个是出口岗。可选：openAt 定时开岗、closeAt 定时撤岗、seven 7 点岗位顺序、standby 待命线、walk 路程分钟。</p>
       <form id="linesForm"><textarea name="lines" rows="16" class="rt-json" spellcheck="false">${esc(JSON.stringify(cfg.lines, null, 2))}</textarea><div class="rt-row"><button type="submit" class="primary">保存线和岗位</button></div></form></section>
@@ -1299,6 +1317,28 @@ function bindSettings() {
   if(me.capabilities.admin_tabs&&!me.capabilities.can_settings){
     for(const id of ['settingsForm','linesForm','lateShiftForm'])document.getElementById(id)?.closest('section')?.setAttribute('hidden','');
   }
+  const tickerForm = document.getElementById('screenTickerForm');
+  if (tickerForm) tickerForm.onsubmit = async event => {
+    event.preventDefault();
+    const button = tickerForm.querySelector('button');
+    if (button.disabled) return;
+    const {minutes,seconds} = tickerForm.elements;
+    const body = JSON.stringify({minutes:minutes.valueAsNumber, seconds:seconds.valueAsNumber});
+    button.disabled = minutes.disabled = seconds.disabled = true;
+    try {
+      const saved = await rtApi('/api/rotation-board/screen-ticker', {
+        method:'PUT', headers:{'Content-Type':'application/json'}, body,
+      });
+      if (tickerForm.isConnected) {
+        view.config.screenTicker = saved;
+        toast('大屏播放设置已保存');
+      }
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      button.disabled = minutes.disabled = seconds.disabled = false;
+    }
+  };
   const lateForm = document.getElementById('lateShiftForm');
   if (lateForm) {
     const save = async selected => {
@@ -1371,7 +1411,7 @@ function memberView() {
   const actionButton = action ? `<div class="rt-actions"><button type="button" class="primary" data-member-act="${action}" ${can && !confirmationBlocked() ? '' : 'disabled'}>${RT.pendingConfirmation ? '正在核实确认结果' : RT.submitting ? '正在提交' : action==='entry_return'?'确认知晓，重新领取':action === 'arrive' ? '确认已到休息室' : can ? '确认上岗，开始推岗' : '等待出发'}</button></div>` : '';
   const todo = `<section class="panel rt-todo"><div class="rt-todo-head"><h2>待办</h2></div>
     ${open.length ? open.map(x => `<article class="rt-notice ${esc(x.kind)}"><strong>${esc(x.title)}</strong>${x.body ? `<p>${esc(x.body)}</p>` : ''}</article>`).join('') : '<p class="field-hint">当前没有轮岗待办。</p>'}
-    ${action === 'depart' ? `<div class="rt-route">${assignmentDescription(assignment)}${p.task?workflowComparison(p):''}${p.task?`<p>${taskTime(p.task.allowedAt)} 可出发 · ${taskTime(p.task.deadlineAt)} 前确认</p>${n<p.task.allowedAt?`<p>餐休剩 ${Math.max(0,Math.ceil((p.readyAt??n)-n))} 分钟 · 距允许出发 ${Math.max(0,Math.ceil(p.task.allowedAt-n))} 分钟</p>`:''}`:''}</div>` : ''}${actionButton}${routeReview}
+    ${action === 'depart' ? `<div class="rt-route">${assignmentDescription(assignment)}${p.task?workflowComparison(p):''}${p.task?`<p>${taskTime(p.task.allowedAt)} 可出发 · ${p.task.deadlineAt===null?'闭园后不计超时':taskTime(p.task.deadlineAt)+' 前确认'}</p>${n<p.task.allowedAt?`<p>餐休剩 ${Math.max(0,Math.ceil((p.readyAt??n)-n))} 分钟 · 距允许出发 ${Math.max(0,Math.ceil(p.task.allowedAt-n))} 分钟</p>`:''}`:''}</div>` : ''}${actionButton}${routeReview}
     ${done.length ? `<details><summary>已完成 ${done.length} 项</summary>${done.map(x => `<p class="rt-notice-done">${esc(x.updated_at || '')} ${esc(x.title)}</p>`).join('')}</details>` : ''}</section>`;
   if (!p) return `${todo}<section class="panel rt-empty"><h2>今天没有你的轮岗</h2><p>名单发布后这里会显示你的状态和所在线。</p></section>`;
   const state = poolState(p, n);

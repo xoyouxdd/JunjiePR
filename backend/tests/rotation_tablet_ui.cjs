@@ -235,7 +235,8 @@ async function main(){
     const minPostHeight=width>=1600&&height>=900&&width>height?38:width>=900&&width>height?40:49;
     assert(postSizes.every(([w,h])=>Math.abs(w-postSizes[0][0])<1&&h>=minPostHeight),
       `${width}: post cards should keep their column width and minimum height`);
-    assert.equal(postSizes[0][1],minPostHeight,`${width}: post cards have the compact height`);
+    assert(postSizes.every(([,h])=>Math.abs(h-postSizes[0][1])<1),
+      `${width}: marked, scheduled, inactive and ordinary posts must all have equal heights`);
     const longPostMarks=longPost.locator('.rt-screen-slot-marks .rt-badge');
     assert.equal(await longPostMarks.count(),5);
     assert(await longPostMarks.evaluateAll(items=>items.every(el=>{
@@ -583,6 +584,13 @@ async function main(){
     assert.equal(await pool('checkin').count(),0);
     const emptyHeight=(await pool('pending').boundingBox()).height;
     assert(emptyHeight<=48,`${width}: empty region must stay within one compact row`);
+    // Once the extra text and badges disappear, release the previous measured height.
+    single.day.lines=single.day.lines.map(line=>({...line,active:true,
+      posts:line.posts.map((post,i)=>({key:post.key,name:'岗'+i,open:true,opened:true,occ:null}))}));
+    await showScenario(single);
+    const compact=await page.locator('.rt-lines .rt-post').evaluateAll(rows=>rows.map(row=>row.offsetHeight));
+    assert.equal(compact.length,48);
+    assert(compact.every(h=>h===minPostHeight),`${width}: ordinary posts return to ${minPostHeight}px`);
     single.day=null;
     await showScenario(single);
     assert.match(await page.locator('#rtApp').innerText(),/没有开始/);

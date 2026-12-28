@@ -16,8 +16,12 @@ NOTICE_TEXT = "本视频仅供授权人员内部学习。未经许可，请勿�
 _CURRENT_CIRCLE = object()
 
 
-def scope_ids(db, user):
-    circles = {r.id for r in db.query(Attraction).filter(Attraction.active.is_(True), Attraction.employee_circle.is_(True))}
+def active_circles(db):
+    return {r.id for r in db.query(Attraction.id).filter_by(active=True, employee_circle=True)}
+
+
+def scope_ids(db, user, *, active=None):
+    circles = active_circles(db) if active is None else active
     if senior(user):
         return circles
     return circles & {user.employee.attraction_id}
@@ -31,10 +35,10 @@ def administrator(user):
     return user.has_role('SYSTEM_ADMIN') or 'SYSTEM_ADMIN' in user.permissions
 
 
-def audience_options(db, user, local_id=_CURRENT_CIRCLE):
+def audience_options(db, user, local_id=_CURRENT_CIRCLE, *, active=None):
     allowed = set(AUDIENCE_LABELS) if senior(user) else {'local_tr'} if user.role_codes & LEAD_ROLES else set()
     local_id = user.employee.attraction_id if local_id is _CURRENT_CIRCLE else local_id
-    if local_id not in {r.id for r in db.query(Attraction).filter_by(active=True, employee_circle=True)}:
+    if local_id not in (active_circles(db) if active is None else active):
         allowed -= {'local_tr', 'local_lead', 'local_all'}
     return [{'code': code, 'label': label} for code, label in AUDIENCE_LABELS.items() if code in allowed]
 
@@ -50,9 +54,13 @@ def audience_tier(user):
 
 def policy_data(db, video):
     row = db.get(VideoAudiencePolicy, video.id)
+    return policy_values(video, row, lambda key: db.get(Attraction, key))
+
+
+def policy_values(video, row, circle_by_id):
     result = {'codes': json.loads(row.codes), 'local_attraction_id': row.local_attraction_id,
               'revision': row.revision} if row else {'codes':['local_tr'], 'local_attraction_id':video.attraction_id, 'revision':0}
-    circle = db.get(Attraction,result['local_attraction_id'])
+    circle = circle_by_id(result['local_attraction_id'])
     result['local_circle_name'] = circle.name if circle else ''
     return result
 
@@ -67,20 +75,20 @@ def validate_audience(db, user, codes, local_id=_CURRENT_CIRCLE):
     return [code for code in AUDIENCE_LABELS if code in codes]
 
 
-def audience_circles(db, local_id, codes):
+def audience_circles(db, local_id, codes, *, active=None):
     if any(not code.startswith('local_') for code in codes):
-        return {r.id for r in db.query(Attraction).filter_by(active=True, employee_circle=True)}
+        return active_circles(db) if active is None else active
     return {local_id}
 
 
-def recipient_condition(db, user):
+def recipient_condition(db, user, *, active=None):
     tier = audience_tier(user)
     # Everyone scopes include CM and other valid identities, without broadening TR.
-    active_circles = {r.id for r in db.query(Attraction).filter_by(active=True, employee_circle=True)}
+    active = active_circles(db) if active is None else active
     allowed = or_(VideoAudiencePolicy.codes.contains('"all_people"', autoescape=True),
                   and_(VideoAudiencePolicy.codes.contains('"local_all"', autoescape=True),
                        VideoAudiencePolicy.local_attraction_id == user.employee.attraction_id,
-                       user.employee.attraction_id in active_circles))
+                       user.employee.attraction_id in active))
     if tier:
         global_code = 'all_'+tier if tier in {'tr','lead','gsm'} else tier
         allowed = or_(allowed, VideoAudiencePolicy.codes.contains('"'+global_code+'"', autoescape=True))
@@ -105,12 +113,12 @@ def video_targets(db, video):
     return ids or {video.attraction_id}
 
 
-def upload_scope_ids(db, user):
-    return scope_ids(db, user) if senior(user) or user.role_codes & LEAD_ROLES else set()
+def upload_scope_ids(db, user, *, active=None):
+    return scope_ids(db, user, active=active) if senior(user) or user.role_codes & LEAD_ROLES else set()
 
 
-def can_upload(db, user):
-    return bool(upload_scope_ids(db, user))
+def can_upload(db, user, *, active=None):
+    return bool(upload_scope_ids(db, user, active=active))
 
 
 def require_upload(db, user, attraction_id):
@@ -122,37 +130,42 @@ def require_upload_targets(db, user, ids):
         raise HTTPException(403, "没有在该景点上传视频的权限")
 
 
-def can_manage(db, user, video):
-    return can_upload(db, user) and (administrator(user) or video.owner_id == user.id)
+def can_manage(db, user, video, *, active=None):
+    return can_upload(db, user, active=active) and (administrator(user) or video.owner_id == user.id)
 
 
 def can_delete(user, video):
     return video.status == 'withdrawn' and (administrator(user) or video.owner_id == user.id)
 
 
-def can_edit_audience(db, user, video):
-    return can_upload(db, user) and (administrator(user) or video.owner_id == user.id)
+def can_edit_audience(db, user, video, *, active=None):
+    return can_upload(db, user, active=active) and (administrator(user) or video.owner_id == user.id)
 
 
-def publisher_circle(db, user, video):
-    employee = db.get(Employee,video.owner_id) if administrator(user) else user.employee
+def publisher_circle(db, user, video, *, owners=None):
+    employee = user.employee
+    if administrator(user):
+        employee = db.get(Employee, video.owner_id) if owners is None else owners.get(video.owner_id)
     return employee.attraction_id if employee else None
 
 
 def publish_block_reason(db, user, video):
     if not can_manage(db,user,video):
         return '当前没有发布该视频的权限'
-    if not db.get(VideoAudiencePolicy,video.id):
+    policy = policy_data(db, video) if db.get(VideoAudiencePolicy, video.id) else None
+    return policy_block_reason(db, user, policy, publisher_circle(db, user, video))
+
+
+def policy_block_reason(db, user, policy, local_id, *, active=None):
+    if policy is None:
         return '请先保存观看范围，再发布'
-    policy=policy_data(db,video)
-    local_id=publisher_circle(db,user,video)
-    allowed={r['code'] for r in audience_options(db,user,local_id)}
+    allowed={r['code'] for r in audience_options(db,user,local_id,active=active)}
     if not policy['codes'] or not set(policy['codes']) <= allowed:
         return '观看范围超出现有发布权限，请先调整观看范围'
     if any(c.startswith('local_') for c in policy['codes']) and policy['local_attraction_id'] != local_id:
         return '发布者所属圈已变化，请先调整观看范围'
-    targets=audience_circles(db,policy['local_attraction_id'],policy['codes'])
-    if not targets or not targets <= upload_scope_ids(db,user):
+    targets=audience_circles(db,policy['local_attraction_id'],policy['codes'],active=active)
+    if not targets or not targets <= upload_scope_ids(db,user,active=active):
         return '发布景点范围已变化，请先调整观看范围'
     return ''
 

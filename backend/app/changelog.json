@@ -1,4 +1,10 @@
 [
+  {"version": "2026.12.28.1", "date": "2026-12-28", "status": "candidate", "items": [
+    {"summary": "工作台语言与页面加载", "detail": "支持切换中文和英文。工作台按需加载各功能，记录列表分批读取。", "audiences": ["all"]},
+    {"summary": "轮岗排班与大屏提示", "detail": "更新初始岗位安排。修改周班表时保留日表中未涉及的人工调整。轮岗大屏可显示调度人员填写的限时提示。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "每日汇报恢复", "detail": "可从已定稿的汇报恢复内容，继续核对两个区域的记录。", "audiences": ["TA_GSM", "GSM", "AM", "OM"], "feature": "recap"},
+    {"summary": "库存更正核对", "detail": "更正库存时按所选原始单据明细核对，支持核查直接领用记录。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM", "AM", "OM", "TALEAD", "LEAD"]}
+  ]},
   {"version": "2026.12.26.1", "date": "2026-12-26", "status": "candidate", "items": [
     {"summary": "撤岗后确认到达再计时", "detail": "撤岗后需要休息的人员先进入待确认休息区，到达休息室并确认后开始计时。撤岗本身不计入推 7 点完成次数。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
     {"summary": "每日班表刷新与多人预排", "detail": "减少查看未来班表时的整页刷新，分批加载预排设置和线路。预排放弃重建后，旧页面保存时会提示冲突并重新读取最新安排。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}

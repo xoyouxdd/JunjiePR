@@ -229,6 +229,7 @@ def test_index_repair_precedes_appended_employment_history_step() -> None:
         ("2026-12-score-exclusion-period-type", "ensure_score_exclusion_period_type"),
         ("2026-12-separate-sta-periods", "separate_sta_periods"),
         ("2026-12-reclassified-upgrade-claim-release", "release_reclassified_upgrade_claims"),
+        ("2026-12-announcement-delivery-indexes", "remove_redundant_delivery_indexes"),
     ]
     assert SCHEMA_MIGRATION_STEPS.count(repair) == 1
     assert SCHEMA_MIGRATION_STEPS.count(employment) == 1

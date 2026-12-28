@@ -142,6 +142,10 @@ def test_manual_away_notice_uses_marker_after_relief_and_closes_on_return(today)
         login(relief, '9710000')
         ok(screen.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
         mark = {'action': 'away', 'pid': '9710020', 'reason': '  临时支援 <A区>  '}
+        def messages():
+            return ok(screen.get('/api/rotation-screen/state'))['screenTicker']['items']
+
+        assert messages() == []
         person = ok(leaving.get(board + '/me'))['person']
         context = {'date': date.today().isoformat(), 'state': person['state'],
                    'readyAt': person.get('readyAt'), 'sequence': person.get('confirmationSequence', 0),
@@ -150,7 +154,11 @@ def test_manual_away_notice_uses_marker_after_relief_and_closes_on_return(today)
             **context, 'date': '2000-01-01'}}).status_code == 409
         assert tr.post(board + '/act', json={**mark, 'reason': '长' * 501}).status_code == 400
         assert relief.post(board + '/act', json=mark).status_code == 403
+        assert messages() == []
         ok(tr.post(board + '/act', json={**mark, 'person_context': context}))
+        [waiting] = messages()
+        assert (waiting['label'], waiting['text'], waiting['author']) == ('待接替出圈', '临时支援 <A区>', '正式模拟TR0')
+        assert 'screenTicker' not in ok(relief.get(board + '/board'))
         assert tr.post(board + '/act', json={**mark, 'person_context': context}).status_code == 409
         pending = ok(leaving.get(board + '/me'))
         assert pending['person']['state'] == 'onpost'
@@ -171,6 +179,7 @@ def test_manual_away_notice_uses_marker_after_relief_and_closes_on_return(today)
         assert ok(relief.get(board + '/me'))['person']['assign']['target'] == mark['pid']
         ok(tr.post(board + '/act', json=cancel))
         still_onpost = ok(leaving.get(board + '/me'))['person']
+        assert messages() == []
         for key in ('state', 'line', 'postIndex', 'lineStart', 'continuousStart', 'confirmationSequence'):
             assert still_onpost.get(key) == person.get(key)
         assert still_onpost.get('requestedExit') is None
@@ -187,6 +196,7 @@ def test_manual_away_notice_uses_marker_after_relief_and_closes_on_return(today)
         ok(tr.post(board + '/act', json={**mark, 'person_context': context}))
         assert board_person()['pendingAwayRequest'] != cancel['expected_request']
         assert tr.post(board + '/act', json=cancel).status_code == 409
+        [waiting] = messages()
 
         replacement = ok(relief.get(board + '/me'))['person']
         ok(relief.post(board + '/me/act', json={
@@ -198,6 +208,7 @@ def test_manual_away_notice_uses_marker_after_relief_and_closes_on_return(today)
         message = '正式模拟TR0将你推出圈：临时支援 <A区>'
         assert out['person']['state'] == 'away'
         assert out['person']['awayNotice'] == message
+        assert messages() == [{**waiting, 'label': '已出圈'}]
         notice = next(n for n in out['notices'] if n['kind'] == 'reenter' and n['status'] == 'open')
         assert notice['body'] == message
         shared = next(p for p in ok(relief.get(board + '/board'))['day']['persons'] if p['pid'] == '9710020')
@@ -210,14 +221,18 @@ def test_manual_away_notice_uses_marker_after_relief_and_closes_on_return(today)
         }))
         returned = ok(leaving.get(board + '/me'))
         assert 'awayNotice' not in returned['person']
+        assert messages() == []
         assert next(n for n in returned['notices'] if n['id'] == notice['id'])['status'] == 'done'
 
         ok(tr.post(board + '/act', json={'action': 'away', 'pid': '9710020'}))
         assert ok(leaving.get(board + '/me'))['person']['awayNotice'] == '正式模拟TR0将你推出圈'
+        assert messages() == []
         ok(tr.post(board + '/act', json={
             'action': 'pool', 'pid': '9710020', 'pool': 'away', 'reason': '现场培训',
         }))
         assert ok(leaving.get(board + '/me'))['person']['awayNotice'] == '正式模拟TR0将你推出圈：现场培训'
+        [moved] = messages()
+        assert (moved['label'], moved['text']) == ('已出圈', '现场培训')
 
 
 @pytest.mark.parametrize('legacy', [False, True])
@@ -747,7 +762,7 @@ def test_overnight_personal_confirmation_receipt_uses_workday_not_calendar_date(
         with S.transaction(db):
             row = S.day_row(db, today, date.today().isoformat())
             state = S.day_state(row)
-            state.update(date=previous, lastTick=1450)
+            state.update(date=previous, lastTick=1450, closeAt='00:30')
             for p in state['persons'].values():
                 p['end'] = 1600
             state['persons']['9710000'].update(state='rest', readyAt=1450, timeoutAt=1453, assign=None)
@@ -762,6 +777,15 @@ def test_overnight_personal_confirmation_receipt_uses_workday_not_calendar_date(
         assert data['clock']['date'] == previous
         p = data['person']
         assert p['task']['deadlineAt'] == 1451
+        # The same workday still accepts a handoff once the park closes.
+        with SessionLocal() as db, S.transaction(db):
+            db.info['rotation_formal'] = True
+            row = S.day_row(db, today, previous)
+            state = S.day_state(row)
+            state['closeAt'] = '00:10'
+            S.advance(db, S.load_config(db, today), row, state, 1450)
+        p = ok(cm.get('/api/rotation-board/me'))['person']
+        assert p['canDepart'] and p['task']['deadlineAt'] is None
         result = ok(cm.post('/api/rotation-board/me/act', json={
             'action': 'depart', 'expected_line': p['assign']['line'],
             'confirmation_token': p['confirmationTokens']['depart']}))

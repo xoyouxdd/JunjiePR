@@ -5,7 +5,7 @@ import { recognitionEntryActions, sameDayDuplicateBadge, statusBadge } from './r
 import { loadUiLibrary } from './ui-libraries.js';
 
 function recognitionDetail(row){
-  return `<div class="recognition-inline-detail"><p><strong>${esc(row.recognition_type)} · ${esc(row.recognizer_name)}</strong>${sameDayDuplicateBadge(row)}</p><p>${esc(row.content)}</p>${recognitionScoreNote(row)}${row.review_note?`<p>复核说明：${esc(row.review_note)}</p>`:''}<p class="field-hint">提交时间：${esc(row.submitted_at)}</p>${attachmentControl(row.image_url,'查看认可图片',row.image_preview_kind)}</div>`;
+  return `<div class="recognition-inline-detail"><p><strong>${esc(row.recognition_type)} · ${esc(row.recognizer_name)}</strong>${sameDayDuplicateBadge(row)}</p><p translate="no">${esc(row.content)}</p>${recognitionScoreNote(row)}${row.review_note?`<p>复核说明：${esc(row.review_note)}</p>`:''}<p class="field-hint">提交时间：${esc(row.submitted_at)}</p>${attachmentControl(row.image_url,'查看认可图片',row.image_preview_kind)}</div>`;
 }
 
 function mountRecognitionGrid(panel,rows,onActions){

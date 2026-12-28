@@ -92,13 +92,18 @@ with TestClient(app) as client:
         wb.active.append(['9100009', '仅病假标记测试', '2026-10-06', '病假', ''])
     if os.environ.get('ROTATION_EARLY_POST_FIXTURE') == '1':
         wb.active.append(['9100008', '早班测试', '2026-10-06', '07:00-16:00', ''])
-    buf = BytesIO()
-    wb.save(buf)
-    files = {'file': ('回归班表.xlsx', buf.getvalue(), 'application/octet-stream')}
-    upload = f'{BOARD}/roster/upload'
-    preview = ok(client.post(upload, files=files, data={'scope': 'week', 'preview': 'true'}))
-    ok(client.post(upload, files=files, data={'scope': 'week', 'expected_digest': preview['digest'],
-                                             'confirm_exceptions': 'true'}))
+    def upload_roster(workbook):
+        buf = BytesIO()
+        workbook.save(buf)
+        files = {'file': ('回归班表.xlsx', buf.getvalue(), 'application/octet-stream')}
+        upload = f'{BOARD}/roster/upload'
+        preview = ok(client.post(upload, files=files, data={'scope': 'week', 'preview': 'true'}))
+        ok(client.post(upload, files=files, data={'scope': 'week', 'expected_digest': preview['digest'],
+                                                 'confirm_exceptions': 'true'}))
+
+    upload_roster(wb)
+    if os.environ.get('ROTATION_REUPLOAD_FIXTURE') == '1':
+        wb.save(Path(sys.argv[1]) / 'reupload.xlsx')
     edit_daily(client, '2026-10-04', 'draft_generate')
     edit_daily(client, '2026-10-04', 'publish')
     ok(client.post(CLOCK, json={'action': 'set', 'date': '2026-10-04', 'time': '07:30'}))
@@ -106,6 +111,20 @@ with TestClient(app) as client:
     if os.environ.get('ROTATION_FORECAST_FIXTURE') != '1':
         ok(client.post(CLOCK, json={'action': 'set', 'date': '2026-10-05', 'time': '03:30'}))
         ok(client.get(f'{BOARD}/board'))
+    if os.environ.get('ROTATION_INITIAL_POSTS_FIXTURE') == '1':
+        ok(client.post(CLOCK, json={'action': 'set', 'date': '2026-12-28', 'time': '00:30'}))
+        ok(client.put(f'{BOARD}/config', json={'lines': S.E.DEFAULT_LINES}))
+        week = Workbook()
+        week.active.append(['工号', '姓名', '日期', '班次', '备注'])
+        for day in ('2026-12-28', '2026-12-29'):
+            for i in range(41):
+                shift = '07:00-15:30' if i < 3 else '07:15-13:45' if i < 23 else '07:15-16:00'
+                if day == '2026-12-28' and i == 40:
+                    shift = '18:45-02:30'
+                week.active.append([str(9500000+i), f'示例{i+1:02}', day, shift, ''])
+        upload_roster(week)
+        edit_daily(client, '2026-12-28', 'draft_generate')
+        edit_daily(client, '2026-12-29', 'draft_generate')
 
 import uvicorn
 uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='warning')

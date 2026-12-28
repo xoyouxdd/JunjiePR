@@ -1,3 +1,5 @@
+import { uiText } from '../language.js';
+
 // Keep the original combinations stable for existing device-local history.
 const openings=[
 '今天辛苦了。','谢谢你认真走过今天。','忙碌的时候，也别忘了照顾自己。','每一次耐心，都值得被看见。','你不必事事完美。','慢一点，也是一种前进。','平凡的一天，也有值得珍惜的瞬间。','认真做好眼前的小事，已经很了不起。','感谢你带来的善意。','你付出的努力，不必急着得到答案。',
@@ -245,7 +247,7 @@ function bindScratchCard(canvas,caption,reveal,beforeScratch){
     if(mask){ctx.drawImage(mask,0,0,width,height);return;}
     const gradient=ctx.createLinearGradient(0,0,width,height);gradient.addColorStop(0,'#eee6cd');gradient.addColorStop(.5,'#ddd5ba');gradient.addColorStop(1,'#f2ead3');ctx.fillStyle=gradient;ctx.fillRect(0,0,width,height);
     ctx.strokeStyle='#ae9b6a55';ctx.lineWidth=1;for(let x=-height;x<width;x+=14){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x+height,height);ctx.stroke();}
-    ctx.fillStyle='#5c6049';ctx.font='500 13px system-ui';ctx.textAlign='center';ctx.fillText('轻轻刮开',width/2,height/2-2);ctx.font='11px system-ui';ctx.fillText(caption,width/2,height/2+19);
+    ctx.fillStyle='#5c6049';ctx.font='500 13px system-ui';ctx.textAlign='center';ctx.fillText(uiText('轻轻刮开'),width/2,height/2-2);ctx.font='11px system-ui';ctx.fillText(uiText(caption),width/2,height/2+19);
   }
   function reset(){
     canvas.hidden=false;
@@ -259,7 +261,9 @@ function bindScratchCard(canvas,caption,reveal,beforeScratch){
   function end(){if(!drawing)return;drawing=false;last=null;if(!ctx||!canvas.width||!canvas.height)return;const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;let blank=0,count=0;for(let i=3;i<pixels.length;i+=64){count++;if(pixels[i]<64)blank++;}if(count&&blank/count>.32)reveal();}
   canvas.addEventListener('pointerdown',start);canvas.addEventListener('pointermove',scratch);canvas.addEventListener('pointerup',end);canvas.addEventListener('pointercancel',end);
   const observer=new ResizeObserver(()=>draw());observer.observe(canvas);
-  return {draw,reset,dispose(){disposed=true;observer.disconnect();canvas.removeEventListener('pointerdown',start);canvas.removeEventListener('pointermove',scratch);canvas.removeEventListener('pointerup',end);canvas.removeEventListener('pointercancel',end);}};
+  const redrawCaption=()=>{if(!hasScratches)draw(true);};
+  document.addEventListener('fz-language-change',redrawCaption);
+  return {draw,reset,dispose(){disposed=true;observer.disconnect();document.removeEventListener('fz-language-change',redrawCaption);canvas.removeEventListener('pointerdown',start);canvas.removeEventListener('pointermove',scratch);canvas.removeEventListener('pointerup',end);canvas.removeEventListener('pointercancel',end);}};
 }
 function mountDailyWish(host,userId,{integrated=false}={}){
   if(!host)return ()=>{};

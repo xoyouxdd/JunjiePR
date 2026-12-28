@@ -2,6 +2,11 @@
 import { esc } from './format.js';
 import { navIcon } from './navigation.js';
 
+const announcementLevel={1:'阅读',2:'确认',3:'签字'};
+const announcementStatus={pending:'待查收',completed:'已查收',suspended:'暂缓',exited:'退出范围',superseded:'已替换',withdrawn:'已撤回',expired:'已过期'};
+const announcementDate=value=>String(value||'—').replace('T',' ').slice(0,19);
+export { announcementLevel, announcementStatus, announcementDate };
+
 const personalViews=[['pending','待查收'],['history','已查收'],['favorites','收藏'],['messages','消息']];
 const compactCount=value=>Number(value)>99?'99+':String(Number(value)||0);
 

@@ -48,6 +48,9 @@ def rotation(monkeypatch):
     factory = sessionmaker(bind=engine, autoflush=False)
     monkeypatch.setattr(S, "RUNTIME", S.Runtime())
     monkeypatch.setattr(S, "SessionLocal", factory)
+    # The formal ticker uses the dedicated pool. Both paths must see this
+    # fixture's own SQLite file, including overnight switch and retry tests.
+    monkeypatch.setattr(S, "RotationSession", factory)
     with factory() as db:
         attraction = v2_models.Attraction(name="热力追踪")
         db.add(attraction)
@@ -591,6 +594,196 @@ def test_quiet_ticker_retains_cursor_without_notifying_every_second(rotation):
     assert S.RUNTIME.version == version_before
 
 
+def test_stalled_formal_tick_reloads_time_before_first_write(formal_rotation, monkeypatch):
+    """Simulate a bulk writer. Only a private, unflushed clock sample may retry."""
+    from app.activity_priority import clock_write_pending, rotation_action_pending
+    rotation = formal_rotation
+    live(rotation)
+    with rotation.factory() as db:
+        day = S.day_row(db, rotation.attraction_id, DAY)
+        old_version = day.version
+        S.set_sim_clock(S.load_config(db, rotation.attraction_id), DAY, 241, paused=True)
+        db.commit()
+    old_signal = rotation.runtime.version
+    retries = []
+    reserve = S._reserve_clock_write
+
+    with rotation.factory() as writer:
+        writer.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+        def stalled(db, deadline):
+            conn = db.connection()
+            initial = conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+            assert clock_write_pending() and not rotation_action_pending()
+            try:
+                reserve(db, deadline)
+            except S._RefreshClock:
+                assert not retries
+                retries.append(True)
+                assert not conn.connection.driver_connection.in_transaction
+                assert S.day_row(writer, rotation.attraction_id, DAY).version == old_version
+                S.set_sim_clock(S.load_config(writer, rotation.attraction_id), DAY, 242, paused=True)
+                writer.commit()
+                raise
+            finally:
+                assert conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == initial
+
+        monkeypatch.setattr(S, "_reserve_clock_write", stalled)
+        S.tick_attraction(rotation.attraction_id, formal=True)
+
+    assert retries == [True]
+    assert rotation.runtime.version == old_signal
+    assert not clock_write_pending() and not rotation_action_pending()
+    with rotation.factory() as db:
+        row = S.day_row(db, rotation.attraction_id, DAY)
+        assert row.version == old_version + 1
+        assert json.loads(row.state_json)["lastTick"] == 242
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_formal_batch_core_insert_claims_priority_before_sql_and_releases(formal_rotation, monkeypatch, rollback):
+    from sqlalchemy import event
+    from app.activity_priority import rotation_action_pending
+    from app.rotation import forecast_service
+
+    def run_batch(eng, *args):
+        eng.h.log("batch_test", "system", None, None, None, {})
+        return 1
+
+    monkeypatch.setattr(F, "run_batch", run_batch)
+    rotation = formal_rotation
+    observed = []
+    with rotation.factory() as db:
+        table = namespace.FORMAL_TABLES.RotationEvent
+        hooks = S.DbHooks(db, rotation.attraction_id, DAY)
+        eng = S.E.Engine({"ruleVersion": 2, "persons": {}}, {}, hooks)
+
+        def inspect_insert(conn, cursor, statement, *args):
+            if statement.startswith("INSERT INTO " + table.__table__.name):
+                observed.append(rotation_action_pending())
+
+        try:
+            with S._prioritize_tick_writes(db), S.transaction(db):
+                assert not rotation_action_pending() and not db.new and not db.dirty
+                event.listen(db.connection(), "before_cursor_execute", inspect_insert)
+                assert forecast_service.apply_batch(eng, 420, 420, []) == 1
+                assert observed == [True] and rotation_action_pending()
+                if rollback:
+                    raise InterruptedError
+        except InterruptedError:
+            assert rollback
+        assert "rotation_batch_priority" not in db.info and not rotation_action_pending()
+        assert db.query(table).filter_by(event_type="batch_test").count() == int(not rollback)
+
+
+def test_clock_reservation_never_restarts_an_existing_transaction(formal_rotation):
+    with formal_rotation.factory() as db:
+        conn = db.connection()
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        db.info[S._TRANSACTION_KEY] = {"days": {1: True}}
+        S._reserve_clock_write(db, None)
+        assert conn.connection.driver_connection.in_transaction
+        db.rollback()
+
+
+def test_scheduled_probe_releases_writer_and_catches_up_from_committed_time(formal_rotation):
+    from app.activity_priority import clock_write_pending, rotation_action_pending
+
+    rotation = formal_rotation
+    live(rotation)
+    aid = rotation.attraction_id
+    with rotation.factory() as db:
+        S.set_sim_clock(S.load_config(db, aid), DAY, 241, paused=True)
+        db.commit()
+        row = S.day_row(db, aid, DAY)
+        version, text = row.version, row.state_json
+        pool = db.get_bind().pool
+    signal = rotation.runtime.version
+    with rotation.factory() as writer:
+        writer.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        for _ in range(2):
+            with pytest.raises(S._RefreshClock):
+                S.tick_attraction(aid, formal=True, scheduled=True)
+            assert not clock_write_pending() and not rotation_action_pending()
+            assert rotation.runtime.version == signal and pool.checkedout() == 1
+            with rotation.factory() as reader:
+                row = S.day_row(reader, aid, DAY)
+                assert (row.version, row.state_json) == (version, text)
+                assert reader.connection().exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 3000
+        S.set_sim_clock(S.load_config(writer, aid), DAY, 435, paused=True)
+        writer.commit()
+    S.tick_attraction(aid, formal=True, scheduled=True)
+    with rotation.factory() as db:
+        row = S.day_row(db, aid, DAY)
+        assert json.loads(row.state_json)['lastTick'] == 435
+        assert row.version > version and rotation.runtime.version > signal
+    events = namespace.FORMAL_TABLES.RotationEvent
+    with rotation.factory() as db:
+        count = db.query(events).count()
+    S.tick_attraction(aid, formal=True, scheduled=True)
+    with rotation.factory() as db:
+        assert db.query(events).count() == count
+
+
+@pytest.mark.parametrize("handoff,second", [(False, 1.30), (True, 1.05)])
+def test_ticker_schedules_each_scope_from_start_without_spinning(monkeypatch, handoff, second):
+    from app.activity_priority import signal_clock_release, take_clock_release
+
+    current = [0.0]
+    checks = {1: [], 2: []}
+
+    class Stop:
+        def wait(self, delay):
+            assert delay > 0
+            if handoff and current[0] == 1:
+                signal_clock_release()
+                signal_clock_release()
+            current[0] += delay
+            return current[0] > 3.01
+
+    class ScopeList:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def query(self, *args):
+            return SimpleNamespace(all=lambda: [(1,), (2,)])
+
+    def check(aid, *, formal, scheduled, deadline):
+        assert formal and scheduled
+        checks[aid].append(current[0])
+        if aid == 1 and len(checks[aid]) == 1:
+            raise S._RefreshClock(31.0)
+        if aid == 1 and len(checks[aid]) == 2:
+            assert deadline == 31.0
+            current[0] += .5
+        else:
+            assert deadline is None
+
+    monkeypatch.setattr(S, 'monotonic', lambda: current[0])
+    monkeypatch.setattr(S, 'RotationSession', ScopeList)
+    monkeypatch.setattr(S, 'tick_attraction', check)
+    S._run_ticker(Stop())
+    assert not take_clock_release()
+    assert checks[1] == pytest.approx([1, second, second + 1])
+    assert checks[2] == pytest.approx([1, 2, 3])
+
+
+def test_personal_action_cannot_use_an_older_decoded_state(formal_rotation):
+    body = confirmation_setup(formal_rotation, target='off')
+    aid = formal_rotation.attraction_id
+    with formal_rotation.factory() as db:
+        raw = S.day_row(db, aid, DAY).state_json
+        decoded = {raw: json.loads(raw)}
+        first = S.do_live_action(db, aid, 'test', body)
+        assert first['executed']
+        assert S.do_live_action(db, aid, 'test', body, decoded=decoded)['duplicate']
+        assert raw in decoded
+        assert db.query(namespace.FORMAL_TABLES.RotationEvent).filter_by(event_type='depart').count() == 1
+
+
 @pytest.mark.parametrize("index", [-1, 2, "no", 1.5, True, None, [], {}])
 @pytest.mark.parametrize("action", ["post", "plan_place"])
 def test_post_actions_reject_invalid_indices_without_changes(rotation, action, index):
@@ -686,3 +879,153 @@ def test_screen_route_maps_invalid_action_types_to_400(rotation, action):
     with rotation.factory() as db, pytest.raises(HTTPException) as error:
         act({"action": action}, db, SimpleNamespace())
     assert error.value.status_code == 400
+
+
+def test_pending_decoding_handles_same_version_reset_and_rollback(rotation):
+    from app.rotation.participation import _pending_day
+
+    row = SimpleNamespace(attraction_id=rotation.attraction_id, work_date=DAY, version=1,
+                          state_json='{"persons":{"1":{}}}')
+    with rotation.factory() as db:
+        initial = _pending_day(db, row)
+        assert _pending_day(db, row) is initial
+        db.connection().exec_driver_sql("BEGIN")
+        private = _pending_day(db, row)
+        assert private == initial and private is not initial
+        private["persons"].clear()
+        db.rollback()
+        assert _pending_day(db, row) is initial and "1" in initial["persons"]
+        row.state_json = '{"persons":{"2":{}}}'
+        assert _pending_day(db, row)["persons"] == {"2": {}}
+        with S.transaction(db):
+            assert _pending_day(db, row) is not _pending_day(db, row)
+        for i in range(8):
+            row.attraction_id = i
+            _pending_day(db, row)
+        assert 0 < len(S.RUNTIME.pending_days) <= 4
+        S.RUNTIME.bump()
+        assert S.RUNTIME.pending_days == {}
+
+
+def test_shift_hint_tracks_simulation_speed_previous_day_pause_and_real_clock(monkeypatch):
+    cfg = SimpleNamespace()
+    sim = dict(mode='sim', date='2026-10-05', minute=14.9, real_ts=100., speed=2)
+    monkeypatch.setattr(S, 'clock_state', lambda _: sim)
+    monkeypatch.setattr(S.time, 'time', lambda: 100.)
+    state = {'persons': {'1': {'state': 'notyet', 'start': 1455},
+                         '2': {'state': 'onpost', 'start': 1454.91},
+                         '3': {'state': 'notyet', 'start': None}}}
+    assert S._shift_delay(cfg, DAY, 1454.9, state) == pytest.approx(3.)
+    assert S._shift_delay(cfg, DAY, 1455, state) is None
+    sim['paused'] = True
+    assert S._shift_delay(cfg, DAY, 1454.9, state) is None
+
+    class Time(S.datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 10, 5, 0, 14, 59, 750000)
+
+    monkeypatch.setattr(S, 'datetime', Time)
+    sim.clear()
+    assert S._shift_delay(cfg, DAY, 1454.9, state) == pytest.approx(.25)
+
+
+def test_due_shift_resamples_only_its_scope_and_an_error_restores_cadence(monkeypatch):
+    from app import activity_priority as priority
+    current, checks = [0.], {1: [], 2: []}
+    monkeypatch.setattr(priority, '_shift_deadlines', {})
+    monkeypatch.setattr(priority, 'perf_counter', lambda: current[0])
+    monkeypatch.setattr(S, 'monotonic', lambda: current[0])
+
+    class Stop:
+        def wait(self, delay):
+            assert delay > 0
+            current[0] += delay
+            return current[0] > 3.31
+
+    class Catalog:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def query(self, *args):
+            return SimpleNamespace(all=lambda: [(1,), (2,)])
+
+    def check(aid, **kwargs):
+        checks[aid].append(current[0])
+        if aid == 1 and len(checks[1]) <= 2:
+            priority.note_shift_deadline(1, .3)
+            if len(checks[1]) == 2:
+                raise RuntimeError('interrupted after scheduling')
+
+    monkeypatch.setattr(S, 'RotationSession', Catalog)
+    monkeypatch.setattr(S, 'tick_attraction', check)
+    S._run_ticker(Stop())
+    assert checks[1] == pytest.approx([1., 1.3, 2.3, 3.3])
+    assert checks[2] == pytest.approx([1., 2., 3.])
+    assert not priority._shift_deadlines
+
+
+def test_live_read_does_not_retain_an_earlier_commit_or_leak_after_error(formal_rotation):
+    from app.rotation.participation import _contexts
+    aid = formal_rotation.attraction_id
+    live(formal_rotation)
+    with formal_rotation.factory() as reader:
+        reader.connection().exec_driver_sql('PRAGMA journal_mode=WAL').all()
+        reader.rollback()
+        with pytest.raises(RuntimeError, match='abort view'), S.committed_read(reader):
+            _contexts(reader, '1', DAY)
+            key = (namespace.FORMAL_TABLES.RotationConfig, aid)
+            cfg = S.load_config(reader, aid, read_only=True)
+            assert reader.info['rotation_read_snapshot'][key] is cfg
+            before = cfg.clock_json
+            with formal_rotation.factory() as writer:
+                changed = S.load_config(writer, aid)
+                S.set_sim_clock(changed, DAY, 399, paused=True)
+                writer.commit()
+            assert S.load_config(reader, aid, read_only=True).clock_json == before
+            raise RuntimeError('abort view')
+        assert 'rotation_read_snapshot' not in reader.info and not reader.in_transaction()
+        with S.committed_read(reader):
+            assert S.clock_now(S.load_config(reader, aid, read_only=True)) == (DAY, 399)
+        assert 'rotation_read_snapshot' not in reader.info
+
+
+def test_phone_uses_only_matching_completed_board_preview(formal_rotation, monkeypatch):
+    aid = formal_rotation.attraction_id
+    live(formal_rotation)
+    with formal_rotation.factory() as db:
+        S.set_sim_clock(S.load_config(db, aid), DAY, 424, paused=True)
+        db.commit()
+    S.tick_attraction(aid, formal=True)
+    with formal_rotation.factory() as db:
+        def personal():
+            with S.committed_read(db):
+                return S.committed_member_payload(db, aid, '1')['person']
+
+        original = F.shift_previews
+        calls = []
+
+        def trace(eng, now, **kwargs):
+            calls.append(kwargs.get('only_pid'))
+            return original(eng, now, **kwargs)
+
+        monkeypatch.setattr(F, 'shift_previews', trace)
+        formal_rotation.runtime.projections.clear()
+        first = personal()
+        assert calls == ['1']
+        board = S.committed_display_payload(db, aid)
+        expected = next(p for p in board['day']['persons'] if p['pid'] == '1')['previewAssign']
+        assert calls == ['1', None]
+        second = personal()
+        assert second == first and second['previewAssign'] == expected
+        assert calls == ['1', None]
+        if second['previewAssign'] is not None:
+            second['previewAssign']['why'] = 'private'
+        assert personal() == first
+        S.set_sim_clock(S.load_config(db, aid), DAY, 424.1, paused=True)
+        db.commit()
+        personal()
+        assert calls == ['1', None, '1']

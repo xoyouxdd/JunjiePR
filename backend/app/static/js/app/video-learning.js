@@ -1,15 +1,15 @@
+import { setUiValidity } from '../language.js';
 // Video learning uses the shared shell, dialogs, API and page lifecycle.
 import { api, json } from './api.js';
 import { beginViewRequest, captureViewContext, clearPageResources, pageTimeout, registerPageCleanup } from './context.js';
 import { bindDialogLayer, confirmModal, formModal } from './dialogs.js';
 import { esc, portalPath } from './format.js';
 import { navIcon } from './navigation.js';
-import { app } from './state.js';
+import { app, videoFilters as filters, defaultVideoLibrary } from './state.js';
 import { clearFormEdits, withSubmitLock } from './submission.js';
 import { toast } from './toast.js';
 
 const base='/api/video-learning';
-const filters={keyword:'',circle:'',tab:'all',offset:0};
 const labels={processing:'处理中',failed:'处理失败',ready:'待发布',published:'已发布',withdrawn:'已撤下'};
 const size=n=>n>=1024**3?`${(n/1024**3).toFixed(1)} GB`:`${(n/1024**2).toFixed(1)} MB`;
 const time=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(Math.floor(n%60)).padStart(2,'0')}`;
@@ -118,7 +118,7 @@ function restoreLibraryPosition(position){
   window.scrollTo(0,position.page);
   (get(`[data-video-id="${position.videoId}"]`)||get('[data-video-tab][aria-pressed=true]'))?.focus({preventScroll:true});
 }
-let cacheRegistration=null;
+let cacheRegistration=null,cacheReady=null;
 async function enableVideoCache(){
   if(!window.isSecureContext||!('serviceWorker' in navigator)||!('indexedDB' in window))return false;
   try{
@@ -141,13 +141,15 @@ function failureView(ctx,error,retry,back){
   get('[data-video-back]')?.addEventListener('click',back);
 }
 
-async function renderVideoLearning(){
+async function renderVideoLearning(firstRead){
   const ctx=beginViewRequest();
   let options;
-  try{options=await api(base+'/options');}catch(error){failureView(ctx,error,renderVideoLearning);return;}
+  try{options=await (firstRead ?? api(base+'/options'+(defaultVideoLibrary()?'?initial=true':'')));}catch(error){failureView(ctx,error,renderVideoLearning);return;}
   if(!ctx.isCurrent())return;
-  await enableVideoCache();
-  if(ctx.isCurrent())await showLibrary(options);
+  // Access has been checked. The catalog does not depend on device storage.
+  cacheReady=enableVideoCache();
+  const {initial_page,...settings}=options;
+  await showLibrary(settings,null,defaultVideoLibrary()?initial_page:null);
 }
 
 // Shorter cards put many more covers inside the browser's native preload
@@ -174,7 +176,7 @@ function observeLibraryCovers(){
   registerPageCleanup(()=>observer.disconnect());
 }
 
-async function showLibrary(options,position){
+async function showLibrary(options,position,initialPage){
   clearPageResources();
   const ctx=beginViewRequest();
   const pendingAtLoad=new Map(pendingEngagements);
@@ -184,7 +186,7 @@ async function showLibrary(options,position){
   const query=new URLSearchParams({keyword:filters.keyword,offset:filters.offset,mine:filters.tab==='mine',continued:filters.tab==='continued',saved:filters.tab==='saved'});
   if(filters.circle)query.set('attraction_id',filters.circle);
   let data;
-  try{data=await api(base+'/videos?'+query);}catch(error){
+  try{data=initialPage??await api(base+'/videos?'+query);}catch(error){
     if(ctx.isCurrent()&&error.status===403&&query.has('attraction_id')){
       filters.circle='';filters.offset=0;
       const reload=async()=>{
@@ -212,8 +214,15 @@ async function showLibrary(options,position){
     <div class="video-pagination">${filters.offset?'<button type="button" class="secondary" data-video-prev>上一页</button>':''}${data.next_offset!==null?'<button type="button" class="secondary" data-video-next>下一页</button>':''}</div>
     <div class="video-cache-tools"><span class="field-hint" data-video-cache-usage>缓存加速按需保存，观看始终需要联网</span><button type="button" class="secondary" data-video-cache-clear>清理设备缓存</button></div></section>`))return;
   const cacheUsage=get('[data-video-cache-usage]');
-  void cacheMessage('fz-video-stats').then(info=>{if(ctx.isCurrent())cacheUsage.textContent=info.unsupported?'当前使用正常在线播放，设备缓存不可用':`设备缓存 ${size(info.bytes)} / 300 MB · 7天未用清理 · 观看需联网`;});
-  get('[data-video-cache-clear]').onclick=async()=>{const info=await cacheMessage('fz-video-clear');if(ctx.isCurrent()){cacheUsage.textContent=info.unsupported?'当前设备缓存不可用':'设备缓存已清理 · 观看需联网';}};
+  const clearCache=get('[data-video-cache-clear]');
+  clearCache.disabled=Boolean(cacheReady);
+  void Promise.resolve(cacheReady).then(async()=>{
+    if(!ctx.isCurrent())return;
+    clearCache.disabled=false;
+    const info=await cacheMessage('fz-video-stats');
+    if(ctx.isCurrent())cacheUsage.textContent=info.unsupported?'当前使用正常在线播放，设备缓存不可用':`设备缓存 ${size(info.bytes)} / 300 MB · 7天未用清理 · 观看需联网`;
+  });
+  clearCache.onclick=async()=>{const info=await cacheMessage('fz-video-clear');if(ctx.isCurrent()){cacheUsage.textContent=info.unsupported?'当前设备缓存不可用':'设备缓存已清理 · 观看需联网';}};
   get('#videoSearch').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);Object.assign(filters,{keyword:f.get('keyword'),circle:f.get('circle'),offset:0});void showLibrary(options).catch(notify);};
   app.querySelectorAll('[data-video-tab]').forEach(b=>b.onclick=()=>{filters.tab=b.dataset.videoTab;filters.offset=0;void showLibrary(options).catch(notify);});
   app.querySelectorAll('[data-video-id]').forEach(button=>button.onclick=()=>{
@@ -279,7 +288,7 @@ async function showDetail(id,options,backToLibrary=()=>showLibrary(options),rese
     const retry=videoUnavailable(error)?null:refreshDetail;
     failureView(ctx,error,retry,leave);return;
   }
-  if(!ctx.write(`<section class="panel video-learning"><button type="button" class="secondary" data-video-back>‹ 视频学习</button><header class="video-detail-heading"><h2>${esc(row.title)}</h2><p class="field-hint">${esc(row.audience_label||row.attraction_name)} · ${esc(row.owner_name)} · ${labels[row.status]} · 版本${row.version}</p></header><div class="video-player-wrap"><video playsinline controls controlslist="nodownload nofullscreen noremoteplayback" disablepictureinpicture disableremoteplayback x-webkit-airplay="deny" preload="metadata" ${row.cover_url?`poster="${esc(portalPath(row.cover_url))}"`:''} aria-label="${esc(row.title)}"></video><div class="video-employee-watermark" aria-hidden="true" hidden><span></span><span></span></div><div class="video-player-gate"><p data-video-status role="status">${row.status==='published'||row.status==='ready'?'确认保密提示后观看内部学习视频':'视频尚未准备完成'}</p>${row.status==='published'||row.status==='ready'?'<button type="button" class="primary" data-video-start>开始观看</button><div class="video-slot-wait" data-video-slot-wait hidden><div class="video-slot-message" role="status"><strong>当前观看人数较多</strong><p data-video-slot-position></p></div><button type="button" class="secondary" data-video-slot-cancel>取消等待</button></div>':''}</div></div>${renderVideoEngagement(row)}<details class="video-play-settings"><summary>播放设置</summary><div class="video-settings-grid"><label>播放速度<select data-video-speed>${['0.5','0.75','1','1.25','1.5','2'].map(n=>`<option ${n==='1'?'selected':''} value="${n}">${n}×</option>`).join('')}</select></label><label>清晰度<select data-video-quality><option value="auto">自动</option><option value="720">720P上限</option><option value="1080">1080P上限</option></select></label><label>画面亮度 <output data-brightness-output>100%</output><input type="range" min="60" max="140" value="100" data-video-brightness></label><label>音量 <output data-volume-output>70%</output><input type="range" min="0" max="100" value="70" data-video-volume></label></div><p class="field-hint">自动模式按设备选择清晰度，不超过原片；iPhone音量可能需使用机身按键。亮度仅影响视频画面，系统全屏可能不支持。员工号显示于页面播放层，原生全屏、画中画和投屏暂不开放。</p></details><div class="video-description"><h3>本节内容</h3><p>${esc(row.description||'暂无补充说明。')}</p><p class="field-hint">观看进度仅用于继续学习，不作为完成培训或绩效评价依据。</p></div>${row.can_manage||row.can_delete?`<section class="video-management"><h3>视频管理</h3><p class="field-hint">原文件 ${size(row.original_bytes)}${Object.entries(row.profiles).map(([q,p])=>` · ${q}P上限 ${size(p.bytes)}（${p.width}×${p.height}）`).join('')}</p>${row.error?`<p role="alert" class="error">${esc(row.error)}</p>`:''}${['queued','processing'].includes(row.cover_status)?'<p class="field-hint" role="status">封面正在生成，完成后可发布。</p>':''}${row.status==='ready'&&row.publish_block_reason?`<p class="field-hint" role="status">${esc(row.publish_block_reason)}</p>`:''}${row.cover_error?`<p class="error" role="alert">${esc(row.cover_error)}，请重新调整封面。</p>`:''}<div class="video-manage-actions">${row.can_edit_audience&&row.status!=='withdrawn'?'<button class="secondary" data-video-audience>调整观看范围</button>':''}${row.status==='ready'?'<button class="secondary" data-video-edit>编辑信息</button><button class="secondary" data-video-cover>调整封面</button><button class="primary" data-video-publish>确认发布</button>':''}${row.status==='failed'?'<button class="primary" data-video-retry>重新处理</button>':''}${['ready','published'].includes(row.status)?'<button class="secondary" data-video-withdraw>撤下视频</button>':''}${row.can_delete?'<button class="secondary" data-video-delete>删除此版本</button>':''}${row.can_replace?'<button class="secondary" data-video-replace>上传新版本</button>':''}</div></section>`:''}</section>`))return;
+  if(!ctx.write(`<section class="panel video-learning"><button type="button" class="secondary" data-video-back>‹ 视频学习</button><header class="video-detail-heading"><h2 translate="no">${esc(row.title)}</h2><p class="field-hint">${esc(row.audience_label||row.attraction_name)} · ${esc(row.owner_name)} · ${labels[row.status]} · 版本${row.version}</p></header><div class="video-player-wrap"><video playsinline controls controlslist="nodownload nofullscreen noremoteplayback" disablepictureinpicture disableremoteplayback x-webkit-airplay="deny" preload="metadata" ${row.cover_url?`poster="${esc(portalPath(row.cover_url))}"`:''} aria-label="${esc(row.title)}"></video><div class="video-employee-watermark" aria-hidden="true" hidden><span></span><span></span></div><div class="video-player-gate"><p data-video-status role="status">${row.status==='published'||row.status==='ready'?'确认保密提示后观看内部学习视频':'视频尚未准备完成'}</p>${row.status==='published'||row.status==='ready'?'<button type="button" class="primary" data-video-start>开始观看</button><div class="video-slot-wait" data-video-slot-wait hidden><div class="video-slot-message" role="status"><strong>当前观看人数较多</strong><p data-video-slot-position></p></div><button type="button" class="secondary" data-video-slot-cancel>取消等待</button></div>':''}</div></div>${renderVideoEngagement(row)}<details class="video-play-settings"><summary>播放设置</summary><div class="video-settings-grid"><label>播放速度<select data-video-speed>${['0.5','0.75','1','1.25','1.5','2'].map(n=>`<option ${n==='1'?'selected':''} value="${n}">${n}×</option>`).join('')}</select></label><label>清晰度<select data-video-quality><option value="auto">自动</option><option value="720">720P上限</option><option value="1080">1080P上限</option></select></label><label>画面亮度 <output data-brightness-output>100%</output><input type="range" min="60" max="140" value="100" data-video-brightness></label><label>音量 <output data-volume-output>70%</output><input type="range" min="0" max="100" value="70" data-video-volume></label></div><p class="field-hint">自动模式按设备选择清晰度，不超过原片；iPhone音量可能需使用机身按键。亮度仅影响视频画面，系统全屏可能不支持。员工号显示于页面播放层，原生全屏、画中画和投屏暂不开放。</p></details><div class="video-description"><h3>本节内容</h3><p>${esc(row.description||'暂无补充说明。')}</p><p class="field-hint">观看进度仅用于继续学习，不作为完成培训或绩效评价依据。</p></div>${row.can_manage||row.can_delete?`<section class="video-management"><h3>视频管理</h3><p class="field-hint">原文件 ${size(row.original_bytes)}${Object.entries(row.profiles).map(([q,p])=>` · ${q}P上限 ${size(p.bytes)}（${p.width}×${p.height}）`).join('')}</p>${row.error?`<p role="alert" class="error">${esc(row.error)}</p>`:''}${['queued','processing'].includes(row.cover_status)?'<p class="field-hint" role="status">封面正在生成，完成后可发布。</p>':''}${row.status==='ready'&&row.publish_block_reason?`<p class="field-hint" role="status">${esc(row.publish_block_reason)}</p>`:''}${row.cover_error?`<p class="error" role="alert">${esc(row.cover_error)}，请重新调整封面。</p>`:''}<div class="video-manage-actions">${row.can_edit_audience&&row.status!=='withdrawn'?'<button class="secondary" data-video-audience>调整观看范围</button>':''}${row.status==='ready'?'<button class="secondary" data-video-edit>编辑信息</button><button class="secondary" data-video-cover>调整封面</button><button class="primary" data-video-publish>确认发布</button>':''}${row.status==='failed'?'<button class="primary" data-video-retry>重新处理</button>':''}${['ready','published'].includes(row.status)?'<button class="secondary" data-video-withdraw>撤下视频</button>':''}${row.can_delete?'<button class="secondary" data-video-delete>删除此版本</button>':''}${row.can_replace?'<button class="secondary" data-video-replace>上传新版本</button>':''}</div></section>`:''}</section>`))return;
   if(get('[data-video-publish]'))get('[data-video-publish]').disabled=!row.can_publish||['queued','processing','failed'].includes(row.cover_status);
   const video=get('video'),gate=get('.video-player-gate'),status=get('[data-video-status]');
   const startButton=get('[data-video-start]'),waitPanel=get('[data-video-slot-wait]');
@@ -485,8 +494,8 @@ function showUpload(options,replaces=null,onBack=()=>showLibrary(options),detail
   fileInput.addEventListener('change',()=>{
     const selected=fileInput.files?.[0]||fileInput.files?.item?.(0);
     if(!selected)return;
-    if(!selected.size||selected.size>options.max_bytes){fileInput.setCustomValidity('请选择非空且不超过500MB的视频');note('所选文件不符合大小要求，请重新选择。');return;}
-    fileInput.setCustomValidity('');
+    if(!selected.size||selected.size>options.max_bytes){setUiValidity(fileInput,'请选择非空且不超过500MB的视频');note('所选文件不符合大小要求，请重新选择。');return;}
+    setUiValidity(fileInput,'');
     note(`已选择 ${selected.name} · ${size(selected.size)}。上传后自动生成适合播放的清晰度，不会在手机上整段转码；请保持页面前台。`);
   });
   get('[data-upload-back]').onclick=async()=>{if(leaving||!current())return;leaving=true;try{const busy=form.dataset.submitting==='true';if((changed||busy)&&!await confirmModal(busy?'正在上传':'内容尚未提交',busy?'<p>离开将停止发送后续分片，已上传部分会保留24小时；重新选择同一视频可继续。</p>':'<p>离开后未提交的标题、观看范围和所选视频会丢失，确定离开吗？</p>','确认离开'))return;if(!current())return;cancelled=true;clearFormEdits(form);void onBack().catch(notify);}finally{leaving=false;}};

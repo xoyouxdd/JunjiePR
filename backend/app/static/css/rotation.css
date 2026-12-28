@@ -129,6 +129,15 @@
 .rt-board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 36%); gap: 14px; }
 .rt-lines { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; align-content: start; }
 .rt-line { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); }
+/* Equal tracks grow with the longest label. A visual blank shares the same track as a post. */
+.rt-line, .rt-task-line {
+  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto; grid-auto-rows:1fr;
+}
+.rt-line:has(> .rt-post:first-child) { grid-template-rows:none; }
+.rt-line:not(.is-collapsed,.rt-daily-folded), .rt-task-line { padding-bottom:9px; }
+.rt-line:has(> .rt-line-head.g-E), .rt-line.rt-daily-folded { align-self:start; }
+.rt-phone-posts:not([hidden]) { display:contents; }
+.rt-post-space { border-bottom:1px solid var(--line); pointer-events:none; }
 .rt-line.off { opacity: .6; }
 .rt-line.is-collapsed { align-self:start; }
 .rt-line-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; font-weight: 700; color: var(--text-strong); background: var(--neutral-bg); }
@@ -156,7 +165,7 @@
 .rt-line-head.g-D, .rt-task-line header.g-D { background: var(--line-d); }
 .rt-line-head.g-E, .rt-task-line header.g-E { background: var(--line-e); }
 .rt-lid { font-size: var(--fs-xl); }
-.rt-post { display: grid; grid-template-columns: 5.5em minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--line); font-size: var(--fs-md); }
+.rt-post { display: grid; grid-template-columns: 5.5em minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: var(--fs-md); }
 .rt-post[role="button"] { cursor: pointer; }
 .rt-post[role="button"]:hover { background: var(--surface-tint); }
 .rt-post.exit { box-shadow: inset 4px 0 0 var(--text-faint); }
@@ -420,7 +429,7 @@ button.rt-chip { cursor: pointer; }
 
 .rt-daily-board button[draggable="true"] {touch-action:none;}
 .rt-daily-board .rt-phone-line-menu { display:flex; justify-content:space-between; min-height:40px; }
-.rt-daily-board .rt-daily-folded > .rt-post {display:none;}
+.rt-daily-board .rt-daily-folded > :is(.rt-post,.rt-post-space) {display:none;}
 .rt-daily-return {
   border:1px dashed var(--primary); border-radius:var(--radius-sm); color:var(--primary);
   padding:12px; text-align:center; grid-column:1/-1; background:var(--panel);
@@ -536,7 +545,7 @@ button.rt-chip { cursor: pointer; }
 .rt-task-columns p{font-size:var(--fs-xs);color:var(--text-secondary);margin:0 0 5px}
 .rt-task-line{border:1px solid var(--line);border-radius:var(--radius-md);overflow:hidden;background:var(--panel)}
 .rt-task-line header{padding:6px 8px;font-weight:700;font-size:var(--fs-lg);background:var(--line-a,#f4a6b8);color:var(--text-strong)}
-.rt-task-slot{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:8px 7px;min-height:36px;border-top:1px solid var(--line);font-size:var(--fs-sm)}
+.rt-task-slot{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:8px 7px;min-height:36px;border-bottom:1px solid var(--line);font-size:var(--fs-sm)}
 .rt-task-slot span{color:var(--text-secondary);overflow-wrap:anywhere;min-width:0}
 .rt-task-slot strong{font-size:var(--fs-base);overflow-wrap:anywhere}
 .rt-task-slot.changed{background:var(--info-bg)}
@@ -572,8 +581,8 @@ button.rt-chip { cursor: pointer; }
   grid-template-columns:repeat(auto-fill,minmax(min(100%,max(205px,(100% - 27px) / 4)),1fr));
 }
 .rotation-page .rt-workflow-board .rt-post-compact {
-  box-sizing:border-box; block-size:58px; min-height:0; padding:4px 7px 4px 5px;
-  grid-template-columns:clamp(46px,27%,76px) minmax(0,1fr); column-gap:6px; row-gap:0;
+  box-sizing:border-box; block-size:auto; min-height:58px; padding:4px 7px 4px 5px;
+  grid-template-columns:clamp(5.5em,27%,76px) minmax(0,1fr); column-gap:6px; row-gap:0;
   border-inline-start:3px solid transparent; line-height:1.2;
 }
 .rt-post-compact .rt-pn {
@@ -651,7 +660,15 @@ button.rt-chip { cursor: pointer; }
 @media(max-width:560px){.rt-workflow-board{padding:10px}.rt-workflow-heading h1{font-size:var(--fs-xl)}.rotation-page .rt-workflow-board .rt-lines{grid-template-columns:repeat(2,minmax(0,1fr))}.rotation-page .rt-workflow-board .rt-pool{grid-template-columns:1fr}.rotation-page .rt-workflow-board .rt-ready .rt-chips{grid-template-columns:repeat(2,minmax(0,1fr))}.rt-workflow-tools button{min-height:44px}.rt-task-slot{min-height:38px}.rt-task-slot strong{font-size:var(--fs-base)}}
 
 .rt-personal-identity{display:flex;align-items:center;gap:10px;margin:8px 0}.rt-personal-identity span{font-size:var(--fs-sm);color:var(--text-secondary)}
+.rotation-page .rt-workflow-board .rt-daily-board .rt-lines {
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,max(174px,(100% - 27px) / 4)),1fr));
+}
+.rotation-page .rt-workflow-board .rt-daily-slot {
+  grid-template-columns:minmax(0,38%) minmax(0,1fr) auto; min-height:62px; padding-block:4px;
+}
 .rotation-page .rt-workflow-board .rt-daily-slot button{min-height:44px}
+.rt-daily-board .rt-daily-slot .rt-who-name { line-height:1.25; padding-block:2px; }
+.rt-daily-slot .rt-badge.p7 { line-height:1.5; }
 .rt-shift-groups{display:grid;gap:6px;min-width:0}
 .rt-shift-group{min-width:0;border-top:1px solid var(--line)}
 .rt-shift-group>summary{min-height:44px;padding:10px 4px;color:var(--text);cursor:pointer;overflow-wrap:anywhere}
@@ -998,6 +1015,29 @@ html[data-skin="dark"] .rt-line-head:is(.g-A,.g-B,.g-C,.g-D,.g-E) { color: #1622
 .rt-mode101-returning>strong,.rt-mode101-returning .rt-mode101-indicator { animation:none; }
 .rt-mode101-returning .rt-mode101-indicator { background:#536eae; box-shadow:none; }
 .rotation-screen.rt-has-mode101-status .rt-top { position:sticky; }
+/* 让正式看板的吸顶范围覆盖完整文档。小屏只固定状态条，顶栏和联络人面板仍能滚动。 */
+.rt-board-header { display:contents; }
+[data-formal-rotation].rt-has-mode101-status {
+  height:auto;
+  min-height:100%;
+  --rt-status-top:0px;
+}
+[data-formal-rotation].rt-has-mode101-status[data-runtime-environment] { --rt-status-top:32px; }
+[data-formal-rotation].rt-has-mode101-status .rt-board-header .rt-top { position:relative; top:auto; }
+.rt-board-header > .rt-mode101-status {
+  padding:6px 12px;
+  gap:3px 8px;
+  border-radius:0;
+  justify-content:center;
+}
+@media (min-width:761px) and (min-height:541px) {
+  .rt-has-mode101-status .rt-board-header { display:block; position:sticky; top:var(--rt-status-top); z-index:20; }
+}
+@media (max-width:760px), (max-height:540px) {
+  .rt-board-header > .rt-mode101-status { position:sticky; top:var(--rt-status-top); z-index:19; }
+  .rt-board-header .rt-mode101-status > strong { font-size:16px; }
+  .rt-board-header .rt-mode101-hint { font-size:12px; text-align:center; }
+}
 @keyframes rt-mode101-title-pulse { 0%,100% { opacity:1; } 50% { opacity:.8; } }
 @media(prefers-reduced-motion:reduce) { .rt-mode101-status>strong,.rt-mode101-status .rt-mode101-indicator { animation:none; } }
 @media(max-width:600px) { .rt-mode101-status { padding:8px 10px; gap:5px 9px; } .rt-mode101-hint { flex-basis:100%; font-size:12px; } }
@@ -1062,7 +1102,7 @@ html[data-skin="dark"] .rt-line-head:is(.g-A,.g-B,.g-C,.g-D,.g-E) { color: #1622
   font-size:var(--fs-xs); font-weight:400;
 }
 .rt-manager-live .rt-compact-line .rt-sort-time { font-size:inherit; }
-.rt-manager-live .rt-compact-line .rt-sort-time::before { content:"排序 "; }
+.rt-manager-live .rt-compact-line .rt-sort-time::before { content:"排序 "; } html[lang="en"] .rt-manager-live .rt-compact-line .rt-sort-time::before { content:"Order "; }
 .rt-manager-live .rt-workflow-board .rt-post-compact {
   block-size:auto; min-height:58px; grid-template-columns:minmax(0,1fr) minmax(0,54%);
 }
@@ -1077,7 +1117,7 @@ html[data-skin="dark"] .rt-line-head:is(.g-A,.g-B,.g-C,.g-D,.g-E) { color: #1622
   white-space:normal; overflow-wrap:anywhere; max-width:100%; font-variant-numeric:tabular-nums;
 }
 .rt-workflow-board .rt-daily-slot.rt-has-plan-time .rt-mins {
-  grid-column:1 / -1; justify-self:end; line-height:1.25;
+  justify-self:end; line-height:1.25; max-width:5.7em; word-break:keep-all;
 }
 .rt-manager-live .rt-post-compact.closed .rt-who-name { color:var(--text-secondary); }
 
@@ -1137,4 +1177,93 @@ html[data-skin="dark"] .rt-line-head:is(.g-A,.g-B,.g-C,.g-D,.g-E) { color: #1622
   .duty-token { --duty-size: 22px; }
   .rt-line-head .rt-lid { gap: 4px; }
   .duty-token.mini-glyph { --duty-size: 15px; margin-inline-end: 3px; }
+}
+
+/* 正式轮岗看板。大屏与每日班表的预览沿用各自的布局。 */
+body[data-formal-rotation] { background:#eef3f9; }
+[data-formal-rotation] .rt-top {
+  background:linear-gradient(114deg,#102541 10%,#153c67 66%,#0e2947);
+  box-shadow:0 2px 12px #152a521a;
+}
+[data-formal-rotation] .rt-brand-en { color:#bbe6ff; letter-spacing:.13em; opacity:1; }
+[data-formal-rotation] .rt-who { color:#d6e4f7; opacity:1; }
+[data-formal-rotation] .rt-clock b { font-variant-numeric:tabular-nums; letter-spacing:0; }
+[data-formal-rotation] .rt-switch { background:#ffffff0e; border-color:#ffffff55; border-radius:10px; }
+.rt-board-totals > span { background:#ffffff11; border-radius:7px; color:#d8ecff; }
+.rt-board-totals strong { color:white; }
+
+.rt-workflow-board:has(> .rt-workflow-heading > h1) { border:0; background:transparent; box-shadow:none; padding:0; }
+[data-formal-rotation] .rt-workflow-heading h1 { font-size:19px; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) :is(.rt-line,.rt-sect) {
+  border-radius:13px; box-shadow:0 3px 8px #122f5908; border-color:#dbe5f0;
+}
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-compact-line .rt-line-head {
+  background-image:linear-gradient(110deg,#ffffff1a,#ffffff89); box-shadow:inset 0 3px #ffffff36;
+}
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-sect h2 { font-size:16px; border-bottom:1px solid #e5ecf3; padding-bottom:7px; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-sect .rt-n { background:#edf4ff; color:#164990; font-variant-numeric:tabular-nums; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-pool .rt-chip { border-radius:9px; }
+
+/* 普通岗位保持原高度，长姓名、交接备注或多枚标记按内容撑开。 */
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact {
+  block-size:auto; min-block-size:58px; padding-block:6px; line-height:1.35;
+}
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-compact-line :is(.rt-post-compact:not(.pending-add,.pending-remove),.rt-post-space) { border-bottom-color:#d4dfec; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact .rt-pn { font-weight:550; line-height:1.35; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact .rt-post-name { white-space:normal; overflow-wrap:anywhere; line-height:1.35; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-person-main { flex-wrap:wrap; align-items:baseline; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) span.rt-who-name .rt-post-person-main { justify-content:space-between; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-end-label { font-variant-numeric:tabular-nums; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-person-detail { overflow-wrap:anywhere; line-height:1.4; }
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-person-detail > .rt-sub { font-weight:400; line-height:1.4; }
+
+/* 只读人员的备注可用整行宽度。保留岗位、人员和签到按钮的独立网格。 */
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact:has(> span.rt-who-name .rt-post-person-detail > .rt-sub):not(:has(> button)) {
+  display:flex; flex-direction:column; align-items:stretch; justify-content:center; gap:4px;
+}
+.rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact:has(> span.rt-who-name .rt-post-person-detail > .rt-sub):not(:has(> button)) > .rt-pn {
+  font-weight:600; color:#36547a;
+}
+@media (max-width:760px) {
+  [data-formal-rotation] .rt-top {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 8px;
+    grid-template-areas:"title back" "who who" "time sync" "alerts alerts" "totals totals";
+  }
+  [data-formal-rotation] .rt-title { grid-area:title; }
+  [data-formal-rotation] .rt-switch { grid-area:back; width:auto; min-height:44px; padding-inline:10px; }
+  [data-formal-rotation] .rt-who { min-width:0; grid-area:who; font-size:12px; text-wrap:balance; overflow-wrap:anywhere; }
+  [data-formal-rotation] .rt-clock { grid-area:time; gap:4px 7px; flex-wrap:wrap; }
+  [data-formal-rotation] .rt-clock b { font-size:22px; }
+  [data-formal-rotation] .rt-date { font-size:12px; }
+  [data-formal-rotation] .rt-sync { grid-area:sync; font-size:11px; line-height:1.45; max-width:85px; text-align:right; }
+  .rt-board-totals { grid-area:totals; width:100%; gap:4px; }
+  .rt-board-totals > span { white-space:normal; gap:3px; padding:5px 6px; }
+  /* 顶栏随页面滚动，联络面板以此定位。环境条已由 body 留位，不能再叠加吸顶偏移。 */
+  [data-formal-rotation].rt-manager-live .rt-top { position:relative; top:auto; }
+  [data-formal-rotation] .rt-contacts-trigger { width:auto; }
+  [data-formal-rotation] .rt-contacts button { width:auto; min-width:44px; min-height:44px; }
+  .rt-board-alerts:not([hidden]) {
+    grid-area:alerts; display:grid; grid-template-columns:1.25fr .85fr 1.1fr;
+  }
+  .rt-board-alerts button {
+    min-width:0; min-height:44px; padding-inline:4px; justify-content:center; gap:4px; font-size:12px;
+  }
+  [data-formal-rotation] .rt-workflow-heading h1 { font-size:16px; }
+  .rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact { padding:8px 10px; min-block-size:52px; }
+  body:not(.rt-manager-live) .rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact { grid-template-columns:minmax(0,30%) minmax(0,1fr); }
+  .rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-compact .rt-post-name { font-size:15px; }
+  .rt-workflow-board:has(> .rt-workflow-heading > h1) .rt-post-person-detail { gap:3px 5px; }
+}
+@media (max-width:430px) {
+  [data-formal-rotation] .rt-top {
+    grid-template-areas:"title back" "who sync" "time time" "alerts alerts" "totals totals";
+  }
+  [data-formal-rotation] .rt-sync { max-width:none; }
+  [data-formal-rotation] .rt-clock { justify-content:space-between; }
+  [data-formal-rotation] .rt-clock b { font-size:25px; }
+}
+@media (max-width:355px) {
+  [data-formal-rotation] .rt-sync { max-width:92px; }
+  .rt-board-totals > span { padding-inline:4px; font-size:10px; }
+  .rt-board-totals strong { font-size:15px; }
 }

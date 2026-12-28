@@ -7,7 +7,7 @@ const {chromium,webkit}=require('./support/browser-runtime.cjs');
 const {routeFrontend,staticRoot}=require('./support/frontend-page.cjs');
 const html=fs.readFileSync(path.join(staticRoot,'index.html'),'utf8')
   .replaceAll('__STATIC_CACHE_VERSION__','workbench-navigation')
-  .replace(/<script type="module"[^>]*><\/script>/,'');
+  .replace(/<script type="module"[^>]*><\/script>/g,'');
 
 async function verify(engine,options){
   const browser=await engine.launch({headless:true,...options});

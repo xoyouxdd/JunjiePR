@@ -154,6 +154,21 @@ async function main() {
     const pending = await currentPerson();
     assert.equal(pending.state, 'onpost');
     assert.equal(pending.requestedExit, 'out');
+    const ticker = screen.locator('#rtScreenTicker');
+    await ticker.waitFor();
+    const firstMessage = ticker.locator('ul').first();
+    assert.match(await firstMessage.textContent(), /待接替出圈.*临时支援/);
+    await phone.locator('[data-tab="settings"]').click();
+    const playback = phone.locator('#screenTickerForm');
+    await playback.locator('[name="minutes"]').fill('20');
+    await playback.locator('[name="seconds"]').fill('45');
+    await playback.getByRole('button', {name:'保存播放设置'}).click();
+    await screen.waitForFunction(() => getComputedStyle(document.querySelector('#rtScreenTicker ul')).animationDuration === '45s');
+    assert.equal(await screen.evaluate(() => {
+      const item = RT.data.screenTicker.items[0];
+      return item.expiresAt - item.postedAt;
+    }), 20*60);
+    await phone.locator('[data-tab="board"]').click();
     assert.equal(await board.locator('[data-rotation-total="away"]').textContent(), '0');
     await name(board).click();
     await dialog(board).getByText('等待接替出圈', {exact: true}).waitFor();
@@ -161,6 +176,7 @@ async function main() {
     await action(board, '取消等待接替出圈').click();
     await dialog(board).waitFor({state: 'detached'});
     const cancelled = await currentPerson();
+    await ticker.waitFor({state:'hidden'});
     assert.equal(cancelled.state, 'onpost');
     assert.equal(cancelled.line, pending.line);
     assert.equal(cancelled.postIndex, pending.postIndex);
@@ -228,6 +244,7 @@ async function main() {
     await dialog(board).waitFor({state: 'detached'});
     assert.equal((await currentPerson()).state, 'away');
     await card(screen).getByText('出圈', {exact: true}).waitFor();
+    assert.equal(await ticker.isVisible(), false, '出圈未填写理由不播报');
     assert.equal(await board.locator('[data-rotation-total="away"]').textContent(), '1');
     await name(board).click();
     await dialog(board).getByText('已出圈', {exact: true}).waitFor();

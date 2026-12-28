@@ -233,6 +233,12 @@ async function main() {
       });
       await page.goto(`${origin}${pagePath}`);
       await page.locator('#app').getByRole('heading', {level: 1, name: '今日工作', exact: true}).waitFor();
+      const requestsFor = name => loadedModules.filter(url => new URL(url).pathname.endsWith('/'+name+'.js'));
+      const announcementActions=['announcement-actions-ui','announcement-detail','announcement-management','announcement-editor','announcement-media'];
+      const secondary = ['announcements','announcement-ui',...announcementActions,'declarations',
+        'guest-letter-manager','hr','month-close','hr-employees','hr-account-changes','score-settings','score-editor','rankings'];
+      for(const name of secondary)assert.equal(requestsFor(name).length,0,name+' should not block the landing page');
+      assert.equal(requestsFor('startup').length,1,'The two references must share one startup module');
       assert.equal(await page.locator('#tabs [data-tab="changelog"]').count(),0);
       await page.locator('.tabs-desktop [data-open-about]').click();
       await page.locator('[data-about-version]').filter({hasText: version}).waitFor();
@@ -252,6 +258,8 @@ async function main() {
       await page.locator('.tabs-desktop [data-tab="actionCenter"]').click();
       await page.locator('.tabs-desktop [data-tab="monthClose"]').click();
       await page.locator('#monthCloseForm [name="month"]').fill('2026-10');
+      for(const name of ['hr-employees','hr-account-changes','score-settings'])
+        assert.equal(requestsFor(name).length,0,'Month close should not require '+name);
       await page.locator('#monthCloseForm [type="submit"]').click();
       await page.locator('#monthCloseResult .notice').filter({hasText: '当月和未来月份不能月结'}).waitFor();
       assert.equal(await page.locator('[data-month-close]').count(), 0);
@@ -263,6 +271,7 @@ async function main() {
       assert.equal(await page.locator('#tabs [data-tab="register"]').count(), 0, 'Admin registration is permission-gated');
       await page.locator('.tabs-desktop [data-tab="announcements"]').click();
       await page.locator('#announcementContent .ann-empty').filter({hasText: '待查收已清空'}).waitFor();
+      for(const name of announcementActions)assert.equal(requestsFor(name).length,0,name+' should wait for an announcement action');
       assert.equal(await page.locator('#pageHeading h1').textContent(), '公告中心');
       await page.evaluate(async () => {
         const entryUrl = new URL(document.querySelector('script[type="module"][src]').src);
@@ -310,6 +319,10 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => [window.fixtureTimerFired, window.fixtureCleanupFired]), [false, true]);
       assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/warehouse.js')));
       assert(!loadedModules.some(url => new URL(url).pathname.endsWith('/quarterly-efficiency.js')));
+      const controls = ['activity-details','activity-photo','activity-editor','activity-signature','clearance-editor','activity-clearance'];
+      const delayed = ['activities','monthly-report','video-learning','learning-shares'];
+      for(const name of controls)assert.equal(requestsFor(name).length,0,name+' should wait for an activity action');
+      for(const name of delayed)assert.equal(requestsFor(name).length,0,name+' was loaded before opening its page');
       const months = new Map();
       const defaultMonth = quarter => quarter.slice(0, 4) + '-' + String(Number(quarter.at(-1)) * 3).padStart(2, '0');
       const efficiencyFile = {token:'synthetic', name:'已核对名单.xlsx', count:114, issues:[], uploader:'测试主管',
@@ -371,6 +384,33 @@ async function main() {
       await warehouseActions.waitFor();
       assert.deepEqual(await warehouseActions.locator('.wh-module-name').allTextContents(),
         ['出库', '入库', '查物资', '物资评估']);
+      // Open the actual deferred entries under the same CSP, without granting
+      // additional access or letting the fixture send any real feature data.
+      const featureRequests=[];
+      await page.route(/\/api\/(activities|video-learning|learning|hr-monthly-reports)(\/|\?|$)/,route=>{
+        featureRequests.push(new URL(route.request().url()).pathname);
+        return route.fulfill({status:503,json:{detail:'合成页面读取失败'}});
+      });
+      const openFeature=tab=>page.evaluate(async tab=>{
+        const map=JSON.parse(document.querySelector('script[type=importmap]').textContent).imports;
+        const {state}=await import(map['./static/js/app/state.js']);
+        const {render}=await import(map['./static/js/app/context.js']);
+        state.tab=tab;
+        await render();
+      },tab);
+      await openFeature('hrMonthlyReport');
+      assert.match(await page.locator('#app').textContent(),/无HR月报制作权限/);
+      assert.equal(featureRequests.length,0);
+      for(const tab of ['activities','videoLearning','learningShares','videoLearning'])await openFeature(tab);
+      for(const name of delayed)assert.equal(requestsFor(name).length,1,name+' should be fetched once on demand');
+      assert.equal(featureRequests.filter(path=>path.endsWith('/video-learning/options')).length,2);
+      for(const name of controls)assert.equal(requestsFor(name).length,0,name+' not needed to display the activity list');
+      // Exercise the entire remaining versioned graph without granting menu permissions.
+      await page.evaluate(async names=>{
+        const map=JSON.parse(document.querySelector('script[type=importmap]').textContent).imports;
+        await Promise.all(names.map(name=>import(map['./static/js/app/'+name+'.js'])));
+      },[...controls,...secondary]);
+      for(const name of [...controls,...secondary])assert.equal(requestsFor(name).length,1,name+' must be shared');
       assert.equal(new Set(loadedModules.map(url => new URL(url).pathname)).size, moduleFiles.length);
       assert(loadedModules.every(url => new URL(url).searchParams.get('v') === version), 'All module requests must use the shell cache version');
       assert.deepEqual(await page.evaluate(() => window.fixtureCspViolations), [], 'App and import map must load under the production CSP');

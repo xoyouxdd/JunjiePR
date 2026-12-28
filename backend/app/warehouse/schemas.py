@@ -143,6 +143,7 @@ class CorrectionInput(Document):
     position_id: PositionId | None = None
     quantity: Quantity
     version: Version | None = None
+    correction_version: Version | None = None
     reason: Reason
 
 

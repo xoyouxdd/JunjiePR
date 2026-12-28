@@ -1,3 +1,4 @@
+import { setUiValidity } from '../language.js';
 // Sick-leave entry, overlap checks, imports, single-entry fallback and LOA records.
 import { api, json } from './api.js';
 import { mountMedalManagement } from './attendance-medals.js';
@@ -32,7 +33,7 @@ function bindSick(){
 
 function bindSickLeaveOverlapGuard(form){
   const employee=form.querySelector('[name=employee_id]'),start=form.querySelector('[name=leave_start_date]'),end=form.querySelector('[name=leave_end_date]'),error=document.getElementById('sickDateError');
-  let lastSignature='',lastResult=null,sequence=0;
+  let lastSignature='',lastResult=null,sequence=0,inlineConflict=false;
   const reset=()=>{lastSignature='';lastResult=null;};
   const signature=()=>employee.value&&start.value&&end.value&&inclusiveDays(start.value,end.value)>0?`${employee.value}:${start.value}:${end.value}`:'';
   const check=async({showInline=false}={})=>{
@@ -43,10 +44,10 @@ function bindSickLeaveOverlapGuard(form){
     const result=await api('/api/sick-leaves/overlap-check?'+new URLSearchParams({employee_id:employee.value,leave_start_date:start.value,leave_end_date:end.value}));
     if(requestId!==sequence)return null;
     lastSignature=value;lastResult=result;
-    if(showInline&&result.conflict){error.textContent=result.detail.message;error.hidden=false;start.setCustomValidity(result.detail.message);end.setCustomValidity(result.detail.message);}
+    if(showInline&&result.conflict){inlineConflict=true;error.textContent=result.detail.message;error.hidden=false;setUiValidity(start,result.detail.message);setUiValidity(end,result.detail.message);}
     return result;
   };
-  const clearInline=()=>{if(!error.textContent.includes('已有')&&!error.textContent.includes('日期有交集'))return;error.hidden=true;error.textContent='';start.setCustomValidity('');end.setCustomValidity('');};
+  const clearInline=()=>{if(!inlineConflict)return;inlineConflict=false;error.hidden=true;error.textContent='';setUiValidity(start,'');setUiValidity(end,'');};
   const schedule=()=>{reset();clearInline();check({showInline:true}).catch(()=>{});};
   employee.addEventListener('change',schedule);start.addEventListener('change',schedule);end.addEventListener('change',schedule);
   form.addEventListener('submit',async event=>{
@@ -70,7 +71,7 @@ async function renderAbsence(){
   bindEmployeeSearches(app);
   bindSick();
   const form=document.getElementById('sickForm'),start=form.querySelector('[name=leave_start_date]'),end=form.querySelector('[name=leave_end_date]'),error=document.getElementById('sickDateError');
-  const validateDates=()=>{let message='';if(!start.value||!end.value)message='请选择完整的开始日期和结束日期。';else if(inclusiveDays(start.value,end.value)<1)message='结束日期不能早于开始日期。';error.hidden=!message;error.textContent=message;start.setCustomValidity(message);end.setCustomValidity(message);};
+  const validateDates=()=>{let message='';if(!start.value||!end.value)message='请选择完整的开始日期和结束日期。';else if(inclusiveDays(start.value,end.value)<1)message='结束日期不能早于开始日期。';error.hidden=!message;error.textContent=message;setUiValidity(start,message);setUiValidity(end,message);};
   [start,end].forEach(input=>['input','change','blur'].forEach(event=>input.addEventListener(event,validateDates)));
   validateDates();
   bindSickLeaveOverlapGuard(form);
@@ -93,7 +94,7 @@ function bindSingleSickLeave(form,onDone){
   const syncDates=()=>{
     const valid=Boolean(start.value&&end.value&&end.value>=start.value&&start.value.slice(0,7)===end.value.slice(0,7));
     month.value=start.value?`${start.value.slice(0,4)}年${start.value.slice(5,7)}月`:'';
-    end.setCustomValidity(valid?'':'病假日期无效，跨月请分开登记');
+    setUiValidity(end,valid?'':'病假日期无效，跨月请分开登记');
     days.max=String(Math.max(0.5,inclusiveDays(start.value,end.value)||0.5));
   };
   [start,end].forEach(input=>input.addEventListener('change',syncDates));
@@ -140,7 +141,7 @@ async function renderSickLeaveImport(){
     form.elements.month.value=recordMonth.value=state.absenceCorrectionMonth;
     delete state.absenceCorrectionMonth;
   }
-  const importTable=rows=>`<div class="desktop-only table-wrap"><table><thead><tr><th>登记时间 / 来源</th><th>员工 / 景点圈</th><th>病假日期</th><th>类型 / 天数</th><th>登记人</th><th>状态</th></tr></thead><tbody>${rows.map(row=>`<tr class="${row.status==='covered'?'void-row':''}"><td>${esc(row.submitted_at)}<br><small>${esc(sickLeaveSourceLabel(row))}</small></td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)} · ${esc(row.attraction_name||'未分配景点圈')}</small></td><td>${esc(row.leave_start_date)} 至 ${esc(row.leave_end_date)}</td><td>${esc(row.leave_type)} · ${Number(row.leave_days).toFixed(1)}天${row.note?`<br><small>${esc(row.note)}</small>`:''}</td><td>${esc(row.submitter_name)}</td><td>${statusBadge(row)}${row.status==='covered'?`<br><small>${esc(row.void_reason)}</small>`:''}</td></tr>`).join('')}</tbody></table></div><div class="mobile-only mobile-records">${rows.map(row=>`<article class="record-card"><div class="record-line"><strong>${esc(row.employee_name)} · ${esc(row.employee_no)}</strong>${statusBadge(row)}</div><p>${esc(row.attraction_name||'未分配景点圈')} · ${esc(row.leave_type)} · ${Number(row.leave_days).toFixed(1)}天</p><p>${esc(row.leave_start_date)} 至 ${esc(row.leave_end_date)}</p><small>${esc(sickLeaveSourceLabel(row))} · ${esc(row.submitter_name)} · ${esc(row.submitted_at)}</small>${row.note?`<p>${esc(row.note)}</p>`:''}${row.status==='covered'?`<p>${esc(row.void_reason)}</p>`:''}</article>`).join('')}</div>`;
+  const importTable=rows=>`<div class="desktop-only table-wrap"><table><thead><tr><th>登记时间 / 来源</th><th>员工 / 景点圈</th><th>病假日期</th><th>类型 / 天数</th><th>登记人</th><th>状态</th></tr></thead><tbody>${rows.map(row=>`<tr class="${row.status==='covered'?'void-row':''}"><td>${esc(row.submitted_at)}<br><small>${esc(sickLeaveSourceLabel(row))}</small></td><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)} · ${esc(row.attraction_name||'未分配景点圈')}</small></td><td>${esc(row.leave_start_date)} 至 ${esc(row.leave_end_date)}</td><td>${esc(row.leave_type)} · ${Number(row.leave_days).toFixed(1)}天${row.note?`<br><small translate="no">${esc(row.note)}</small>`:''}</td><td translate="no">${esc(row.submitter_name)}</td><td>${statusBadge(row)}${row.status==='covered'?`<br><small>${esc(row.void_reason)}</small>`:''}</td></tr>`).join('')}</tbody></table></div><div class="mobile-only mobile-records">${rows.map(row=>`<article class="record-card"><div class="record-line"><strong>${esc(row.employee_name)} · ${esc(row.employee_no)}</strong>${statusBadge(row)}</div><p>${esc(row.attraction_name||'未分配景点圈')} · ${esc(row.leave_type)} · ${Number(row.leave_days).toFixed(1)}天</p><p>${esc(row.leave_start_date)} 至 ${esc(row.leave_end_date)}</p><small>${esc(sickLeaveSourceLabel(row))} · ${esc(row.submitter_name)} · ${esc(row.submitted_at)}</small>${row.note?`<p translate="no">${esc(row.note)}</p>`:''}${row.status==='covered'?`<p>${esc(row.void_reason)}</p>`:''}</article>`).join('')}</div>`;
   const loadRecords=async()=>{if(!request.isCurrent())return;const sequence=++recordSequence;records.classList.remove('empty');const out=await api('/api/sick-leave-imports/records?'+new URLSearchParams({month:recordMonth.value}));if(sequence!==recordSequence||!request.isCurrent())return;const rows=out.items||[],{visible,covered}=splitCoveredSickRecords(rows);records.innerHTML=rows.length?`${visible.length?importTable(visible):''}${coveredSickDisclosure(covered,importTable(covered))}`:'<div class="empty">所选月份暂无缺勤登记记录</div>';};
   recordMonth.addEventListener('change',()=>loadRecords().catch(error=>toast(error.message,true)));
   form.elements.month.addEventListener('change',()=>{recordMonth.value=form.elements.month.value;result.innerHTML='';loadRecords().catch(error=>toast(error.message,true));});
@@ -277,7 +278,7 @@ async function renderLoa(periodType='LOA'){
         <thead><tr><th>员工</th><th>进入日期</th><th>结束日期</th><th>状态</th><th>备注</th><th>登记人</th><th>操作</th></tr></thead>
         <tbody>${items.map(row=>`<tr><td>${esc(row.employee_name)}<br><small>${esc(row.employee_no)}</small></td>
           <td>${esc(row.starts_on)}</td><td>${row.ends_on?esc(row.ends_on):`<input type="date" value="${today()}" min="${esc(row.starts_on)}" aria-label="${esc(row.employee_name)}的结束日期" data-loa-end-date="${row.id}">`}</td>
-          <td>${row.starts_on>today()?'未开始':!row.ends_on||row.ends_on>=today()?'进行中':'已结束'}</td><td>${esc(row.note||'—')}</td><td>${esc(row.created_by_name)}</td>
+          <td>${row.starts_on>today()?'未开始':!row.ends_on||row.ends_on>=today()?'进行中':'已结束'}</td><td translate="no">${esc(row.note||'—')}</td><td>${esc(row.created_by_name)}</td>
           <td><div class="loa-record-actions">${row.ends_on?'':`<button type="button" class="secondary" data-loa-complete="${row.id}">登记结束</button>`}
           <button type="button" class="secondary" data-loa-cancel="${row.id}">撤销</button></div></td></tr>`).join('')}</tbody></table></div>`:`<div class="empty">暂无${periodType}记录</div>`;
       for(const row of items){

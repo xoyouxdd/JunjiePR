@@ -77,12 +77,27 @@
 .rotation-screen .rt-screen-live .rt-lines {
   --screen-post-height:49px;
 }
+/* Reserve the same space on empty rows for the name, end time and badge or check-in button. */
+.rotation-screen .rt-screen-live:has(.rt-screen-prestart:not([hidden])) .rt-lines {
+  --screen-post-height:51px;
+}
+.rotation-screen .rt-screen-live .rt-lines:has(.rt-post-check-in) {
+  --screen-post-height:55px;
+}
+.rotation-screen .rt-screen-live .rt-line {
+  padding-bottom:0;
+  grid-auto-rows:auto;
+}
+.rotation-screen .rt-screen-live .rt-post-space {
+  min-block-size:var(--screen-row-height, var(--screen-post-height));
+  background:var(--panel); border-radius:3px; border-bottom-color:#b9cadc;
+}
 .rotation-screen .rt-screen-live .rt-post {
   grid-template-columns:minmax(0, 1fr) fit-content(54%);
   grid-template-rows:auto auto;
   align-content:center;
   block-size:auto;
-  min-block-size:var(--screen-post-height);
+  min-block-size:var(--screen-row-height, var(--screen-post-height));
   min-inline-size:0;
   gap:0 4px;
   padding:1px 4px;
@@ -186,6 +201,11 @@
   .rotation-screen .rt-screen-live .rt-post {
     padding:1px 5px;
   }
+  /* 长岗位名换行时仍为两排各六岗和线路表头留出空间。 */
+  .rotation-screen .rt-screen-live .rt-pn {
+    font-size:14px;
+    line-height:1.1;
+  }
   .rt-screen-live .rt-screen-post-details {
     flex-direction:row;
     align-items:center;
@@ -265,9 +285,6 @@
   .rt-screen-live .rt-previous-sort-time { font-size: clamp(10px, .68vw, 13px); }
 
   @supports not (grid-template-rows: subgrid) {
-    .rotation-screen .rt-screen-live .rt-post {
-      min-block-size:var(--screen-fallback-post-height, var(--screen-post-height));
-    }
     .rotation-screen .rt-screen-live .rt-lines { --screen-fallback-rows: 1; }
     .rotation-screen .rt-screen-live .rt-line {
       display: grid;
@@ -459,10 +476,95 @@
 .rotation-screen .rt-top {
   background: linear-gradient(110deg, #102239, #254864 68%, #11263a);
 }
+.rt-screen-ticker {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #67859c;
+  border-radius: 9px;
+  background: #10283e;
+  color: #e2edf7;
+  font-size: clamp(16px, 1.2vw, 26px);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.rt-screen-ticker svg { width: 1.15em; height: 1.15em; }
+.rt-ticker-label {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: .4em;
+  padding: .35em .75em;
+  background: #d2f5ef;
+  color: #0c494a;
+}
+.rt-ticker-window {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, #000 1em, #000 calc(100% - 1em), transparent);
+}
+.rt-ticker-track { display: flex; }
+.rt-ticker-track ul {
+  display: flex;
+  flex: none;
+  min-width: 100%;
+  justify-content: space-around;
+  width: max-content;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  animation: rt-ticker-scroll var(--ticker-duration) linear infinite;
+}
+.rt-ticker-track li {
+  display: flex;
+  align-items: center;
+  gap: .55em;
+  padding-inline: 1em;
+  border-inline-end: 1px solid #577389;
+}
+.rt-ticker-track strong { color: white; }
+.rt-ticker-track li > span {
+  padding: .08em .48em;
+  border-radius: 5px;
+  background: #cde3ff;
+  color: #143e70;
+  font-size: .88em;
+  font-weight: 700;
+}
+.rt-ticker-track small { color: #b6ccdd; font-size: .8em; }
+.rt-screen-ticker button.ghost {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  width: 2.5em;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid #577389;
+  border-radius: 0;
+  background: #203f59;
+  align-self: stretch;
+}
+.rt-screen-ticker :focus-visible { outline: 2px solid white; outline-offset: -3px; }
+.rt-screen-ticker:not(.is-paused) .rt-ticker-play,
+.rt-screen-ticker.is-paused .rt-ticker-pause { display: none; }
+.rt-screen-ticker.is-paused ul { animation-play-state: paused; }
+@keyframes rt-ticker-scroll { to { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .rt-screen-ticker button.ghost, .rt-ticker-track ul[aria-hidden] { display: none; }
+  .rt-ticker-track ul { animation: none; }
+  .rt-ticker-window { overflow-x: auto; mask-image: none; }
+}
+@media (max-width: 560px) {
+  .rt-ticker-label { padding-inline: .5em; }
+  .rt-ticker-label svg { display: none; }
+}
 .rotation-screen .rt-screen-summary > a {
-  border-radius: 12px;
+  border-radius: 9px;
   background: linear-gradient(150deg, #35556d, #213c50);
-  box-shadow: inset 0 1px 2px #ffffff45;
+  box-shadow: none;
 }
 .rotation-screen .rt-screen-summary > a:not(.has-items) {
   color: #c6d7e3;
@@ -505,7 +607,7 @@
   font-size: clamp(10px, .73vw, 13px);
   font-weight: 450;
 }
-.rt-screen-live .rt-line-head:not([data-screen-toggle-e]) .rt-sort-time::before { content: "排序 "; }
+.rt-screen-live .rt-line-head:not([data-screen-toggle-e]) .rt-sort-time::before { content: "排序 "; } html[lang="en"] .rt-screen-live .rt-line-head:not([data-screen-toggle-e]) .rt-sort-time::before { content:"Order "; }
 
 .rotation-screen .duty-token { --duty-size: clamp(24px, 1.75vw, 35px); }
 .rotation-screen .duty-caption .duty-token { --duty-size: clamp(21px, 1.44vw, 29px); }
@@ -519,4 +621,78 @@
   }
   .rotation-screen .rt-top #rtClock { max-width: none; width: max-content; white-space: nowrap; }
   .rotation-screen .rt-top #rtClock b { font-size: clamp(24px, 3.35vw, 38px); font-variant-numeric: tabular-nums; }
+}
+
+/* 休息室大屏。保留各状态的底色，强化顶栏、线路和人员分区的层次。 */
+body.rotation-screen { background: #dfe8f2; }
+.rotation-screen .rt-top {
+  background: linear-gradient(120deg, #0b213e, #16416a 64%, #0f2a49);
+  border-bottom-color: #4ba6c1;
+}
+.rotation-screen .rt-top .rt-brand-en { color: #bee5ff; letter-spacing: .14em; }
+.rotation-screen .rt-top .rt-rotation-totals > span { background: #0c2540b3; color: #e3f1ff; }
+.rotation-screen .rt-top .rt-rotation-totals strong { color: white; font-variant-numeric: tabular-nums; }
+.rotation-screen .rt-top .rt-screen-ticker { border-color: #87b5cd6b; background: #091e36; }
+.rotation-screen .rt-screen-summary > a .rt-screen-metric-label { font-weight: 650; }
+.rotation-screen .rt-screen-live .rt-line-head {
+  background-image: linear-gradient(125deg, #ffffff00, #ffffff90);
+  border-radius: 10px 10px 0 0;
+}
+.rotation-screen .rt-screen-live .rt-line-head .rt-sort-times { font-variant-numeric: tabular-nums; }
+.rotation-screen .rt-screen-live .rt-line:not(.off) .rt-post:not(.closed, .prep, .pending-add, .pending-remove, .rt-batch-on-post, .rt-mode101-fixed) {
+  border-color: #d4dfec;
+}
+.rotation-screen .rt-screen-live .rt-sect { border-color: #c6d6e6; border-radius: 10px; }
+.rotation-screen .rt-screen-live .rt-sect .rt-n { color: #1a4266; background: #e6eff8; font-weight: 700; }
+.rotation-screen .rt-screen-live .rt-chip { border-radius: 7px; }
+.rotation-screen .rt-screen-live .rt-chip > button.primary:not(:disabled, .is-rest-countdown) {
+  background-image: linear-gradient(105deg, #0d3a801f, #0078c936);
+}
+
+/* 横屏时为完整的时分秒留出宽度，避免尾数压住待确认人数。 */
+@media (orientation: landscape) and (min-width: 900px) {
+  .rotation-screen .rt-top .rt-clock { min-width: min-content; }
+}
+@media (min-width: 1400px) {
+  .rotation-screen .rt-screen-summary > a .rt-screen-metric-label { font-size: clamp(16px, 1.05vw, 23px); }
+  .rotation-screen .rt-screen-status .rt-rotation-totals > span { font-size: 14px; }
+  .rotation-screen .rt-screen-live .rt-line-head .rt-sort-times { font-size: 14px; font-weight: 500; }
+  .rotation-screen .rt-screen-live .rt-line-head > span:last-child { font-size: 16px; }
+  .rotation-screen .rt-screen-live .rt-sect h2 { font-size: 19px; }
+  .rotation-screen .rt-screen-live .rt-sect .rt-n { font-size: 15px; }
+  .rotation-screen .rt-screen-live .rt-chip .rt-screen-person-row .rt-screen-person-name {
+    font-size: min(17px, calc(var(--screen-name-width) / 3));
+  }
+  .rotation-screen .rt-screen-live .rt-chip .rt-screen-person-row .rt-screen-person-name.is-four {
+    font-size: min(15px, calc(var(--screen-name-width) / 4));
+  }
+}
+
+/* 窄屏上时钟与人数分行，统计区不足一行时让同步时间自然换行。 */
+@media (max-width: 560px) {
+  .rotation-screen.rt-screen-has-summary .rt-top {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title clock" "sync sync" "metrics metrics";
+    gap: 6px;
+  }
+  .rotation-screen .rt-top .rt-screen-status {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    align-items: center;
+  }
+  .rotation-screen .rt-screen-status .rt-rotation-totals { flex: 2 1 225px; min-width: 0; gap: 4px; }
+  .rotation-screen .rt-screen-status .rt-rotation-totals > span { white-space: normal; gap: 4px; }
+  .rotation-screen .rt-top .rt-sync { flex: 1 1 80px; line-height: 1.4; }
+  .rotation-screen .rt-top .rt-clock { max-width: 148px; justify-content: flex-end; }
+  .rotation-screen .rt-top .rt-clock b { font-size: 25px; }
+  .rotation-screen .rt-top .rt-screen-summary > a .rt-screen-metric-label { font-size: 12px; }
+}
+@media (max-width: 360px) {
+  .rotation-screen .rt-top .rt-title { font-size: 15px; }
+  .rotation-screen .rt-top .rt-brand-en { font-size: 9px; letter-spacing: .04em; }
+  .rotation-screen .rt-top .rt-clock { max-width: 145px; column-gap: 4px; }
+  .rotation-screen .rt-top .rt-rotation-totals > span { font-size: 11px; }
 }

@@ -1,10 +1,11 @@
 """Roster-authorized participation, independent of HR ownership and workbench roles."""
 from datetime import datetime
+from functools import lru_cache
 from contextlib import contextmanager
 import json
 
 from fastapi import HTTPException
-from sqlalchemy import ForeignKey, Integer, String, Text
+from sqlalchemy import ForeignKey, Integer, String, Text, bindparam, select
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database.connection import Base
 from app.v2_models import Attraction, UserAccount
@@ -57,20 +58,74 @@ def formal_scope(db):
         else:db.info['rotation_formal']=previous
 
 
-def contexts(db,no,day=None,*,include_metadata=True):
+def contexts(db,no,day=None,*,include_metadata=True,decoded=None):
     with formal_scope(db):
-        return _contexts(db,no,day,include_metadata=include_metadata)
+        return _contexts(db,no,day,include_metadata=include_metadata,decoded=decoded)
 
 
-def _contexts(db,no,day=None,*,include_metadata=True):
+def _pending_day(db, row):
+    """Read-only input for task counts, never for actions, identity or rendering."""
+    from app.rotation.namespace import runtime_for
+
+    raw = row.state_json
+    # A caller with a write in progress owns its private state. A reader
+    # always reads SQLite first, including on a day reset reusing a version.
+    if (db.new or db.dirty or db.deleted or db.info.get("rotation_transaction")
+            or db.get_bind().dialect.name != "sqlite"
+            or ('rotation_read_snapshot' not in db.info
+                and db.connection().connection.driver_connection.in_transaction)):
+        return json.loads(raw)
+    runtime = runtime_for(db)
+    key = (id(db.get_bind()), row.attraction_id, row.work_date)
+    with runtime.projection_lock:
+        entry = runtime.pending_days.get(key)
+        if entry and entry[0] == raw:
+            return entry[1]
+    value = json.loads(raw)
+    with runtime.projection_lock:
+        if key not in runtime.pending_days and len(runtime.pending_days) >= 4:
+            runtime.pending_days.clear()
+        runtime.pending_days[key] = (raw, value)
+    return value
+
+
+@lru_cache(maxsize=1)
+def _context_queries():
+    from app.rotation.namespace import FORMAL_TABLES as F
+    entry, live = F.RotationRosterEntry, F.RotationDay
+    roster = select(entry.attraction_id).where(
+        entry.employee_no == bindparam("person"), entry.work_date == bindparam("today"))
+    running = select(live).where(live.work_date <= bindparam("today"), live.status == 'live')
+    config = F.RotationConfig
+    return roster, running, running.add_columns(config).outerjoin(config, config.attraction_id == live.attraction_id)
+
+
+def _contexts(db,no,day=None,*,include_metadata=True,decoded=None,pending_only=False):
     """Only the effective roster (day overrides week), or a currently running board."""
     from app.rotation import service as S
     from app.rotation.namespace import FORMAL_TABLES as F
     day=day or datetime.now().date().isoformat()
-    aids={r[0] for r in db.query(F.RotationRosterEntry.attraction_id).filter_by(employee_no=no,work_date=day)}
+    roster, running, joined = _context_queries()
+    snapshot = db.info.get('rotation_read_snapshot')
+    aids = set(db.scalars(roster, {"person": no, "today": day}))
     live={}
-    for row in db.query(F.RotationDay).filter(F.RotationDay.work_date <= day, F.RotationDay.status == 'live'):
-        state=json.loads(row.state_json)
+    if snapshot is None:
+        rows = db.scalars(running, {"today": day})
+    else:
+        # Personal scope and its task count read the same pinned snapshot.
+        # Do not reuse these rows in the action or standalone auth paths.
+        rows = []
+        for row, cfg in db.execute(joined, {"today": day}):
+            rows.append(row)
+            snapshot[(F.RotationDay, row.attraction_id, row.work_date)] = row
+            if cfg is not None:
+                snapshot[(F.RotationConfig, row.attraction_id)] = cfg
+    for row in rows:
+        state = _pending_day(db, row) if pending_only else json.loads(row.state_json)
+        if decoded is not None:
+            # Only this request may reuse the decoded state. Match the exact
+            # stored text, even across a day rebuild with a reused version.
+            decoded[row.state_json] = state
         if row.work_date != day:
             if state.get('ruleVersion') != 2:
                 continue
@@ -96,13 +151,17 @@ def _contexts(db,no,day=None,*,include_metadata=True):
     return out
 
 
-def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=None, current_day=None):
+def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=None, current_day=None, decoded=None):
     """Count committed tasks using the same formal workday and clock as the personal board."""
     from app.rotation import forecast as F, service as S
     from app.rotation.engine import Engine
     from app.rotation.namespace import FORMAL_TABLES
     with formal_scope(db):
-        aids = ({choice['id'] for choice in _contexts(db, employee_no, include_metadata=False)}
+        pending_only = decoded is None and current_day is None
+        if decoded is None:
+            decoded = {}
+        aids = ({choice['id'] for choice in _contexts(
+                    db, employee_no, include_metadata=False, decoded=decoded, pending_only=pending_only)}
                 if attraction_ids is None else set(attraction_ids))
         if home_attraction_id:
             aids.add(home_attraction_id)
@@ -113,10 +172,15 @@ def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=
             else:
                 cfg = S.load_config(db, aid, read_only=True)
                 day, minute = S.clock_now(cfg)
-                row = db.query(FORMAL_TABLES.RotationDay).filter_by(attraction_id=aid, work_date=day, status='live').first()
+                model = FORMAL_TABLES.RotationDay
+                row = db.info.get('rotation_read_snapshot', {}).get((model, aid, day))
+                if row is None:
+                    row = db.query(model).filter_by(attraction_id=aid, work_date=day, status='live').first()
             if row is None or row.status != 'live':
                 continue
-            state = json.loads(row.state_json)
+            if row.state_json not in decoded:
+                decoded[row.state_json] = _pending_day(db, row) if pending_only else json.loads(row.state_json)
+            state = decoded[row.state_json]
             person = state.get('persons', {}).get(employee_no)
             if state.get('ruleVersion') != 2 or not person:
                 continue
@@ -130,8 +194,8 @@ def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=
         return count
 
 
-def personal_scope(db,user,selected=None):
-    choices=contexts(db,user.employee.employee_no,getattr(user,'rotation_work_day',None),include_metadata=False)
+def personal_scope(db,user,selected=None,*,decoded=None):
+    choices=contexts(db,user.employee.employee_no,getattr(user,'rotation_work_day',None),include_metadata=False,decoded=decoded)
     home=user.employee.attraction_id
     if not choices and not user.rotation_temporary and home:
         circle=db.get(Attraction,home)

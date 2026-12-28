@@ -242,10 +242,12 @@ def test_acting_ta_gsm_is_reviewed_by_am_or_formal_gsm_across_circles() -> None:
         assert any(item["type"] == "supervisor_review" for item in actions)
         assert client.post(f"/api/supervisor-reviews/{record_id}", json={"action": "confirm"}).status_code == 200
         assert record_id in {row["id"] for row in client.get("/api/supervisor-reviews", params={"view": "history"}).json()["items"]}
-        assert client.post(f"/api/supervisor-reviews/{record_id}", json={"action": "restore"}).status_code == 200
+        latest = client.get("/api/supervisor-reviews", params={"view": "history", "record_id": record_id}).json()["items"][0]
+        restored = client.post(f"/api/supervisor-reviews/{record_id}", json={"action": "restore", "expected_revision": latest["review_revision"]})
+        assert restored.status_code == 200
         login(client, "AMTEST01")
         assert record_id in {row["id"] for row in client.get("/api/supervisor-reviews").json()["items"]}
-        assert client.post(f"/api/supervisor-reviews/{record_id}", json={"action": "confirm"}).status_code == 200
+        assert client.post(f"/api/supervisor-reviews/{record_id}", json={"action": "confirm", "expected_revision": restored.json()["record"]["review_revision"]}).status_code == 200
 
 
 def test_who_may_credit_supervisors() -> None:

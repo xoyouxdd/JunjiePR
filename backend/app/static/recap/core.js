@@ -402,7 +402,7 @@ async function save(manual){
   if(k==='event'){check(!v.提醒截止||!tracking&&v.提醒截止>=db.date,'持续提醒请填今天或以后的日期，不能同时设为待办');if(r.v.邮件正文&&r.v.邮件正文===v.邮件正文&&['时间','简述','处理经过','待确认结果'].some(f=>v[f]!==r.v[f]))delete v.邮件正文}if(k==='event')check(v.分类&&v.简述&&v.时间,'请填写分类、时间及简述');
   if(state==='已填写')check(Object.keys(v).length,'请填写内容');
   if(tracking)for(const f of follow)if(val(f)&&(closing||f!=='关闭结果'))v[f]=val(f);
-  if(closing){check(r.num,'请先保存待办');check(v.关闭结果,'请输入关闭结果');if(!manual||!confirm('确认关闭？将保留结果、确认人和时间。'))return false;v.确认人=me;v.确认时间=now()}
+  if(closing){check(r.num,'请先保存待办');check(v.关闭结果,'请输入关闭结果');if(!manual||!recapConfirm('确认关闭？将保留结果、确认人和时间。'))return false;v.确认人=me;v.确认时间=now()}
   check(!/1[3-9]\d{9}|https?:\/\/|\d{17}[xX0-9]/.test(JSON.stringify(v)),'请去掉个人号码或外部链接');
   saving=true;
   const saved=await tx((x,d,u)=>{
@@ -573,7 +573,7 @@ async function act(code){
  }
  if(a==='learn'||a==='skip')return learn(a)
 
- if(['locate','resolve','retry','discardCell'].includes(a))return fix(a);if(a==='refresh'&&view==='close'&&problem){if(confirm('刷新将丢弃尚未写入的输入，确认已另行保留？')){pending.clear();problem=null;go('close')}return}
+ if(['locate','resolve','retry','discardCell'].includes(a))return fix(a);if(a==='refresh'&&view==='close'&&problem){if(recapConfirm('刷新将丢弃尚未写入的输入，确认已另行保留？')){pending.clear();problem=null;go('close')}return}
  if(!dlg.open&&!await flush())return;
  if(['date14','back14','defer14'].includes(a))return action14(a,id)
  if(past14&&['advance','reset','assign12'].includes(a))throw Error('请先返回今日')
@@ -603,7 +603,7 @@ async function act(code){
  if(a==='reload'){const r=edit.latest;abandon();editor(r);return}
  if(['grant','revoke','qualify','roster'].includes(a))return configure(a,id);
  if(a==='sign'||a==='final'){
-  if(confirm(a==='sign'?'确认本人 '+[...pendingShifts(day(),id),id+'C'].join('、')+' 及本组内容？未填写将原样保留。':'确认定稿并复制正文？请在 Outlook 粘贴后自行发送。')){await signing(id);if(a==='final')await act('copy')}return;
+  if(recapConfirm(a==='sign'?'确认本人 '+[...pendingShifts(day(),id),id+'C'].join('、')+' 及本组内容？未填写将原样保留。':'确认定稿并复制正文？请在 Outlook 粘贴后自行发送。')){await signing(id);if(a==='final')await act('copy')}return;
  }
  const pk=storage+'-preview-'+me;
  if(a==='pin'){sessionStorage.setItem(pk,JSON.stringify(preview));say('已暂存于本窗口，仅自己可见');return}
@@ -630,7 +630,7 @@ async function act(code){
   modal(id+' · 定稿 V'+s,small('汇总 '+f.who+' · '+f.time)+'<div class="mail">'+previewHTML(f)+'</div>',(id===db.date&&canSign(db,day(),me)?b('restore13:'+id+':'+s+':'+day().rev,'恢复为工作稿'):'')+b('frozen:'+id+':'+s,'导出定稿')+b('done','返回'));return
  }
  if(a==='frozen'){download('Recap-'+id+'-定稿V'+s+'.html','<!doctype html><meta charset="utf-8">'+mail(db.days[id].finals[Number(s)-1]).html);return}
- if(a==='advance'&&sent11(day()))guard13(day());if(a==='advance'&&fault13)throw Error('请先处理未保存的草稿');if(a==='advance'&&confirm(sent11(day())?'进入下一运营日？本日已确认发送，将永久清除本日定稿、明细和照片。保留未结待办及次日安排，未提交草稿单独存放，需本人处理。':'进入下一运营日？尚未确认发送，当前记录将保留，可从页面顶部返回补录。'))return advance();
+ if(a==='advance'&&sent11(day()))guard13(day());if(a==='advance'&&fault13)throw Error('请先处理未保存的草稿');if(a==='advance'&&recapConfirm(sent11(day())?'进入下一运营日？本日已确认发送，将永久清除本日定稿、明细和照片。保留未结待办及次日安排，未提交草稿单独存放，需本人处理。':'进入下一运营日？尚未确认发送，当前记录将保留，可从页面顶部返回补录。'))return advance();
 }
 document.addEventListener('click',async e=>{
  const el=e.target.closest('[data-a]');if(!el||el.disabled)return;
@@ -639,3 +639,5 @@ document.addEventListener('click',async e=>{
   if(dlg.open)status(err.message);else say(err.message);
  }
 });
+
+function recapConfirm(message){return window.confirm(window.FZLanguage?.text(message) ?? message);}

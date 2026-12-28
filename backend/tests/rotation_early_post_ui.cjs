@@ -14,7 +14,7 @@ const root=path.resolve(__dirname,'../..'),sleep=ms=>new Promise(r=>setTimeout(r
   await ok(await context.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'daily-fixture-2026'}}));
   await ok(await context.request.put(base+'/api/rotation-board/config',{data:{lines:[{id:'A',posts:[{name:'小C'},{name:'普通岗1'},{name:'普通岗2'}]},{id:'B',posts:[{name:'普通岗3'},{name:'快迎'},{name:'普通岗4'}]},...['D2','E'].map(id=>({id,standby:true,posts:Array.from({length:5},(_,i)=>({name:'备用'+i}))}))]}}));
   const date='2026-10-06',url=base+'/api/rotation-board/daily/'+date;
-  const before=await ok(await context.request.get(url));await ok(await context.request.post(url,{data:{action:'draft_generate',revision:before.revision}}));
+  const before=await ok(await context.request.get(url));await ok(await context.request.post(url,{data:{action:'draft_generate',revision:before.revision,confirm_regenerate:true,roster_revision:before.roster.revision}}));
   await page.goto(base+'/rotation-board');await page.locator('[data-tab=draft]').click();
   await page.locator('[data-daily-date]').selectOption(date);await page.waitForFunction(date=>daily.data?.date===date&&!daily.loading,date);
   const initial=await ok(await context.request.get(url)),pid=initial.draft.plan.crew['B#0'];assert(pid);assert.equal(initial.draft.persons[pid].start,435);

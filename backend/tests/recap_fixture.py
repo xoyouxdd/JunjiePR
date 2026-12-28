@@ -47,4 +47,13 @@ with exclusive_data(path):
             S.save_roster(db,heat.id,{'people':people,'days':{day:shifts},'hours':{}},scope='day',
                           file_name='隔离权限班表.xlsx',uploader_id=None,uploader_name='隔离测试')
     import uvicorn
-    uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),log_level='warning')
+    server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='warning'))
+    if '--stop-on-eof' in sys.argv:
+        from threading import Thread
+
+        def stop_on_eof():
+            sys.stdin.buffer.read()
+            server.should_exit = True
+
+        Thread(target=stop_on_eof, daemon=True).start()
+    server.run()

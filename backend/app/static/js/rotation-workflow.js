@@ -149,7 +149,7 @@ function workflowPools(n,view){
   return html;
 }
 function workflowBoardContent(day,n,ops,view={}){
-  const context={...view,day};
+  const context={...view,day,maxPosts:rotationMaxPosts(day.lines)};
   const notes=!view.daily&&!view.readOnly&&!view.viewOnly&&typeof boardDayNotes==='function'?boardDayNotes(day.date):'';
   const unseat=view.daily&&view.editable?'<div class="rt-daily-return" data-daily-return>拖入姓名移回待安排区</div>':'';
   return `<div class="rt-board${view.daily?' rt-daily-board':''}"><div class="rt-lines">${day.lines.map(line=>lineCard(line,n,ops,context)).join('')}${notes}</div><div class="rt-pool">${unseat}${workflowPools(n,context)}</div></div>`;

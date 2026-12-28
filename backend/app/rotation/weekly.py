@@ -302,7 +302,7 @@ def action(db, aid, anchor, body, user, actor, *, authorize=None, single_note=No
                 changes = [dict(day=d,pid=p,cell=old.get(d,{}).get(p,c)) for (d,p),c in baseline.items()]
             if not isinstance(changes,list) or len(changes)>len(baseline):
                 raise S.ActionError('修改范围无效')
-            seen, log, affected = set(), [], defaultdict(set)
+            seen, log, affected = set(), [], defaultdict(dict)
             requests = defaultdict(dict)
             duty_changes = defaultdict(dict)
             pending = defaultdict(dict)
@@ -345,7 +345,8 @@ def action(db, aid, anchor, body, user, actor, *, authorize=None, single_note=No
                     log.append(dict(day=day,pid=pid,before=before,after=after))
                     overlay.setdefault(day,{})[pid]=after
                     if any(before[k]!=after[k] for k in EMPTY if k!='note'):
-                        affected[day].add(pid)
+                        # 每日班表可能另有人工调整，保存及恢复都按本次周表的前后差异合并。
+                        affected[day][pid] = before
                     # Ordinary swaps are replayed once against the day's actual occupants.
                     # A restored empty slot can mean either unassigned or manually cancelled.
                     if 'opDuty' in after and (restore is not None or pid in requests[day]) and any(

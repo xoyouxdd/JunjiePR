@@ -6,6 +6,35 @@ const report=path.join(root,'.handover_review/rotation-meal-reserve');fs.mkdirSy
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function ok(response){assert(response.ok(),await response.text());return response.json();}
 
+async function checkQuickMealDrop(screen,source,target,confirm){
+  // Cross into the meal pool in the last mouse move. WebKit can skip dragover
+  // when the mouse is released immediately, even though dragenter fired.
+  const center=async locator=>{
+    const box=await locator.boundingBox();
+    assert(box,'drag endpoint must be visible');
+    return {x:box.x+box.width/2,y:box.y+box.height/2};
+  };
+  const writes=[];
+  const record=request=>{
+    if(request.method()==='POST'&&request.url().endsWith('/api/rotation-screen/act'))writes.push(request.url());
+  };
+  screen.on('request',record);
+  try{
+    const start=await center(source),end=await center(target);
+    await screen.mouse.move(start.x,start.y);
+    await screen.mouse.down();
+    try{
+      await screen.mouse.move((start.x+end.x)/2,(start.y+end.y)/2);
+      await screen.mouse.move(end.x,end.y);
+    }finally{await screen.mouse.up();}
+    await confirm.waitFor();
+    assert.equal(await confirm.count(),1,'one quick drag must open one confirmation');
+    await screen.getByRole('button',{name:'取消',exact:true}).click();
+    await confirm.waitFor({state:'hidden'});
+    assert.deepEqual(writes,[],'cancelling a quick drag must not submit a move');
+  }finally{screen.off('request',record);}
+}
+
 async function checkParameterEditsSurviveLiveUpdate(manager, base, clock) {
   const config = base + '/api/rotation-board/config';
   const {settings} = await ok(await manager.request.get(config));
@@ -49,15 +78,23 @@ async function checkMorningRest(member,base,source){
     Object.assign(data.person,{state:'rest',start:435,readyAt:450,breakKind:'rest',morningRest:true,
       morningRestBatchAt:449,batchCheckedIn:true,canDepart:false,confirmationTokens:{},assign:null,task:null});
     data.confirmations=[];
-    await phone.route('**/api/rotation-board/me*',route=>route.fulfill({json:data}));
+    // A live refresh can arrive after networkidle. Its server time must
+    // advance with the simulated client instead of resetting to 07:15:00.
+    let seconds=0;
+    await phone.route('**/api/rotation-board/me*',route=>route.fulfill({
+      json:{...data,clock:{...data.clock,minute:data.clock.minute+seconds/60}}
+    }));
     await phone.addInitScript(()=>{window.elapsed=0;performance.now=()=>window.elapsed;});
     await phone.goto(base+'/?view=actionCenter');
     const panel=phone.locator('[data-formal-rotation-todo]');
     await panel.getByText('休息至 07:30',{exact:true}).waitFor();
     await panel.getByText('15分00秒',{exact:true}).waitFor();
     await phone.waitForLoadState('networkidle');
-    await phone.evaluate(()=>{window.elapsed=1000;});
-    await panel.getByText('14分59秒',{exact:true}).waitFor({timeout:4000});
+    for(const expected of ['14分59秒','14分58秒']){
+      seconds++;
+      await phone.evaluate(value=>{window.elapsed=value;},seconds*1000);
+      await panel.getByText(expected,{exact:true}).waitFor({timeout:4000});
+    }
     assert.match(await panel.innerText(),/系统将在 07:29 安排岗位/);
     assert.equal(await panel.locator('[data-rotation-task=depart]').count(),0);
     assert(await panel.locator('.rt-morning-rest').evaluate(el=>{
@@ -209,8 +246,11 @@ async function main(){try{
     const roomTarget=screen.locator('[data-f-pool=meal] > h2');
     await roomSource.waitFor();
     await screen.waitForFunction(()=>nowMin()===655);
-    await roomSource.dragTo(roomTarget);
     const roomConfirm=screen.getByRole('button',{name:'确认移动',exact:true});
+    await checkQuickMealDrop(screen,roomSource,roomTarget,roomConfirm);
+    assert.equal((await board()).persons.find(p=>p.pid===roomWorker).state,'rest');
+    console.log(engine+': quick rest-to-meal drop, single confirmation, cancel without write PASS');
+    await roomSource.dragTo(roomTarget);
     await roomConfirm.waitFor();
     await screen.getByRole('button',{name:'取消',exact:true}).click();
     assert.equal((await board()).persons.find(p=>p.pid===roomWorker).state,'rest');

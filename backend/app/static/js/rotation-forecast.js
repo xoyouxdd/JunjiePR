@@ -31,7 +31,7 @@ async function forecastSend(body){
 function forecastRoutes(task){return `<ul>${(task?.routes||[]).map(r=>`<li>${esc(r.name)}：${esc(r.from)} → ${esc(r.to)}</li>`).join('')}</ul>`;}
 function forecastOverdue(p,n){
   if(p.state==='exception')return '<span class="rt-forecast-overdue">已超时</span>';
-  if(!p.canDepart)return '';
+  if(!p.canDepart||p.task?.deadlineAt===null)return '';
   // The deadline includes closed-line pauses and delayed openings.
   const deadline=p.task?.deadlineAt,windowMinutes=p.task?.timeoutWindowMinutes??3;
   const start=Number.isFinite(deadline)?deadline-windowMinutes:p.readyAt;
@@ -49,7 +49,7 @@ function forecastUnclaimedMealVisible(day,p){
 function forecastNameMarkBadges(day,p){
   return forecastUnclaimedMealVisible(day,p)?'<span class="rt-badge meal" data-f-name-mark-badge="meal">未休饭</span>':'';
 }
-function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=false}={}){
+function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=false,maxPosts=0}={}){
   const manage=!viewOnly&&forecastOperator(),editPosts=manage&&forecastPostOperator(),personTag=manage?'button':'span',screen=forecastScreen();
   const phone=forecastPhoneBoard();
   const times=`<span class="rt-sort-times"><span class="rt-sort-time" title="当前线路排序时间">${forecastClock(L.sortAt||0)}</span><span class="rt-previous-sort-time">上次 ${forecastClock(L.previousSortAt)}</span></span>`;
@@ -125,9 +125,9 @@ function forecastLineCard(L,n,ops,{day=RT.data.day,viewOnly=false,expandScreenE=
     const footer=marks||checkIn?`<span class="rt-screen-post-footer"><span class="rt-screen-slot-marks">${marks}</span>${checkIn}</span>`:'';
     const details=note||footer?`<span class="rt-screen-post-details">${note}${footer}</span>`:'';
     return `<div class="${rowClass}" ${rowAttrs}${batch?' title="系统批量上岗"':''}>${label}<span class="rt-who-name rt-post-person-main">${screenName}${timing}</span>${details}</div>`;
-  }).join('');
+  }).join('')+rotationLineSpaces(L,maxPosts);
   const eRows=toggleE?` style="--screen-e-rows:${expandScreenE?L.posts.length+1:1}"`:'';
-  const posts=showPhoneToggle?`<div id="${postsId}"${phoneCollapsed?' hidden':''}>${rows}</div>`:rows;
+  const posts=showPhoneToggle?`<div class="rt-phone-posts" id="${postsId}"${phoneCollapsed?' hidden':''}>${rows}</div>`:rows;
   return `<div class="rt-line${L.active?'':' off'}${hideRows||phoneCollapsed?' is-collapsed':''}${toggleE?' rt-screen-e-line':''}${screen?'':' rt-compact-line'}"${eRows}>${head}${posts}</div>`;
 }
 function forecastPreparing(p){return p.upcomingShift||p.state==='notyet'&&(p.canBatchCheckIn||p.batchCheckedIn);}
@@ -332,8 +332,15 @@ function forecastPoolPerson(pid){
   return sick?{...sick,rosterDate:day.date}:weeklyOffPeople(day).find(p=>p.pid===pid);
 }
 function forecastNeedsShift(p){return p.rosterSick&&!(Number.isFinite(p.start)&&Number.isFinite(p.end));}
+function dispatchNoteHint(){
+  return typeof me!=='undefined' && me?.capabilities?.can_operate && !me.capabilities.admin_tabs
+    ? '<p class="field-hint">手填的调度备注会在休息室大屏滚动显示，最长 1 小时。请勿填写私人信息，留空不播。</p>' : '';
+}
 function forecastAwayReasonField(){
-  return '<label>出圈理由（选填）<textarea name="reason" rows="2" maxlength="500"></textarea></label>';
+  return '<label>出圈理由（选填）<textarea name="reason" rows="2" maxlength="500"></textarea></label>'+dispatchNoteHint();
+}
+function forecastHoldReasonField(){
+  return '<label>定岗说明（选填）<input name="reason" maxlength="100"></label>'+dispatchNoteHint();
 }
 function forecastChoosePool(p, selected='pending', {allowAway=true,originalContext=null}={}){
   const context=p.rosterSick?null:originalContext||forecastPersonContext(p);
@@ -552,8 +559,10 @@ function forecastPerson(p){
       else if(action==='post_hold'){
         const title=p.postHold?'取消持续定岗':'设置持续定岗';
         const hold={...base,line:p.line,i:p.postIndex,on:!p.postHold,person_context:context,expected_hold:p.postHold??null};
-        if(!p.postHold)hold.reason='现场持续定岗';
-        confirmBox(title,`<p>${esc(p.name)} · ${esc(p.post||'')}</p>`,'确认',()=>forecastRun(hold),{lockWhileSubmitting:true});
+        const summary=`<p>${esc(p.name)} · ${esc(p.post||'')}</p>`;
+        if(p.postHold)confirmBox(title,summary,'确认',()=>forecastRun(hold),{lockWhileSubmitting:true});
+        else formBox(title,summary+forecastHoldReasonField(),
+          v=>forecastRun({...hold,reason:v.reason.trim()||'现场持续定岗'}),{okText:'确认'});
       }
       else if(action==='pool')forecastChoosePool(p,rotationPlanPerson(p,null,true).pool,{allowAway:false,originalContext:context});
       else if(action==='away'){
@@ -1037,7 +1046,16 @@ function forecastHead(line){
     host.querySelector('[data-f-transfer]')?.addEventListener('click',()=>forecastTransferForm(line));
     host.querySelector('[data-f-delete-post]')?.addEventListener('click',()=>rotationDeletePostPicker(emptyPosts,({post,i,key},form)=>
       rotationConfirmDeletePost(lineContext.date,line,i,post,()=>forecastRun({action:'post_delete',line,i,post_key:key,expected_snapshot:snapshot}),form)));
-    host.querySelector('[data-f-line]').onclick=()=>confirmBox(L.active?'停用线路':'启用线路',`<p>${lineContext.planRevision?'将调整当天的预排人员；首班开始后须重新核对。':'按当前现场站位调整本线路。'}</p>`,L.active?'停用':'启用',()=>forecastRun({action:'line',line,active:!L.active,line_context:lineContext}));
+    host.querySelector('[data-f-line]').onclick=()=>{
+      const scheduled=L.posts.filter(p=>L.active?pendingCloseTime(p):Number.isFinite(p.resumeCloseMinute));
+      const detail=scheduled.map(p=>{
+        const expired=!L.active&&nowMin()>=p.resumeCloseMinute;
+        return `<li>${esc(p.name)} · ${esc(p.closeAt)} ${expired?'已到期，保持撤岗，需单独重开':'保留撤岗计划'}</li>`;
+      }).join('');
+      const hint=lineContext.planRevision?'将调整当天的预排人员，请在首班开始后重新核对。':'按当前现场站位调整本线路。';
+      confirmBox(L.active?'停用线路':'启用线路',`<p>${hint}</p>${detail?'<ul>'+detail+'</ul>':''}`,
+        L.active?'停用':'启用',()=>forecastRun({action:'line',line,active:!L.active,line_context:lineContext}));
+    };
   });
 }
 function forecastAdd(){
@@ -1186,8 +1204,15 @@ document.addEventListener('dragstart',event=>{
     transfer.setData('text/plain','rotation-person:'+source.pid);
   }
 },true);
+function isRestToMealTarget(target){
+  return forecastDrag?.kind==='rest-to-meal'&&target.closest('[data-f-pool=meal]');
+}
+// WebKit 快速松手时可能只有 dragenter，来不及触发第一次 dragover。
+document.addEventListener('dragenter',event=>{
+  if(isRestToMealTarget(event.target))event.preventDefault();
+},true);
 document.addEventListener('dragover',event=>{
-  if(forecastDrag?.kind==='rest-to-meal'&&event.target.closest('[data-f-pool=meal]'))event.preventDefault();
+  if(isRestToMealTarget(event.target))event.preventDefault();
   else if(forecastActive()&&forecastOperator()&&!forecastPhoneBoard()&&event.target.closest('[data-f-slot],[data-f-pool]:not([data-f-pool=exception])'))event.preventDefault();
 },true);
 document.addEventListener('dragend',()=>{if(!forecastTouch){forecastDrag=null;RT.dragging=false;RT.pressing=false;}},true);

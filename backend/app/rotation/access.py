@@ -51,6 +51,7 @@ class RotationActor:
     entered_by: Employee | None = None
     temporary: bool = False
     formal: bool = False
+    can_broadcast: bool = False
 
     @property
     def actor_id(self) -> int | None:

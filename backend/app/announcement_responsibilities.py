@@ -26,9 +26,25 @@ def responsibility(db, announcement):
 
 
 def member_ids(db, announcement):
+    return members_for(announcement, responsibility(db, announcement))
+
+
+def members_for(announcement, group):
     from app import announcements as domain
-    group = responsibility(db, announcement)
     return domain.unpack(group.member_ids_json) if group else [announcement.owner_id]
+
+
+def has_handover_access(db, user):
+    """Same publisher and current scope rules as can_view_handover for non-admins."""
+    if db.query(Announcement.id).filter_by(publisher_id=user.id).first():
+        return True
+    groups = {g.scope_key: g for g in db.query(AnnouncementResponsibility)}
+    if not groups:
+        return db.query(Announcement.id).filter_by(owner_id=user.id).first() is not None
+    rows = db.query(Announcement, AnnouncementVersion).join(
+        AnnouncementVersion, (AnnouncementVersion.announcement_id == Announcement.id) &
+        (AnnouncementVersion.number == Announcement.current_version))
+    return any(user.id in members_for(a, groups.get(scope_key(v))) for a, v in rows.yield_per(32))
 
 
 def manages(db, user, announcement):
@@ -37,10 +53,11 @@ def manages(db, user, announcement):
     return user.id in member_ids(db, announcement)
 
 
-def people(db, ids):
-    lookup = {e.id: {"id": e.id, "name": e.name, "employee_no": e.employee_no}
-        for e in db.query(Employee).filter(Employee.id.in_(ids))}
-    return [lookup[id] for id in ids if id in lookup]
+def people(db, ids, *, employees=None):
+    if employees is None:
+        employees = {e.id: e for e in db.query(Employee).filter(Employee.id.in_(ids))}
+    return [{"id": employees[key].id, "name": employees[key].name, "employee_no": employees[key].employee_no}
+            for key in ids if key in employees]
 
 
 def snapshot(rows):

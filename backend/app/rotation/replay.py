@@ -25,7 +25,7 @@ def opening_status(state, line, index):
 
 def lines_view(state, *, line_id=None, retain_completed_times=False):
     from app.rotation.forecast import scheduled_opening, sort_time
-    from app.rotation.engine import removable_empty_post, reserved_post_pid
+    from app.rotation.engine import _m, removable_empty_post, reserved_post_pid
 
     people = state['persons']
     lines = []
@@ -51,6 +51,8 @@ def lines_view(state, *, line_id=None, retain_completed_times=False):
                 'openAt': post.get('openAt'), 'openExpired': bool(post.get('openExpired')),
                 'closeAt': post.get('closeAt') if retain_completed_times or not post.get('closedAuto') else None,
                 **({'closedAuto': True} if post.get('closedAuto') else {}),
+                **({'resumeCloseMinute': _m(post['closeAt'])} if retain_completed_times and not line.get('active')
+                   and post.get('closeAt') and (post.get('resumeOpen') or post.get('resumeScheduled')) else {}),
                 'scheduledOpening': scheduled_opening(post),
                 'closeMode': post.get('closeMode'), 'opened': post.get('opened'), 'seven': post.get('seven'),
                 'canDeletePost': state.get('status') == 'live' and removable_empty_post(state, line, index),

@@ -16,9 +16,10 @@ from xml.etree import ElementTree
 import fitz
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 from PIL import Image, ImageStat
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import or_
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from app import announcement_responsibilities as responsibilities
@@ -31,6 +32,8 @@ from app.v2_models import (Announcement, AnnouncementAsset, AnnouncementDelivery
     AnnouncementProjectMember, AnnouncementVersion, Employee, StoredFile, UserAccount)
 from app.upload_storage import remove_upload_file, save_upload
 from app.services.audit import write_audit
+from app.services.announcement_page import AnnouncementPage
+from app.services.background_admission import wait_for_delivery
 from app.http_utils import client_ip
 
 router = APIRouter(prefix="/announcements", tags=["announcements"])
@@ -199,20 +202,40 @@ def write_version(db, announcement, payload, user, number):
     db.add(row)
     db.flush()
     if payload.training_required:
-        training.set_trainers(db, row, payload.trainer_scope, user.employee.attraction_id, payload.trainer_ids)
+        training.set_trainers(db, row, payload.trainer_scope, user.employee.attraction_id, payload.trainer_ids,
+                              notify_now=number == announcement.current_version)
     return row
 
 
+async def _after_delivery(request, db, read, *args):
+    await wait_for_delivery(request, db, domain.sync_for_read)
+
+    def snapshot():
+        db.execute(text("BEGIN"))
+        result = read(db, *args)
+        db.commit()
+        return result
+
+    return await run_in_threadpool(snapshot)
+
+
 @router.get("/options")
-def options(db: Session = Depends(get_db), user: V2User = Depends(current_user)):
+async def options(request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user), initial: bool = False):
+    return await _after_delivery(request, db, _options, user, initial)
+
+
+def _options(db, user, initial):
     config = domain.grant_config(db, user.id)
-    return {"categories": domain.CATEGORIES, "tiers": domain.TIERS,
+    result = {"categories": domain.CATEGORIES, "tiers": domain.TIERS,
             "circles": [{"id": id, "name": name} for id, name in domain.live_circles(db).items()],
             "publisher": config, "can_publish": bool(config["circles"] or config["projects"]),
-            "can_handover": domain.admin(user) or bool(config["circles"] or config["projects"]) or any(domain.can_view_handover(db, user, a) for a in db.query(Announcement)),
+            "can_handover": domain.admin(user) or bool(config["circles"] or config["projects"]) or responsibilities.has_handover_access(db, user),
             "can_train": user.has_role("TR"),
             "can_admin": domain.admin(user), "can_follow": user.has_role("SUPERVISOR", "TA_SUPERVISOR", "TA_GSM", "GSM", "AM") or domain.admin(user),
-            "counts": domain.summary(db, user)}
+            "counts": domain.committed_summary(db, user)}
+    if initial:
+        result["initial_page"] = _feed(db, user, "pending", "", "", 1)
+    return result
 
 
 @router.get("/training-options")
@@ -224,40 +247,76 @@ def training_options(db: Session = Depends(get_db), user: V2User = Depends(curre
 
 
 @router.get("/summary")
-def summary(db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    return domain.summary(db, user)
+async def summary(request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
+    return await _after_delivery(request, db, domain.committed_summary, user)
 
 
 @router.get("")
-def listing(view: Literal["pending", "history", "favorites", "manage", "training"] = "pending", q: str = Query("", max_length=100),
+async def listing(request: Request, view: Literal["pending", "history", "favorites", "manage", "training"] = "pending", q: str = Query("", max_length=100),
             category: str = "", page: int = Query(1, ge=1), db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    domain.sync_current(db)
-    receipts = db.query(AnnouncementDelivery).filter_by(employee_id=user.id).all()
-    mine = {r.version_id: r for r in receipts}
-    favorites = {r.announcement_id for r in db.query(AnnouncementFavorite).filter_by(employee_id=user.id)}
-    items = []
-    visible_record_ids = {}
+    return await _after_delivery(request, db, _feed, user, view, q, category, page)
+
+
+def _receipt_page(db, user, view, q, category, page):
+    """Choose the visible version first, then apply filters and page boundaries."""
+    if view == "pending":
+        query = db.query(Announcement, AnnouncementVersion).join(
+            AnnouncementVersion, (AnnouncementVersion.announcement_id == Announcement.id) &
+            (AnnouncementVersion.number == Announcement.current_version)
+        ).join(AnnouncementDelivery, AnnouncementDelivery.version_id == AnnouncementVersion.id).filter(
+            AnnouncementDelivery.employee_id == user.id, AnnouncementDelivery.status == "pending")
+    else:
+        archived = db.query(AnnouncementVersion.announcement_id.label("aid"),
+                            func.max(AnnouncementVersion.number).label("number")).join(
+            AnnouncementDelivery, AnnouncementDelivery.version_id == AnnouncementVersion.id
+        ).filter(AnnouncementDelivery.employee_id == user.id, AnnouncementDelivery.status != "pending"
+        ).group_by(AnnouncementVersion.announcement_id).subquery()
+        query = db.query(Announcement, AnnouncementVersion).join(
+            archived, archived.c.aid == Announcement.id
+        ).join(AnnouncementVersion, (AnnouncementVersion.announcement_id == Announcement.id) &
+               (AnnouncementVersion.number == archived.c.number))
+    if category:
+        query = query.filter(AnnouncementVersion.category == category)
+    query = query.order_by(Announcement.published_at.desc(), Announcement.id.desc())
+    offset = (page - 1) * 20
+    if not q:
+        total = query.order_by(None).with_entities(func.count(Announcement.id)).scalar()
+        return total, query.offset(offset).limit(20).all()
+
+    # SQLite LIKE has different Unicode and wildcard semantics. Scan only the
+    # authorized search fields and materialize the matching page, not every card.
+    needle = q.casefold()
+    matches = []
+    total = 0
+    for key, title, summary, body in query.with_entities(
+            AnnouncementVersion.id, AnnouncementVersion.title,
+            AnnouncementVersion.summary, AnnouncementVersion.body).yield_per(64):
+        if needle in (title + summary + body).casefold():
+            if offset <= total < offset + 20:
+                matches.append(key)
+            total += 1
+    return total, query.filter(AnnouncementVersion.id.in_(matches)).all() if matches else []
+
+
+def _other_page(db, user, view, q, category, page, visible_record_ids):
+    # Keep the per-version authorization and management visibility checks for
+    # these views. Only serialize records belonging to the requested page.
+    favorites = {r.announcement_id for r in db.query(AnnouncementFavorite).filter_by(
+        employee_id=user.id)} if view == "favorites" else set()
+    selected = []
+    total = 0
+    offset = (page - 1) * 20
     for row in db.query(Announcement).order_by(Announcement.published_at.desc(), Announcement.id.desc()):
-        versions = db.query(AnnouncementVersion).filter_by(announcement_id=row.id).order_by(AnnouncementVersion.number.desc()).all()
-        current = next(v for v in versions if v.number == row.current_version)
-        receipt = mine.get(current.id)
+        if view == "favorites" and row.id not in favorites:
+            continue
+        current = domain.current_version(db, row)
         version = current
-        if view == "pending":
-            if not receipt or receipt.status != "pending":
+        if view == "favorites":
+            versions = db.query(AnnouncementVersion).filter_by(announcement_id=row.id).filter(
+                AnnouncementVersion.number <= row.current_version).order_by(AnnouncementVersion.number.desc())
+            version = next((v for v in versions if domain.can_read_version(db, user, row, v)), None)
+            if version is None:
                 continue
-        elif view in {"history", "favorites"}:
-            if view == "favorites" and row.id not in favorites:
-                continue
-            accessible = [v for v in versions if v.id in mine]
-            if not accessible:
-                continue
-            if view == "history":
-                archived = [v for v in accessible if mine[v.id].status != "pending"]
-                if not archived:
-                    continue
-                version = archived[0]
-            else:
-                version = accessible[0]
         elif view == "training":
             if not training.authorized(db, current.id, user.id) or not training.effective(row, current):
                 continue
@@ -265,14 +324,26 @@ def listing(view: Literal["pending", "history", "favorites", "manage", "training
             ids = domain.record_ids(db, user, row, current)
             if row.owner_id != user.id and not domain.admin(user) and ids == set():
                 continue
-            visible_record_ids[current.id] = ids
         if category and version.category != category:
             continue
         if q and q.casefold() not in (version.title+version.summary+version.body).casefold():
             continue
-        items.append(domain.payload(db, user, row, version))
-    total = len(items)
-    selected = items[(page-1)*20:page*20]
+        if offset <= total < offset + 20:
+            selected.append((row, version))
+            if view == "manage":
+                visible_record_ids[current.id] = ids
+        total += 1
+    return total, selected
+
+
+def _feed(db, user, view, q, category, page):
+    visible_record_ids = {}
+    if view in {"pending", "history"}:
+        total, pairs = _receipt_page(db, user, view, q, category, page)
+    else:
+        total, pairs = _other_page(db, user, view, q, category, page, visible_record_ids)
+    batch = AnnouncementPage(db, user, pairs) if pairs else None
+    selected = [domain.payload(db, user, row, version, page=batch) for row, version in pairs]
     if view == 'manage' and selected:
         versions = {item['version_id'] for item in selected if visible_record_ids.get(item['version_id']) != set()}
         counts = {version_id: {'required': 0, 'completed': 0} for version_id in versions}
@@ -289,7 +360,6 @@ def listing(view: Literal["pending", "history", "favorites", "manage", "training
         for item in selected:
             if item['version_id'] in counts:
                 item['management_counts'] = counts[item['version_id']]
-    db.commit()
     return {"items": selected, "total": total, "page": page, "pages": max(1, (total+19)//20)}
 
 
@@ -323,6 +393,8 @@ def validate_revision(db, row, payload, user, values):
     ensure_version(row, payload.expected_version)
     if row.status != "published":
         raise HTTPException(409, "已撤下公告不能更新，请另发公告")
+    if domain.scheduled_version(db, row):
+        raise HTTPException(409, "已有等待生效的新版，请在生效后刷新再更新")
     if not payload.change_summary.strip():
         raise HTTPException(400, "请填写变更说明")
     previous = domain.current_version(db, row)
@@ -355,6 +427,7 @@ def preview_revision(id: int, payload: AnnouncementInput, db: Session = Depends(
 @router.post("/{id}/versions")
 def revise(id: int, payload: AnnouncementInput, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     domain.lock(db)
+    domain.sync_current(db)
     row = get_announcement(db, id)
     ensure_owner(db, row, user)
     values = payload.model_dump(mode="json")
@@ -366,24 +439,12 @@ def revise(id: int, payload: AnnouncementInput, request: Request, db: Session = 
         db.commit()
         return result
     previous = validate_revision(db, row, payload, user, values)
-    training.end_codes(db, previous.id)
-    seen = {d.employee_id for d in db.query(AnnouncementDelivery).filter_by(version_id=previous.id) if d.seen_at}
-    for delivery in db.query(AnnouncementDelivery).filter_by(version_id=previous.id):
-        if not delivery.confirmed_at:
-            delivery.status = "superseded"
-    row.current_version += 1
-    version = write_version(db, row, payload, user, row.current_version)
+    version = write_version(db, row, payload, user, previous.number + 1)
     if responsibilities.scope_key(previous) != responsibilities.scope_key(version):
-        group = responsibilities.responsibility(db, row)
+        group = db.query(AnnouncementResponsibility).filter_by(scope_key=responsibilities.scope_key(version)).first()
         if group and user.id not in domain.unpack(group.member_ids_json):
             raise HTTPException(403, "目标板块已指定其他负责人")
-        row.owner_id = user.id
     domain.sync_current(db)
-    for employee_id in seen:
-        # Current recipients receive the new title from reconciliation. Use the
-        # previous title for anyone who no longer has access to the notice.
-        domain.notify(db, employee_id, id, f"updated:{version.id}", "updated",
-                      f"《{previous.title}》已更新，请在公告中心查看适用版本。")
     write_audit(db, user.employee, "更新公告", "announcement", id, before={"version": previous.number}, after=values,
                 reason=payload.change_summary, ip_address=client_ip(request))
     result = domain.payload(db, user, row, version, True)
@@ -558,6 +619,7 @@ def handover(id: int, payload: HandoverInput, request: Request, db: Session = De
 @router.post("/{id}/withdraw")
 def withdraw(id: int, payload: ReasonInput, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     domain.lock(db)
+    domain.sync_current(db)
     row = get_announcement(db, id)
     ensure_owner(db, row, user)
     ensure_version(row, payload.expected_version)
@@ -570,7 +632,7 @@ def withdraw(id: int, payload: ReasonInput, request: Request, db: Session = Depe
             AnnouncementVersion, AnnouncementVersion.id == AnnouncementDelivery.version_id
         ).filter(AnnouncementVersion.announcement_id == id).order_by(AnnouncementVersion.number.desc())
         for delivery, title in deliveries:
-            if not delivery.confirmed_at:
+            if delivery.status == "pending" and not delivery.confirmed_at:
                 delivery.status = "withdrawn"
             # The deduplicated notification uses the last version delivered to this employee.
             domain.notify(db, delivery.employee_id, id, f"withdrawn:{id}", "withdrawn", f"公告已撤下：{title}。{payload.reason.strip()}")
@@ -582,6 +644,7 @@ def withdraw(id: int, payload: ReasonInput, request: Request, db: Session = Depe
 @router.post("/{id}/favorite")
 def favorite(id: int, enabled: bool = True, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     domain.lock(db)
+    domain.sync_current(db)
     row = get_announcement(db, id)
     versions = db.query(AnnouncementVersion).filter_by(announcement_id=id).all()
     if not any(domain.can_read_version(db, user, row, v) for v in versions):
@@ -697,6 +760,7 @@ def training_session(id: int, db: Session = Depends(get_db), user: V2User = Depe
 @router.post("/{id}/training/codes")
 def generate_training_code(id: int, payload: TrainingCodeInput, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     domain.lock(db)
+    domain.sync_current(db)
     row = get_announcement(db, id)
     ensure_version(row, payload.version)
     result = training.generate(db, row, domain.current_version(db, row), user, payload.hours, payload.request_key)
@@ -708,6 +772,7 @@ def generate_training_code(id: int, payload: TrainingCodeInput, request: Request
 @router.post("/{id}/training/end")
 def end_training_code(id: int, payload: ReasonInput, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     domain.lock(db)
+    domain.sync_current(db)
     row = get_announcement(db, id)
     ensure_version(row, payload.expected_version)
     version = domain.current_version(db, row)
@@ -739,6 +804,7 @@ def verify_training_code(id: int, payload: TrainingVerifyInput, db: Session = De
 @router.post("/{id}/training/trainers")
 def update_trainers(id: int, payload: TrainersInput, request: Request, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
     domain.lock(db)
+    domain.sync_current(db)
     row = get_announcement(db, id)
     ensure_owner(db, row, user)
     ensure_version(row, payload.expected_version)
@@ -979,7 +1045,8 @@ def detail(id: int, version: int | None = None, db: Session = Depends(get_db), u
     if version is not None:
         revision = next((v for v in revisions if v.number == version), None)
     else:
-        revision = next((v for v in revisions if domain.can_read_version(db, user, row, v)), None)
+        revision = next((v for v in revisions if v.number <= row.current_version
+                         and domain.can_read_version(db, user, row, v)), None)
     if not revision or not domain.can_read_version(db, user, row, revision):
         raise HTTPException(404, "公告不存在")
     result = domain.payload(db, user, row, revision, True)

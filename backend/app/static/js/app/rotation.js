@@ -183,6 +183,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
   host.replaceChildren(taskBody,editor);
   editor.onsubmit=event=>{event.preventDefault();void submit('resolve_exception');};
   if(!document.getElementById('formalRotationStyles')){const css=document.createElement('link');css.id='formalRotationStyles';css.rel='stylesheet';css.href=portalPath('/static/css/rotation.css')+new URL(import.meta.url).search;document.head.appendChild(css);}
+  let actionEpoch=0;
   let busy=false,reading=null,closed=false,data=null,selectedCircle=null,queuedScope=false,queuedRefresh=false,lastReadAt=-Infinity;
   let checkedBoardingBoundary=null;
   const key='formalRotation.todo.'+state.me.id;
@@ -292,7 +293,8 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       return reading;
     }
     if(!current()||busy)return;
-    reading=read(force,livePostsOnly).finally(()=>{
+    const nextRead=read(force,livePostsOnly).finally(()=>{
+      if(reading!==nextRead)return;
       reading=null;
       if((queuedScope||queuedRefresh)&&current()){
         const forceNext=queuedScope;
@@ -301,10 +303,12 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         void load(forceNext);
       }
     });
+    reading=nextRead;
     return reading;
   }
 
   async function read(force,livePostsOnly){
+    const epoch=actionEpoch;
     try{
       const requestedCircle=selectedCircle;
       const badgeRead=rotationBadgeRead();
@@ -312,10 +316,10 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       try{
         next=await api('/api/rotation-board/me'+(requestedCircle?'?attraction_id='+requestedCircle:''));
       }catch(error){
-        if(error.status!==403||!requestedCircle||pending||!current()||busy||requestedCircle!==selectedCircle)throw error;
+        if(epoch!==actionEpoch||error.status!==403||!requestedCircle||pending||!current()||busy||requestedCircle!==selectedCircle)throw error;
         next=await api('/api/rotation-board/me');
       }
-      if(!current()||busy||requestedCircle!==selectedCircle)return;
+      if(epoch!==actionEpoch||!current()||busy||requestedCircle!==selectedCircle)return;
       lastReadAt=performance.now();
       applyRotationBadge(next.rotation_todo_count,badgeRead);
       const active=document.activeElement;
@@ -340,7 +344,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         else{
           const entry=pending;
           const result=await api('/api/rotation-board/confirmation?date='+encodeURIComponent(entry.date)+'&token='+encodeURIComponent(entry.body.confirmation_token)+(entry.body.attraction_id?'&attraction_id='+entry.body.attraction_id:''));
-          if(!current()||busy||pending!==entry)return;
+          if(epoch!==actionEpoch||!current()||busy||pending!==entry)return;
           // A successful receipt lookup is authoritative even when the old
           // step was not committed or was revoked. Transport errors keep it.
           if(result.confirmed&&result.result?.action==='batch_check_in')rememberPunch(pending.date,pending.body);
@@ -458,7 +462,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       }
       host.querySelector('[data-rotation-retry]')?.addEventListener('click',()=>{if(pending)void submit(pending.body.action,true);});
     }catch(error){
-      if(!current())return;
+      if(epoch!==actionEpoch||!current())return;
       lastReadAt=-Infinity;
       if(livePostsOnly&&error.status!==401&&error.status!==403&&!host.dataset.scopeLoading){
         const hint=taskBody.querySelector('[data-live-posts-error]');
@@ -482,6 +486,11 @@ function mountRotationTasks(host,request,reminderAnchor=host){
     const exceptionReason=host.querySelector('[name=rotationExceptionReason]')?.value.trim();
     if(action==='resolve_exception'&&!retry&&!exceptionReason){toast('请填写异常原因',true);return;}
     busy=true;
+    // A pre-click poll may still be in flight. Its response cannot
+    // overwrite the confirmation or delay the post-commit read.
+    ++actionEpoch;
+    reading=null;
+    queuedScope=queuedRefresh=false;
     updateReminder();
     const p=data.person,meal=host.querySelector('[name=formalRotationMeal]:checked')?.value||'rest';
     const body=retry?{...pending.body}:{action,pid:p.pid,confirmation_token:p.confirmationTokens?.[action],meal_choice:meal,...(data.attraction_id?{attraction_id:data.attraction_id}:{})};

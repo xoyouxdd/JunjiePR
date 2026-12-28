@@ -8,13 +8,13 @@ from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import and_, func, or_, text
+from sqlalchemy import and_, func, insert, or_, text
 from sqlalchemy.orm import Session
 
 from app.role_constants import SCORED_BASE_CODES, SUPERVISOR_SCORING_START_MONTH
 from app.month_rank_policy import MIN_RANK_COHORT, MONTH_RANK_RULE_VERSION
 from app.score_queries import employee_month_scores
-from app.services.attendance import ensure_month_attendance, month_end
+from app.services.attendance import _ensure_attendance_rows, month_end
 from app.services.employment import monthly_archive_cutoffs
 from app.services.identity import base_roles_at, employee_active_on
 from app.v2_models import (
@@ -44,11 +44,17 @@ MONTH_OPENINGS = (
 )
 
 
-def build_month_comment(db: Session, snapshot) -> str:
+def _previous_month(month: str) -> str:
+    year, number = map(int, month.split("-"))
+    return f"{year - 1:04d}-12" if number == 1 else f"{year:04d}-{number - 1:02d}"
+
+
+def build_month_comment(db: Session, snapshot, *, previous_scores=None) -> str:
     """Generated once at close, using only consecutive comparable sealed months."""
-    year, number = map(int, snapshot.score_month.split("-"))
-    previous_month = f"{year - 1:04d}-12" if number == 1 else f"{year:04d}-{number - 1:02d}"
-    previous = sealed_self_score(db, previous_month, snapshot.employee_id)
+    number = int(snapshot.score_month.split("-")[1])
+    previous_month = _previous_month(snapshot.score_month)
+    previous = (sealed_self_score(db, previous_month, snapshot.employee_id)
+                if previous_scores is None else previous_scores.get(snapshot.employee_id))
     variant = int.from_bytes(sha256(f"{snapshot.employee_id}:{snapshot.score_month}".encode()).digest()[:2], "big") % 3
     previous_signature = supervisor_seal_context(db, previous_month)[0] if previous and previous.population == "supervisor" else None
     previous_ready = previous and (previous.population != "supervisor" or
@@ -93,7 +99,7 @@ def population_status(values) -> str:
     return "same_scores" if values[0] == values[-1] else "ranked"
 
 
-def prepare_rank_attendance(db: Session, month: str, attraction_id: int | None) -> None:
+def prepare_rank_attendance(db: Session, month: str, attraction_id: int | None, checkpoint=None) -> None:
     """Include eligible zero-input employees before the organization is frozen."""
     query = db.query(Employee, EmployeeMonthOrganizationSnapshot).outerjoin(
         EmployeeMonthOrganizationSnapshot,
@@ -103,21 +109,30 @@ def prepare_rank_attendance(db: Session, month: str, attraction_id: int | None) 
     if attraction_id is not None:
         query = query.filter(func.coalesce(EmployeeMonthOrganizationSnapshot.attraction_id,
                                           Employee.attraction_id) == attraction_id)
-    candidates = query.all()
-    roles = base_roles_at(db, [employee.id for employee, _ in candidates], month_end(month))
-    ids = []
+    candidates = []
+    for index, pair in enumerate(query.yield_per(256)):
+        if checkpoint and index % 256 == 0:
+            checkpoint()
+        candidates.append(pair)
+    end = month_end(month)
+    roles = base_roles_at(db, [employee.id for employee, _ in candidates], end)
+    eligible = []
     for employee, snapshot in candidates:
         role = roles.get(employee.id)
         code = snapshot.base_role_code if snapshot else (role.code if role else None)
         if code not in SCORED_BASE_CODES or (code == "SUPERVISOR" and month < SUPERVISOR_SCORING_START_MONTH):
             continue
-        if employee_active_on(employee, month_end(month)):
-            ids.append(employee.id)
-    ensure_month_attendance(db, month, ids)
+        if employee_active_on(employee, end):
+            eligible.append(employee)
+    if checkpoint:
+        checkpoint()
+    # Keep the original attendance role test even when a frozen snapshot
+    # supplied the candidate's scoring code. Never carry roles across retries.
+    _ensure_attendance_rows(db, month, eligible, persist=True, checkpoint=checkpoint, rank_roles=roles)
     db.flush()
 
 
-def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
+def capture_month_ranks(db: Session, closure: MonthClosure, checkpoint=None) -> int:
     """Called inside the close transaction; never changes source score rows."""
     db.flush()
     generation = db.query(MonthRankGeneration).filter_by(closure_id=closure.id).first()
@@ -148,6 +163,8 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
         if row.employee_id not in archive_cutoffs or archive_cutoffs[row.employee_id].startswith(month)
     ]
     ids = [row.employee_id for row in snapshots]
+    if checkpoint:
+        checkpoint()
     scores = {row["employee_id"]: row for row in employee_month_scores(db, closure.closure_month, ids)}
     categories = defaultdict(dict)
     if ids:
@@ -167,7 +184,7 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
             cohorts[(organization.attraction_id, population)].append(Decimal(str(score["total_score"])))
     for values in cohorts.values():
         values.sort()
-    captured = 0
+    rank_rows = []
     for organization in snapshots:
         score = scores.get(organization.employee_id)
         if score is None:
@@ -185,7 +202,7 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
             status = "excluded"
         else:
             status = "waiting_global" if population == "supervisor" else population_status(values)
-        db.add(EmployeeMonthRankSnapshot(
+        rank_rows.append(dict(
             generation_id=generation.id, employee_id=organization.employee_id,
             score_month=closure.closure_month, attraction_id=organization.attraction_id,
             attraction_name=organization.attraction_name or "未设置景点圈",
@@ -201,13 +218,23 @@ def capture_month_ranks(db: Session, closure: MonthClosure) -> int:
             category_scores_json=json.dumps({name: 0 if score["loa_excluded"] else value for name, value in
                                             categories[organization.employee_id].items()}, ensure_ascii=False),
         ))
-        captured += 1
+    if checkpoint:
+        checkpoint()
+    if rank_rows:
+        # No generated keys are consumed here. Keep one batch in the close
+        # transaction, then load the stored rows for global ranks and comments.
+        db.execute(insert(EmployeeMonthRankSnapshot.__table__), rank_rows)
     db.flush()
     refresh_supervisor_month_ranks(db, closure.closure_month)
-    for row in db.query(EmployeeMonthRankSnapshot).filter_by(generation_id=generation.id, status="ranked").all():
-        if not row.comment_text:
-            row.comment_text = build_month_comment(db, row)
-    return captured
+    ranked = db.query(EmployeeMonthRankSnapshot).filter_by(generation_id=generation.id, status="ranked").all()
+    pending = [row for row in ranked if not row.comment_text]
+    if pending:
+        previous = _sealed_scores(db, _previous_month(month), [row.employee_id for row in pending])
+        for index, row in enumerate(pending):
+            if checkpoint and index % 100 == 0:
+                checkpoint()
+            row.comment_text = build_month_comment(db, row, previous_scores=previous)
+    return len(rank_rows)
 
 
 def backfill_closed_rankings(db: Session) -> None:
@@ -229,21 +256,30 @@ def backfill_closed_rankings(db: Session) -> None:
 
 
 def sealed_self_score(db: Session, month: str, employee_id: int):
+    return _sealed_scores(db, month, [employee_id]).get(employee_id)
+
+
+def _sealed_scores(db: Session, month: str, employee_ids: list[int]):
+    """Select the same effective generation per circle for one or many employees."""
     # Local import avoids a startup cycle through authentication/database setup.
     from app.month_closure import month_closure_scope
 
     rows = db.query(EmployeeMonthRankSnapshot, MonthRankGeneration, MonthClosure).join(
         MonthRankGeneration, MonthRankGeneration.id == EmployeeMonthRankSnapshot.generation_id,
     ).join(MonthClosure, MonthClosure.id == MonthRankGeneration.closure_id).filter(
-        EmployeeMonthRankSnapshot.employee_id == employee_id,
+        EmployeeMonthRankSnapshot.employee_id.in_(employee_ids),
         EmployeeMonthRankSnapshot.score_month == month, MonthClosure.status == "closed",
         MonthRankGeneration.closed_at == MonthClosure.closed_at,
     ).all()
+    effective = {}
+    result = {}
     for snapshot, _, closure in rows:
-        effective = month_closure_scope(db, month, snapshot.attraction_id)
-        if effective and effective.id == closure.id:
-            return snapshot
-    return None
+        circle = snapshot.attraction_id
+        if circle not in effective:
+            effective[circle] = month_closure_scope(db, month, circle)
+        if effective[circle] and effective[circle].id == closure.id:
+            result.setdefault(snapshot.employee_id, snapshot)
+    return result
 
 
 def supervisor_seal_context(db: Session, month: str) -> tuple[str, set[int]]:

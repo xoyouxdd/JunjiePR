@@ -29,4 +29,21 @@ function toast(message, bad=false, duration=0, tone='') {
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration);
 }
 
-export { TOAST_DURATION, toast };
+// Each form or query owns only its latest error. A newer message may belong to a different operation.
+function scopedErrorToast() {
+  let timer;
+  function show(message) {
+    toast(message, true);
+    timer = toastTimer;
+  }
+  function clear() {
+    if (timer !== toastTimer || timer == null) return;
+    clearTimeout(timer);
+    timer = toastTimer = null;
+    toastEl.classList.remove('show');
+    toastEl.onclick = null;
+  }
+  return { show, clear };
+}
+
+export { TOAST_DURATION, toast, scopedErrorToast };

@@ -9,7 +9,7 @@ from copy import deepcopy
 from random import shuffle
 from uuid import uuid4
 
-from app.rotation.roster import classify, fmt, hm
+from app.rotation.roster import classify, fmt, hm, shift_end
 from app.rotation.opening_op import STARTS as OP_STARTS
 
 MIN_MEAL_SHIFT_MINUTES = 390
@@ -61,6 +61,46 @@ DEFAULT_LINES = [
     ]},
     DEFAULT_E_LINE,
 ]
+
+# 旧模板仍用于历史工作日及既有数据库迁移。
+POST_TEMPLATE_DATE = '2026-12-29'
+POSTS_1229 = {
+    'A1': [{'name': '塔台'}, {'name': '上客1'}, {'name': '上协1'}, {'name': '下协'}],
+    'D1': [{'name': '铁A'}, {'name': '迎宾协助'}, {'name': '下客1'}, {'name': '下客2'}],
+    'D2': [{'name': '河马池'}, {'name': '铁马B'}, {'name': '铁马出口', 'seven': 4}, {'name': '商店大出口'}],
+}
+PREVIOUS_POST_NAMES = {'铁A': '铁马A', '商店大出口': '大出口商店'}
+
+
+def initial_lines_for_date(lines, work_date):
+    """按班表工作日选择初始岗位，不改写已保存的线路、预排或开班快照。"""
+    if work_date < POST_TEMPLATE_DATE:
+        return lines
+    # 三条线一起切换，避免跨线岗位重复。保留后续自定义模板、各线路程和 E 线。
+    def layout(items):
+        return {line['id']: [post['name'] for post in line['posts']]
+                for line in items if line['id'] in POSTS_1229}
+
+    if layout(lines) != layout(DEFAULT_LINES):
+        return lines
+    # 按原岗位继承自定义时间和停用标记，跨线挪动后不能按下标继承。
+    previous = {post['name']: post for line in lines if line['id'] in POSTS_1229 for post in line['posts']}
+
+    def migrate(post):
+        name = post['name']
+        old = previous[PREVIOUS_POST_NAMES.get(name, name)]
+        result = dict(post)
+        for field in ('openAt', 'closeAt', 'draftClosed'):
+            if old.get(field):
+                result[field] = old[field]
+        # 原大出口商店默认 08:30 待加，新商店大出口随开园启用。
+        if name == '商店大出口' and old.get('openAt') == '08:30':
+            result.pop('openAt')
+        return result
+
+    return [{**line, 'posts': [migrate(post) for post in POSTS_1229[line['id']]]}
+            if line['id'] in POSTS_1229 else line for line in lines]
+
 
 STANDARD_POST_COUNT = 6
 
@@ -211,9 +251,9 @@ SEVEN_CONFIGURATION_ALERT = '07:00 岗位未配置、重复、停用或未到开
 
 
 def seven_post_priorities(lines):
-    """Identify the new D layout while retaining named priorities for earlier templates."""
+    """只用早班岗辨认规则，普通岗位改名不改变 7 点班分配。"""
     names = {post['name'].strip() for line in lines for post in line['posts']}
-    if {'铁马A', '铁马B', '铁马出口', '单人截流'} <= names and not {'铁马入口', '铁马检票1', '熊出口'} & names:
+    if '铁马出口' in names and not {'铁马入口', '铁马检票1', '熊出口'} & names:
         return SEVEN_1126_PRIORITY
     return SEVEN_POST_PRIORITY
 
@@ -257,6 +297,15 @@ def opening_crew_candidate(person, opening):
             and (not person.get('absences') or not any(a['start'] <= opening < a['end'] for a in person['absences'])))
 
 
+def automatic_crew_allowed(person, priorities):
+    """四个早班岗以外，07:00 班只能由主管明确安排到普通岗。"""
+    return priorities is not SEVEN_1126_PRIORITY or person['start'] != 420
+
+
+def closes_by_start(post, start):
+    return bool(post.get('closeAt')) and _m(post['closeAt']) <= start
+
+
 def crew_rank(person, lid, week_minutes):
     return (week_minutes.get(person['pid'], {}).get(lid, 0), -(person['end'] - person['start']), person['name'])
 
@@ -265,7 +314,7 @@ def seven_crew_candidate(person):
     return person['start'] == 420 and opening_crew_candidate(person, 420)
 
 
-def roster_people(date, roster, open_at, only=None):
+def roster_people(date, roster, open_at, only=None, *, shift_times=None):
     cells = roster['days'].get(date)
     if cells is None:
         raise ActionError('名单里没有 %s 这一天' % date)
@@ -275,14 +324,17 @@ def roster_people(date, roster, open_at, only=None):
     for pid, cell in selected:
         weekly = overrides.get(pid)
         info = classify(weekly['shift'] if weekly else cell)
+        if shift_times and pid in shift_times and 'start' in info:
+            info['start'], info['end'] = shift_times[pid]
         mark = weekly['mark'] if weekly else None
         if mark and 'start' in info:
             info.update(kind='rotation')
             if mark == '出圈' and weekly.get('from'):
-                begin = _m(weekly['from'])
-                finish = _m(weekly['until']) if weekly.get('until') else info['end']
-                if finish <= begin:
-                    finish += 1440
+                begin = (info['start'] // 1440) * 1440 + _m(weekly['from'])
+                if begin < info['start'] and begin + 1440 < info['end']:
+                    begin += 1440
+                until = _m(weekly['until']) if weekly.get('until') else info['end'] % 1440
+                finish = shift_end(begin, until)
                 info['absences'] = [*info.get('absences', []),
                                     {'start': begin, 'end': finish, 'label': weekly['reason']}]
             else:
@@ -316,9 +368,10 @@ def roster_people(date, roster, open_at, only=None):
     return persons, off
 
 
-def opening_crew_plan(lines, seven, candidates):
+def opening_crew_plan(lines, seven, candidates, *, opening, alerts):
     """Spread shift lengths across lines, in ascending order within each line."""
     slots = {}
+    timed = {}
     for line in lines:
         if line['standby']:
             continue
@@ -326,25 +379,40 @@ def opening_crew_plan(lines, seven, candidates):
         open_posts = [(i, post) for i, post in enumerate(line['posts'])
                       if not post.get('openAt') and not post.get('draftClosed') and f'{lid}#{i}' not in seven]
         for rank, (i, post) in enumerate(open_posts):
-            slots[f'{lid}#{i}'] = (lid, rank, post['name'])
+            key = f'{lid}#{i}'
+            if closes_by_start(post, opening):
+                timed[key] = post
+            slots[key] = (lid, rank, post['name'])
 
     # Fill each line's upper seats first, including when the opening crew is short.
-    seat_order = list(slots)
+    seat_order = [key for key in slots if key not in timed]
     shuffle(seat_order)
     seat_order.sort(key=lambda key: slots[key][1])
-    staffed = seat_order[:len(candidates)]
+
+    # A post closing before the usual opening can only take an earlier starter.
+    # Reserve these in deadline order. Keep the usual seating order for all others.
+    people = list(candidates)
+    shuffle(people)
+    people.sort(key=lambda p: p['end'] - p['start'])
+    assigned = {}
+    for key in sorted(timed, key=lambda k: _m(timed[k]['closeAt'])):
+        post = timed[key]
+        person = next((p for p in people if not closes_by_start(post, p['start'])), None)
+        if person is None:
+            alerts.append(f"{slots[key][0]} {post['name']} 将于 {post['closeAt']} 撤岗，未安排开园人员，请核对撤岗时间")
+        else:
+            assigned[key] = person['pid']
+            people.remove(person)
+
+    staffed = seat_order[:len(people)]
     counts = Counter(slots[key][0] for key in staffed)
 
     # Compare positions relative to the staffed size of their line. A shorter line
     # needs the same spread of shift lengths as a longer one.
     staffed.sort(key=lambda key: (slots[key][1] + .5) / counts[slots[key][0]])
-    # Seat shorter shifts first when oversubscribed, shuffling people of equal length.
-    people = list(candidates)
-    shuffle(people)
-    people.sort(key=lambda p: p['end'] - p['start'])
-    assigned = {key: person['pid'] for key, person in zip(staffed, people)}
+    assigned.update({key: person['pid'] for key, person in zip(staffed, people)})
     crew = {key: assigned[key] for key in slots if key in assigned}
-    missing = [f'{lid} {name}' for key, (lid, _, name) in slots.items() if key not in assigned]
+    missing = [f'{lid} {name}' for key, (lid, _, name) in slots.items() if key not in assigned and key not in timed]
     return crew, missing
 
 
@@ -354,12 +422,24 @@ def build_draft(date, roster, config, settings, duty_counts, *, push7_history):
     duty_counts: {pid: {'push7': n, 'lost': n}} 本周已做次数
     push7_history: 使用实际完成记录。
     """
+    persons, off = roster_people(date, roster, _m(settings['lineOpenAt']))
+    template = initial_lines_for_date(config['lines'], date)
+    hours = (roster.get('hours') or {}).get(date) or {}
+    return {
+        'date': date, 'status': 'draft', 'version': 1, 'ruleVersion': 2,
+        'openTime': hours.get('open'), 'closeAt': hours.get('close') or settings.get('parkClose', '21:30'),
+        'persons': persons, 'off': off,
+        **initial_plan(persons, template, settings, duty_counts, push7_history=push7_history),
+    }
+
+
+def initial_plan(persons, template, settings, duty_counts, *, push7_history):
+    """首次生成与未调整旧草稿切换模板共用岗位、人员和推 7 点规则。"""
     S = settings
     open_at = _m(S['lineOpenAt'])
-    persons, off = roster_people(date, roster, open_at)
     lines = []
-    early_priorities = seven_post_priorities(config['lines'])
-    for L in config['lines']:
+    early_priorities = seven_post_priorities(template)
+    for L in template:
         lines.append({
             'id': L['id'], 'group': L.get('group', ''), 'standby': bool(L.get('standby')),
             'walk': L.get('walk'),
@@ -397,15 +477,12 @@ def build_draft(date, roster, config, settings, duty_counts, *, push7_history):
     seated7 = set(seven.values())
     crew_pool = [p for p in rot if opening_crew_candidate(p, open_at)
                  and p['pid'] not in push7 and p['pid'] not in seated7
-                 and not (early_priorities is SEVEN_1126_PRIORITY and p['start'] == 420)]
-    crew, missing = opening_crew_plan(lines, seven, crew_pool)
+                 and automatic_crew_allowed(p, early_priorities)]
+    crew, missing = opening_crew_plan(lines, seven, crew_pool, opening=open_at, alerts=alerts)
     if missing:
         alerts.append('开园班次人数不足，%d 个开园岗位没有人：%s' % (len(missing), '、'.join(missing)))
-    hours = (roster.get('hours') or {}).get(date) or {}
     return {
-        'date': date, 'status': 'draft', 'version': 1, 'ruleVersion': 2,
-        'openTime': hours.get('open'), 'closeAt': hours.get('close') or S.get('parkClose', '21:30'),
-        'persons': persons, 'off': off, 'lines': lines,
+        'lines': lines,
         'plan': {'seven': seven, 'push7': push7, 'lost': lost, 'crew': crew},
         'draftAlerts': alerts,
     }
@@ -663,6 +740,8 @@ class Engine:
                 hold = x.pop('draftHold', None)
                 if hold and hold['pid'] == p['pid']:
                     self.act_post_hold(lid, i, p['pid'], True, hold['reason'], t, hold['by'])
+                    if 'postedAt' in hold:
+                        x['hold']['postedAt'] = hold['postedAt']
                 return
         if self.opening_rest_candidate(p, push7):
             self.start_opening_rest(p, now)
@@ -769,9 +848,14 @@ class Engine:
                 continue
             yield q['pid']
 
-    def meal_options(self, p, now, *, meal_minutes=None):
+    def meal_options(self, p, now, *, meal_minutes=None, reserve=None):
         S = self.S
-        supply = sum(1 for _ in self.meal_reserve(now, p['pid']))
+        # A full read projection can share this instant's eligible IDs.
+        # Live decisions always evaluate the current engine directly.
+        if reserve is None:
+            supply = sum(1 for _ in self.meal_reserve(now, p['pid']))
+        else:
+            supply = len(reserve) - (p['pid'] in reserve)
         result = {'canChoose': False, 'forced': False, 'supply': supply,
                   'required': S.get('mealReserveMinPeople', DEFAULT_SETTINGS['mealReserveMinPeople']), 'reserveWithin': S['mealReserveLeft'],
                   'lines': sum(1 for L in self.d['lines'] if L.get('active') and any(x.get('open') for x in L['posts']))}

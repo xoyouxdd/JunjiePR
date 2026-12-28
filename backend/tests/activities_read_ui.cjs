@@ -12,12 +12,18 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   browser=await chromium.launch({channel:'msedge',headless:true});fs.mkdirSync(out,{recursive:true});
   const c=await browser.newContext({viewport:{width:1280,height:1000}});
   assert((await c.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'1234'}})).ok());
-  await c.request.post(base+'/api/changelog/announcement/read',{data:{version:health.version}});
   const p=await c.newPage(),errors=[],details=[];p.on('pageerror',e=>errors.push(e.message));
   p.on('request',r=>{if(/\/api\/activities\/\d+(\?|$)/.test(r.url()))details.push(r.url());});
   let startAnnouncement,releaseAnnouncement;
   const announcementStarted=new Promise(resolve=>startAnnouncement=resolve);
   const announcementGate=new Promise(resolve=>releaseAnnouncement=resolve);
+  // The synthetic announcement may not exist for GSM in this release. Pair
+  // its simulated GET with its own acknowledgement, verifying the real POST.
+  const acknowledgements=[];
+  await p.route(base+'/api/changelog/announcement/read',route=>{
+   acknowledgements.push([route.request().method(),route.request().postDataJSON()]);
+   return route.fulfill({json:{ok:true,version:health.version}});
+  });
   await p.route(base+'/api/changelog/announcement',async route=>{
    startAnnouncement();
    await announcementGate;
@@ -32,6 +38,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   await p.getByText('切换页面时仍可查看更新公告',{exact:true}).waitFor();
   await p.locator('[data-announcement-close]').click();
   await p.locator('[data-announcement-close]').waitFor({state:'detached'});
+  assert.deepEqual(acknowledgements,[['POST',{version:health.version}]]);
   assert.deepEqual(failedAnnouncements,[]);
   await p.unrouteAll({behavior:'wait'});
   await p.locator('.activity-event').first().waitFor();assert.equal(await p.locator('.activity-event').count(),10);assert.equal(details.length,0,'collapsed cards must not request detail');

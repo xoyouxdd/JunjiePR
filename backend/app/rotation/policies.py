@@ -158,6 +158,20 @@ def eligible(eng, p, at):
 def readiness(p):
     return float(p.get('readyAt') if p.get('readyAt') is not None else p['start'])
 
+def park_close_minute(eng):
+    from app.rotation.engine import _m
+    close = _m(eng.d.get('closeAt'))
+    opening = _m(eng.d.get('openTime') or eng.S.get('lineOpenAt'))
+    # Roster hours are wall-clock strings, including overnight 00:xx closures.
+    return close + 1440 if close is not None and opening is not None and close < opening else close
+
+
+def after_park_close(eng, now):
+    """Closing work continues, but personal boarding is no longer assessed."""
+    close = park_close_minute(eng)
+    return bool(eng.d.get('closed') or (close is not None and now + EPS >= close))
+
+
 def boarding_time_reached(p, assignment, now):
     """Compare the rest and assignment limits consistently across clock calculations."""
     return now + EPS >= max(readiness(p), assignment.get('notBefore', 0))
@@ -171,6 +185,7 @@ def can_resolve_exception(eng, p, now):
             and not any(not a.get('done') and a['start'] <= now < a['end'] for a in p.get('absences', [])))
 
 def save_boarding_deadline(p, value):
+    p.pop('boardingPausedAt', None)
     p.update(timeoutAt=value, timeoutWindowMinutes=BOARDING_TIMEOUT_MINUTES)
 
 def awaiting_shift_entry(p):
@@ -186,7 +201,7 @@ def deadline(eng, p, now, not_before=0):
     else:
         # Deadlines saved before this policy include the original window and any accrued pauses.
         value = float(value) + BOARDING_TIMEOUT_MINUTES - p.get('timeoutWindowMinutes', LEGACY_BOARDING_TIMEOUT_MINUTES)
-    paused = eng.d.get('forecastPausedAt')
+    paused = p.get('boardingPausedAt', eng.d.get('forecastPausedAt'))
     if paused is not None:
         value += max(0, max(now, not_before) - max(paused, readiness(p)))
     return value

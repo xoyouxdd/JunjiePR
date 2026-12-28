@@ -961,10 +961,13 @@ def test_circle_hr_accounts_are_scoped_and_can_change_password() -> None:
         assert scoped_rule.status_code == 403, scoped_rule.text
         client.post("/api/logout")
         login(client, "HR01", "HR123")
-        admin_rule = client.post(
-            "/api/hr/score-rules",
-            json={"role_code": "GSM", "score": "0.50", "effective_date": date.today().isoformat()},
-        )
+        def save_rule(code, score):
+            return client.post("/api/hr/score-rules", json={
+                "role_code": code, "score": score, "effective_date": date.today().isoformat(),
+                "revision": client.get("/api/hr/score-rules").json()[0]["revision"],
+            })
+
+        admin_rule = save_rule("GSM", "0.50")
         assert admin_rule.status_code == 200, admin_rule.text
         assert client.get("/api/admin/logs", params={"limit": -1}).status_code == 422
         assert client.get("/api/admin/logs", params={"limit": 0}).status_code == 422
@@ -975,8 +978,8 @@ def test_circle_hr_accounts_are_scoped_and_can_change_password() -> None:
             json={"role_code": "SUPERVISOR", "score": "-0.01", "effective_date": date.today().isoformat()},
         ).status_code == 400
         # Restore the seeded values so later tests in this file keep default scores.
-        client.post("/api/hr/score-rules", json={"role_code": "SUPERVISOR", "score": "0.50", "effective_date": date.today().isoformat()})
-        client.post("/api/hr/score-rules", json={"role_code": "GSM", "score": "1.00", "effective_date": date.today().isoformat()})
+        assert save_rule("SUPERVISOR", "0.50").status_code == 200
+        assert save_rule("GSM", "1.00").status_code == 200
         client.post("/api/logout")
 
 

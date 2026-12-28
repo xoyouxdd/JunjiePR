@@ -151,7 +151,10 @@ def _reduce_frames(db, aid, date, data):
             work.pop(pid)
         for pid in rest.keys()-state['persons'].keys():
             rest.pop(pid)
-        previous,previous_at=lanes,at
+        # Only new snapshots mark the end of assessment. Keep actual closing
+        # work above, but do not accumulate further empty-post time.
+        previous = {} if state.get('boardingAssessmentClosed') else lanes
+        previous_at = at
         data['through']=at
     if data['status']=='live' and previous_at is not None:
         day = db.query(tables_for(db).RotationDay).filter_by(attraction_id=aid, work_date=date).first()
@@ -267,7 +270,7 @@ def _reduce_events(db, aid, date, data, reports):
                 continue
             seen.add(key)
             rows.append(dict(row,kind='confirmed'))
-        if typ=='depart' and outcome not in ('batch','confirmed'):
+        if typ=='depart' and outcome not in ('batch','confirmed','closing'):
             data['legacy']=True
         if not moves or not lid:
             continue

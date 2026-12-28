@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.access_policy import scoped_hr_attraction_ids
-from app.date_utils import parse_score_month
+from app.date_utils import parse_iso_date, parse_score_month
 from app.month_rank_policy import monthly_ranks_enabled
 from app.role_constants import SCORED_BASE_CODES, LEADER_CODES
 from app.data_cache import STATISTICS_CACHE_SECONDS, _statistics_cache_lock, _statistics_response_cache, cached_ranking
@@ -311,6 +311,10 @@ def member_score_summary(
     return {**summary, "member_count": member_count, **({"recognition_only": True} if recognition_only else {})}
 
 
+def ranking_dates(start, end):
+    return parse_iso_date(start, "开始日期").isoformat(), parse_iso_date(end, "结束日期").isoformat()
+
+
 @router.get("/pr-rankings")
 def pr_rankings(
     start_date: str,
@@ -328,6 +332,7 @@ def pr_rankings(
     user: V2User = Depends(current_user),
 ):
     attraction_id = pr_ranking_scope(db, user, attraction_id, population, category)
+    start_date, end_date = ranking_dates(start_date, end_date)
     page = max(1, page)
     page_size = min(max(10, page_size), 100)
     if supervisor_details_for is not None:
@@ -376,6 +381,7 @@ def export_pr_rankings(
     user: V2User,
 ):
     require_rankings_export(user)
+    start_date, end_date = ranking_dates(start_date, end_date)
     data = pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by, keyword, 1, 5000, attraction_id, population)
     if data["total"] > len(data["rows"]):
         data = pr_ranking_payload(db, user, start_date, end_date, category, subtype_id, sort_by, keyword, 1, data["total"], attraction_id, population)

@@ -11,7 +11,6 @@ const lotNo=l=>String(l.auction_rules.number).padStart(2,'0')+'号';
 const minimum=l=>l.highest_price?l.highest_price+1:l.price;
 const button=(what,label,style='secondary',extra='')=>`<button type="button" class="${style}" data-cs="${what}" ${extra}>${label}</button>`;
 const action=(what,label,attr)=>`<button type="button" class="secondary" data-action="${what}" ${attr}>${label}</button>`;
-const stage={draft:'草稿',published:'已发布',completed:'已结案',cancelled:'已取消'};
 const statuses={ready:'待发放',issued:'待本人签收',signed:'已签收',disputed:'签收异常',expired:'逾期关闭',refunded:'已退款'};
 const labels={open:'竞拍中',settled:'已成交',unsold:'流拍',cancelled:'已取消'};
 const rules=`<div class="cs-rules"><p>仅热力追踪本圈 CM、TR、Intern、TA LEAD、LEAD、TA GSM 可参拍。发起人及已担任本场协办人的员工不能竞拍。</p>
@@ -275,14 +274,6 @@ function controls(e,v){
       <div class="cs-stack" data-cs-filters></div>
       <div class="cs-shelf"></div>`}
     </div>`;
-}
-
-export function clearanceCard(e,open){
-  const title=esc(e.title).replace('疯狂动物城三周年狂欢','疯狂动物城<wbr>三周年狂欢').replace(' · ','<br>');
-  return `<details class="panel activity-event cs-event" data-event="${e.id}" ${open?'open':''}>
-    <summary><span class="activity-card-copy"><small>热力追踪 · ${stage[e.state]}</small><b>${title}</b>
-    <span class="activity-card-cta-label">${open?'收起详情 −':'查看活动 ›'}</span></span></summary>
-    <div class="activity-event-body" data-clearance="${e.id}">${e.lots?'':'<button type="button" class="secondary" data-detail-retry="'+e.id+'">加载详情</button>'}</div></details>`;
 }
 
 async function bidDialog(e,l,funds,notify){

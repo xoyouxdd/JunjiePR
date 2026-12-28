@@ -4,14 +4,14 @@ import { api } from './api.js';
 import { beginViewRequest, registerPageCleanup } from './context.js';
 import { actingNoteMarkup, esc, fmt, fmtDeduction, monthStart, portalPath, today } from './format.js';
 import { opt } from './records.js';
-import { app, state } from './state.js';
+import { app, rankingQuery, rankingScope, state } from './state.js';
 import { toast } from './toast.js';
 
 const prCategoryNames={overall:'综合分',recognition:'加分类型',deduction:'扣分类型',absence:'缺勤',leader:'主管发放排行',gsm_leader:'管理层认可次数',points:'积点榜'};
 
 function prRankBadge(rank){return `<span class="pr-rank-badge ${rank<=3?`top-${rank}`:''}">${rank}</span>`;}
 
-function prEmployeeCell(row,label='员工'){return `<strong>${esc(row.employee_name)}</strong><small>${esc(row.employee_no)} · ${esc(row.role_name||label)}</small>${actingNoteMarkup(row)}`;}
+function prEmployeeCell(row,label='员工'){return `<strong translate="no">${esc(row.employee_name)}</strong><small>${esc(row.employee_no)} · ${esc(row.role_name||label)}</small>${actingNoteMarkup(row)}`;}
 
 function prRecognitionCount(row,data){return `${esc(row.count)}${data.uncapped_ranking&&Number(row.score)>=5?` <small>（未封顶${fmt(row.uncapped_score)}分）</small>`:''}`;}
 
@@ -129,8 +129,8 @@ function bindSupervisorDetails(results,data,filters,isCurrent,detailHistory){
           return;
         }
         body.innerHTML=`<p class="field-hint">共 ${records.length} 条已确认认可</p><div class="pr-supervisor-records">
-          ${records.map(record=>`<div class="pr-supervisor-record"><div><strong>${esc(record.employee_name)}</strong><small>${esc(record.employee_no)}</small></div>
-          <time datetime="${esc(record.date)}">${esc(record.date)}</time><span>${esc(record.content)}</span><strong>+${fmt(record.score)} 分</strong></div>`).join('')}</div>`;
+          ${records.map(record=>`<div class="pr-supervisor-record"><div><strong translate="no">${esc(record.employee_name)}</strong><small>${esc(record.employee_no)}</small></div>
+          <time datetime="${esc(record.date)}">${esc(record.date)}</time><span translate="no">${esc(record.content)}</span><strong>+${fmt(record.score)} 分</strong></div>`).join('')}</div>`;
       }catch(error){if(isCurrent()&&detailHistory.isOpen(host))body.textContent=error.message;}
     }
     void loadDetails();
@@ -195,16 +195,16 @@ function prRankingTable(data){
   return `<div class="pr-result-meta"><span>${scope} · ${data.circle_scope==='issuer'?'签卡人所属圈：':''}${esc(data.attraction_name)}${data.population_name?' · 被认可人群：'+esc(data.population_name):''} · ${esc(data.start_date)} 至 ${esc(data.end_date)}</span>${data.subtype_name?`<span>当前类型：<strong>${esc(data.subtype_name)}</strong></span>`:''}${data.uncapped_ranking?'<span>未封顶分数按已生效记录原始分值合计；累计分值排名使用此分数，不改变实际绩效计分。</span>':''}</div>${note}${prRankingCards(data)}<div class="table-wrap pr-ranking-wrap"><table class="pr-ranking-table"><thead><tr>${head}</tr></thead><tbody>${rows||`<tr><td colspan="${(head.match(/<th>/g)||[]).length}" class="empty">当前条件下暂无排名数据</td></tr>`}</tbody></table></div>${pagination}`;
 }
 
-async function renderPrRankings(){
+async function renderPrRankings(firstRead){
   const request=beginViewRequest();
   const detailHistory=supervisorDetailHistory();
   let category='overall',sortBy='score',page=1,requestSequence=0,exportBusy=false;
-  const scopedHr=state.me.role_code==='HR_CIRCLE',selectedCircle=String(state.me.attraction_id||''),canExport=state.me.admin_features?.includes('rank_export')||['GSM','AM','OM','HR_CIRCLE'].includes(state.me.role_code);
+  const {scopedHr,circles,all,circle}=rankingScope();
+  const canExport=state.me.admin_features?.includes('rank_export')||['GSM','AM','OM','HR_CIRCLE'].includes(state.me.role_code);
   const canViewPoints=['GSM','AM','OM'].includes(state.me.role_code);
   const categories=Object.entries(prCategoryNames).filter(([key])=>key!=='points'||canViewPoints);
-  const circles=(state.options.employee_circles||state.options.attractions||[]).filter(row=>!scopedHr||String(row.id)===selectedCircle);
   if(scopedHr&&!circles.length){app.innerHTML='<section class="panel"><h2>PR排名数据</h2><p>当前HR账号未配置有效的所属景点圈，请联系管理员核对。</p></section>';return;}
-  const circleOptions=`${scopedHr||state.me.admin_circles?'':'<option value="">全部景点圈</option>'}${circles.map(row=>`<option value="${esc(row.id)}" ${String(row.id)===selectedCircle?'selected':''}>${esc(row.name)}</option>`).join('')}`;
+  const circleOptions=`${!all?'':'<option value="">全部景点圈</option>'}${circles.map(row=>`<option value="${esc(row.id)}" ${String(row.id)===circle?'selected':''}>${esc(row.name)}</option>`).join('')}`;
   const prHint=state.me.admin_features?'仅显示已授权范围，选择景点圈后查询排名。':scopedHr?'景点圈HR仅可查询及导出本圈CM/TR绩效与发放统计，不开放主管个人绩效排名。':'TA GSM、GSM、AM和OM均可查询三个景点圈或全部景点圈；各榜单按需加载，不会一次读取全部排名。';
   app.innerHTML=`<div class="section-gap pr-ranking-page"><section class="panel"><h2>PR排名数据</h2><p data-pr-hint>${prHint}</p><form id="prFilter" class="pr-ranking-filter"><label><span data-pr-circle-label>景点圈</span><select name="attraction_id">${circleOptions}</select></label><label>开始日期<input name="start_date" type="date" value="${monthStart()}" max="${today()}" required></label><label>结束日期<input name="end_date" type="date" value="${today()}" max="${today()}" required></label><label>排名人群<select name="population"><option value="frontline">CM/TR</option>${scopedHr?'':'<option value="supervisor">LEAD</option>'}</select></label><label><span data-pr-search-label>员工搜索</span><input name="keyword" placeholder="搜索姓名或工号"></label><div class="pr-ranking-actions"><button class="primary">查询</button>${canExport?'<button type="button" id="prExport" class="secondary">导出</button>':'<span class="field-hint">TA GSM仅支持查询</span>'}</div></form></section><section class="panel pr-ranking-data"><div id="prCategoryTabs" class="pr-category-tabs">${categories.map(([key,name])=>`<button type="button" data-pr-category="${key}" class="${key===category?'active':''}">${name}</button>`).join('')}</div><div id="prSubfilters" class="pr-subfilters"></div><div id="prResults"><div class="empty">正在加载排名…</div></div></section></div>`;
   const form=document.getElementById('prFilter'),subfilters=document.getElementById('prSubfilters'),results=document.getElementById('prResults');
@@ -234,21 +234,47 @@ async function renderPrRankings(){
     subfilters.querySelector('select')?.addEventListener('change',()=>{page=1;load()});
     subfilters.querySelectorAll('[data-pr-sort]').forEach(button=>button.onclick=()=>{const subtype=subfilters.querySelector('[name=subtype_id]')?.value;sortBy=button.dataset.prSort;page=1;renderSubfilters();const selector=subfilters.querySelector('[name=subtype_id]');if(selector&&subtype)selector.value=subtype;load()});
   };
-  const params=()=>{const qs=new URLSearchParams([...new FormData(form)].filter(([,value])=>value));qs.set('category',category);qs.set('population',form.elements.population.value);qs.set('sort_by',sortBy);qs.set('page',String(page));qs.set('page_size','20');const subtype=subfilters.querySelector('[name=subtype_id]')?.value;if(subtype)qs.set('subtype_id',subtype);return qs};
-  const updateExportState=()=>{const button=document.getElementById('prExport');if(button)button.disabled=exportBusy;};
+  const params=()=>rankingQuery(new FormData(form),category,form.elements.population.value,sortBy,page,subfilters.querySelector('[name=subtype_id]')?.value);
+  let queried=null;
+  const updateExportState=()=>{
+    const button=document.getElementById('prExport');
+    if(!button)return;
+    button.disabled=exportBusy||!queried;
+    button.textContent=queried?'导出':'请先查询再导出';
+  };
+  const invalidateQuery=()=>{
+    if(!request.isCurrent())return;
+    requestSequence++;
+    queried=null;
+    if(results.getAttribute('aria-busy')==='true'){
+      results.removeAttribute('aria-busy');
+      results.innerHTML='<div class="empty">条件已改变，请重新查询</div>';
+    }
+    updateExportState();
+  };
+  form.addEventListener('input',invalidateQuery,true);
+  form.addEventListener('change',invalidateQuery,true);
   const load=async()=>{
     if(!request.isCurrent())return;
     detailHistory.dismiss();
-    const requestId=++requestSequence, filters=params();
+    invalidateQuery();
+    const requestId=requestSequence, filters=params();
     const isCurrent=()=>requestId===requestSequence&&request.isCurrent();
+    results.setAttribute('aria-busy','true');
     results.innerHTML='<div class="empty">正在加载排名…</div>';
     try{
-      const data=await api('/api/pr-rankings?'+filters);
+      const url='/api/pr-rankings?'+filters;
+      const read=firstRead?.url===url?firstRead.read:api(url);
+      firstRead=null;
+      const data=await read;
       if(!isCurrent())return;
       results.innerHTML=prRankingTable(data);
+      queried=filters.toString();
+      updateExportState();
       if(data.category==='gsm_leader')bindSupervisorDetails(results,data,filters,isCurrent,detailHistory);
       results.querySelectorAll('[data-pr-page]').forEach(button=>button.onclick=()=>{page=Number(button.dataset.prPage);load();});
     }catch(error){if(isCurrent())results.innerHTML=`<div class="error">${esc(error.message)}</div>`;}
+    finally{if(isCurrent())results.removeAttribute('aria-busy');}
   };
   document.getElementById('prCategoryTabs').querySelectorAll('[data-pr-category]').forEach(button=>button.onclick=()=>{category=button.dataset.prCategory;sortBy=['leader','gsm_leader'].includes(category)?'count':'score';page=1;document.querySelectorAll('[data-pr-category]').forEach(item=>item.classList.toggle('active',item===button));configurePopulation();renderSubfilters();updateExportState();load()});
   form.onsubmit=event=>{event.preventDefault();page=1;load()};
@@ -259,7 +285,7 @@ async function renderPrRankings(){
     }
   };
   form.elements.population.onchange=()=>{if(category==='gsm_leader')gsmPopulation=form.elements.population.value;else if(category!=='leader')scorePopulation=form.elements.population.value;page=1;load()};
-  if(canExport)document.getElementById('prExport').onclick=async()=>{if(exportBusy||!form.reportValidity())return;exportBusy=true;updateExportState();try{await queueExport('/api/pr-rankings/export?'+params());if(request.isCurrent())toast('已加入导出任务');}catch(error){if(request.isCurrent())toast(error.message,true);}finally{exportBusy=false;if(request.isCurrent())updateExportState();}};
+  if(canExport)document.getElementById('prExport').onclick=async()=>{if(exportBusy||!form.reportValidity())return;if(!queried||queried!==params().toString()){invalidateQuery();return;}exportBusy=true;updateExportState();try{await queueExport('/api/pr-rankings/export?'+queried);if(request.isCurrent())toast('已加入导出任务');}catch(error){if(request.isCurrent())toast(error.message,true);}finally{exportBusy=false;if(request.isCurrent())updateExportState();}};
   configurePopulation();renderSubfilters();updateExportState();await load();
 }
 

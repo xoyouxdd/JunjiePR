@@ -91,7 +91,7 @@ for code, title, names in (
     ("inventory","库存查看",""),
     ("stock_export","库存导出","export_inventory"),
     ("dispatch","出库与交易记录","upload_photo save_transaction transactions transaction_by_client transaction_info report_issue issues report_position_photo"),
-    ("stock","入库、物资配置与盘点","save_transaction transaction_by_client download_inbound_template preview_inbound_import preview_single_inbound create_item edit_item archive_item restore_item upload_photo replace_location_photo list_photo_tasks complete_photo_task move_inventory transactions transaction_info correct_order adjust_stock save_calibration issues claim_issue transfer_issue resolve_report"),
+    ("stock","入库、物资配置与盘点","save_transaction transaction_by_client download_inbound_template preview_inbound_import preview_single_inbound create_item edit_item archive_item restore_local restore_global upload_photo replace_location_photo list_photo_tasks complete_photo_task move_inventory transactions transaction_info correct_order adjust_stock save_calibration issues claim_issue transfer_issue resolve_report"),
 ):
     feature("物资管理", code, title, "warehouse:物资管理", {"core":"bootstrap read_photo "+names,"assessment":"get_assessment update_assessment get_alerts update_alert" if code=="stock" else ""}, "", "global")
 feature("游客来信","letters","查看来信","guestLetters:游客来信",{"router":"public_letters letter_detail mark_read like save"}, "", "global")

@@ -179,7 +179,7 @@ function departureEarly() {
 function canDepartNow(p, n) {
   if(rotationTaskPaused(p)||p.entryHold)return false;
   if(rotationUsesTasks(p)&&!['assigned','forecast'].includes(p.task?.status))return false;
-  if(p.task&&(!p.canDepart||n<p.task.allowedAt-1e-8||n>p.task.deadlineAt+1e-8))return false;
+  if(p.task&&(!p.canDepart||n<p.task.allowedAt-1e-8||(Number.isFinite(p.task.deadlineAt)&&n>p.task.deadlineAt+1e-8)))return false;
   if(p.departureBlocked||p.assign?.blocked)return false;
   return departureTimeReady(p,n);
 }
@@ -556,9 +556,10 @@ async function act(path, body, okMessage) {
 // ---------------------------------------------------------------- 实时同步
 
 function renderSyncStatus() {
+  const stale = RT.lastSyncedAt && Date.now() - RT.lastSyncedAt > 20000;
+  RT.renderScreenTicker?.(RT.sync === 'offline' || stale);
   const el = document.getElementById('rtSync');
   if (!el) return;
-  const stale = RT.lastSyncedAt && Date.now() - RT.lastSyncedAt > 20000;
   const labels = {live: '实时同步', polling: '定时同步', connecting: '正在连接', offline: '连接中断'};
   el.className = `rt-sync ${RT.sync === 'offline' || stale ? 'offline' : ''}`;
   const last = RT.lastSyncedAt ? ` · ${new Date(RT.lastSyncedAt).toLocaleTimeString('zh-CN', {hour12:false})} 更新` : '';
@@ -872,15 +873,23 @@ window.addEventListener('pointerup',clearRotationMousePress,true);
 window.addEventListener('pointercancel',clearRotationMousePress,true);
 window.addEventListener('blur',()=>{rotationMousePress=null;});
 
-// 手指按下期间不重绘，避免刷新吞掉点击。
+// 上次松手的延迟回调不能解除本次按压保护，否则刷新会替换正在点击的按钮。
+let releasePressTimer;
 document.addEventListener('pointerdown',event=>{
+  clearTimeout(releasePressTimer);
   RT.pressing=true;
   if(event.pointerType!=='mouse'||event.button!==0)return;
   const element=event.target.closest?.('[data-f-post],[data-f-drag],[data-daily-person],[data-daily-post]');
   rotationMousePress={element,source:rotationDragSource(element),x:event.clientX,y:event.clientY};
 },true);
-document.addEventListener('pointerup', () => { setTimeout(() => { RT.pressing = false; }, 150); }, true);
-document.addEventListener('pointercancel', () => { RT.pressing = false; }, true);
+document.addEventListener('pointerup', () => {
+  clearTimeout(releasePressTimer);
+  releasePressTimer = setTimeout(() => { RT.pressing = false; }, 150);
+}, true);
+document.addEventListener('pointercancel', () => {
+  clearTimeout(releasePressTimer);
+  RT.pressing = false;
+}, true);
 
 function startLocalTicker() {
   setInterval(() => {
@@ -1044,6 +1053,14 @@ function pendingAddTime(post){
 function rotationLineCollapsed(line){
   return line.id==='E'&&!line.active;
 }
+function rotationMaxPosts(lines){
+  return lines.reduce((max,line)=>line.id==='E'?max:Math.max(max,line.posts.length),0);
+}
+function rotationLineSpaces(line,maxPosts){
+  // Only a visual divider. Never give these spaces a slot index, drop target or click action.
+  if(line.id==='E'||!maxPosts||line.posts.length>=maxPosts)return '';
+  return '<div class="rt-post-space" aria-hidden="true"></div>'.repeat(maxPosts-line.posts.length);
+}
 function lineCard(L, n, ops, view = {}) {
   if(!view.daily&&!view.readOnly)return forecastLineCard(L,n,ops,view);
   const persons = view.day?.persons || RT.data.day.persons;
@@ -1088,7 +1105,7 @@ function lineCard(L, n, ops, view = {}) {
     if(x.hold){cls+=' holding';who+=`<span class="rt-badge post-hold">${x.hold101?'101':'定岗'} · ${hm(Math.floor(x.hold.since))}起</span>`;}
     if (i === exitIndex) cls += ' exit';
     return rotationPostRow(cls+(x.hold101?' holding101':''),'',`<span class="rt-pn">${esc(x.name)}</span>`,`<span class="rt-who-name">${who}</span>`,mins);
-  }).join('');
+  }).join('')+rotationLineSpaces(L,view.maxPosts);
   const occupied = L.posts.filter(x => x.open && x.occ).length;
   const opened = L.posts.filter(x => x.open).length;
   const head = daily&&view.editable ? ` data-daily-line="${esc(L.id)}" tabindex="0" role="button" aria-label="${esc(L.id)}线预排操作" title="点击或右键设置线路预排"` : '';

@@ -1,19 +1,17 @@
-import {renderScoreSettings} from './score-settings.js';
-// Groups, cross-circle transfers, month close, score rules and audit logs.
+// Groups, cross-circle transfers and audit logs.
 import { api, json } from './api.js';
-import { beginViewRequest, render } from './context.js';
+import { beginViewRequest } from './context.js';
 import { confirmModal, formModal, promptModal, showSaveWarnings } from './dialogs.js';
 import { bindEmployeeSearches, circleTransferEmployeePicker, requireEmployeeSelection } from './employee-picker.js';
-import { esc, fmt, monthNow, shiftMonth, today } from './format.js';
-import { hrGroupShortName, hrTag } from './hr-employees.js';
-import { gotoTab, menuItems, renderTabs } from './navigation.js';
-import { opt, workItemDetailsHtml } from './records.js';
+import { esc, hrGroupShortName, hrTag } from './format.js';
+import { gotoTab } from './navigation.js';
+import { opt } from './records.js';
 import { app, state } from './state.js';
 import { toast } from './toast.js';
 
-async function renderCircleTransfers(){
+async function renderCircleTransfers(firstRead){
   const request=beginViewRequest();
-  const [data,groupOptions]=await Promise.all([api('/api/hr/circle-transfers'),api('/api/hr/group-options')]);
+  const [data,groupOptions]=await (firstRead??Promise.all([api('/api/hr/circle-transfers'),api('/api/hr/group-options')]));
   if(!request.isCurrent())return;
   const canActFor=(attractionId)=>state.me.role_code!=='HR_CIRCLE'||Number(state.me.attraction_id)===Number(attractionId);
   const transferRows=data.items.map(row=>{const incoming=row.status==='pending'&&canActFor(row.target_attraction_id),outgoing=row.status==='pending'&&canActFor(row.source_attraction_id),groups=groupOptions.filter(item=>Number(item.attraction_id)===Number(row.target_attraction_id));return `<article class="group-card"><div class="record-line"><strong>${esc(row.employee_name)} · ${esc(row.employee_no)}</strong><span class="badge ${row.status==='completed'?'ok':row.status==='pending'?'warn':'danger'}">${esc(row.status_name)}</span></div><p>${esc(row.source_attraction_name)} → ${esc(row.target_attraction_name)} · 原小组：${esc(row.source_group_name)}</p><p>原因：${esc(row.reason)} · 发起人：${esc(row.requested_by_name)} · ${esc(row.requested_at)}</p>${row.status==='completed'?`<p>已分配：${esc(row.target_group_name)}${row.target_leader_name?`（复核人 ${esc(row.target_leader_name)}）`:''}；迁移当月认可 ${row.migrated_record_counts.recognitions||0} 条、扣分 ${row.migrated_record_counts.deductions||0} 条、病假 ${row.migrated_record_counts.sick_leaves||0} 条。</p>`:''}${incoming?`<form data-circle-transfer-review="${row.id}" class="grid two"><label>目标小组<select name="target_group_id"><option value="">请选择</option>${groups.map(item=>`<option value="${item.id}">${esc(item.name)}（${esc(item.leader_label||'无负责人')}）</option>`).join('')}</select><span class="field-hint">没有合适的小组时，请先到小组管理新建。选择无负责人的小组时，该员工的签卡暂时无人复核。</span></label><label>审批说明<input name="review_note" placeholder="接受可选，拒绝必填"></label><div class="actions"><button type="button" class="secondary" data-transfer-reject>拒绝</button><button type="submit" class="primary">接受并立即生效</button></div></form>`:''}${outgoing?`<div class="actions"><button type="button" class="secondary" data-transfer-cancel="${row.id}">撤回申请</button></div>`:''}${row.review_note?`<p>审批说明：${esc(row.review_note)}</p>`:''}</article>`}).join('');
@@ -21,190 +19,6 @@ async function renderCircleTransfers(){
   bindEmployeeSearches(app);document.getElementById('circleTransferCreate').onsubmit=async event=>{event.preventDefault();if(!requireEmployeeSelection(event.target))return;try{await api('/api/hr/circle-transfers',json('POST',Object.fromEntries(new FormData(event.target))));toast('调动申请已提交目标HR');request.refresh(renderCircleTransfers)}catch(error){toast(error.message,true)}};
   app.querySelectorAll('[data-circle-transfer-review]').forEach(form=>{form.onsubmit=async event=>{event.preventDefault();const groupId=form.elements.target_group_id.value;if(!groupId){toast('请选择目标小组',true);return}const confirmed=await confirmModal('确认立即转圈',`<p>确认后员工归属、小组关系、当月数据和待办将立即迁移。</p>`,'接受并生效');if(!confirmed)return;try{const result=await api('/api/hr/circle-transfers/'+form.dataset.circleTransferReview+'/review',json('POST',{action:'accept',target_group_id:groupId,review_note:form.elements.review_note.value}));toast('跨圈调动已立即生效');if(request.isCurrent())showSaveWarnings(result);request.refresh(renderCircleTransfers)}catch(error){toast(error.message,true)}};form.querySelector('[data-transfer-reject]').onclick=async()=>{const note=form.elements.review_note.value.trim();if(!note){toast('拒绝原因必填',true);form.elements.review_note.focus();return}try{await api('/api/hr/circle-transfers/'+form.dataset.circleTransferReview+'/review',json('POST',{action:'reject',review_note:note}));toast('已拒绝调动申请');request.refresh(renderCircleTransfers)}catch(error){toast(error.message,true)}}});
   app.querySelectorAll('[data-transfer-cancel]').forEach(button=>button.onclick=async()=>{if(!await confirmModal('撤回调动申请','<p>确认撤回这条跨圈调动申请？</p>','确认撤回'))return;try{await api('/api/hr/circle-transfers/'+button.dataset.transferCancel+'/cancel',{method:'POST'});toast('申请已撤回');request.refresh(renderCircleTransfers)}catch(error){toast(error.message,true)}});
-}
-
-function previousScoreMonth(){return shiftMonth(monthNow(),-1);}
-
-const monthCloseRecordTypes={
-  recognition_review:'签卡复核',
-  deduction_material:'声明材料',
-};
-
-function monthCloseChecklistRow(row,allowedTabs){
-  const blocked=Number(row.count)>0;
-  let action='已完成';
-  if(blocked){
-    if(row.target&&allowedTabs.has(row.target)){
-      action=`<button type="button" class="secondary" data-month-target="${esc(row.target)}">去处理</button>`;
-    }else if(row.record && Object.hasOwn(monthCloseRecordTypes,row.code)){
-      action=`<small>${esc(row.record.employee_name)} · ${esc(row.record.employee_no)}</small>
-        <button type="button" class="secondary" data-month-record-type="${esc(row.code)}" data-work-record="${Number(row.record.id)}" aria-label="查看${esc(row.record.employee_name)}的${esc(monthCloseRecordTypes[row.code])}记录">查看记录</button>`;
-    }else{
-      action=`<small>${esc(row.responsible||'请联系对应业务负责人处理')}</small>
-        <button type="button" class="secondary" data-month-details="${esc(row.code)}">查看明细</button>`;
-    }
-  }
-  return `<li class="${blocked?'notice danger':'notice'}"><strong>${esc(row.name)}</strong><span>${Number(row.count)} 项</span> ${action}</li>`;
-}
-
-function monthCloseRecordHtml(type,row){
-  const materialStatus={
-    pending_material:'待补材料',
-    material_processing:'材料生成中，仍计入待办',
-    material_failed:'材料生成失败，仍计入待办',
-  };
-  const label=type==='deduction_material'?materialStatus[row.status]:'待复核';
-  return `<article class="work-card">
-    <div class="work-card-head"><strong>${esc(row.employee_name)} · ${esc(row.employee_no)}</strong><span class="badge warn">${esc(label||'待处理')}</span></div>
-    <p>${esc(row.occurred_on)} · ${esc(row.summary)}</p>
-    <p>负责人：${esc(row.responsible||'请联系业务负责人')}</p>
-    <p class="field-hint">处理沿用原权限与流程。</p>
-  </article>`;
-}
-
-async function renderMonthClose(){
-  const request=beginViewRequest();
-  const circles=(state.options.employee_circles||state.options.attractions||[]).filter(row=>row.employee_circle!==false);
-  const isCircleHr=state.me.role_code==='HR_CIRCLE';
-  const ownId=Number(state.me.attraction_id||0);
-  const available=isCircleHr?circles.filter(row=>Number(row.id)===ownId):circles;
-  if(!available.length){app.innerHTML='<section class="panel"><h2>月结</h2><p class="error">当前账号没有可月结的景点圈。</p></section>';return;}
-  app.innerHTML=`<div class="section-gap"><section class="panel"><h2>月结</h2><p>可关闭上月及更早月份，支持历史补结；当月和未来月份不能月结。关闭前须完成所选范围内所有待办与待跟进事项；最高管理员关闭全部景点圈时，待办检查覆盖所有圈。如确需更正，可填写原因后临时开放，所有操作均会写入审计。</p><form id="monthCloseForm" class="hr-filter"><label>结算月份<input name="month" type="month" value="${previousScoreMonth()}" required></label><label>景点圈<select name="attraction_id" ${isCircleHr?'disabled':''}>${(state.me.role_code==='SYSTEM_ADMIN'||state.me.admin_circles===null)?'<option value="">全部景点圈</option>':''}${opt(available)}</select></label><div class="actions form-sticky-actions"><button type="submit" class="primary">查询月结状态</button></div></form></section><section class="panel" id="monthCloseResult"><div class="empty">请选择月份并查询状态</div></section></div>`;
-  const form=document.getElementById('monthCloseForm'),result=document.getElementById('monthCloseResult');
-  const filterOwner=`${state.me.employee_no}:${state.me.role_code}`;
-  const saved=state.monthCloseFilters;
-  if(saved?.owner===filterOwner){
-    form.elements.month.value=saved.month;
-    if(!isCircleHr&&[...form.elements.attraction_id.options].some(option=>option.value===saved.circle)){
-      form.elements.attraction_id.value=saved.circle;
-    }
-  }
-  let sequence=0,submitting=false;
-  const invalidate=()=>{++sequence;result.innerHTML='<div class="empty">筛选条件已变化，请重新查询月结状态</div>';};
-  form.addEventListener('input',invalidate);
-  form.addEventListener('change',invalidate);
-
-  const show=async({returning=false}={})=>{
-    if(!request.isCurrent())return;
-    const requestId=++sequence;
-    const current=()=>request.isCurrent()&&requestId===sequence;
-    result.innerHTML='<div class="empty">正在查询月结状态…</div>';
-    const month=form.elements.month.value;
-    const circle=isCircleHr?String(ownId):form.elements.attraction_id.value;
-    const attractionId=circle===''?null:Number(circle);
-    if(!/^\d{4}-\d{2}$/.test(month)){
-      result.innerHTML='<div class="empty">请选择结算月份并重新查询</div>';
-      toast('请选择结算月份',true);
-      return;
-    }
-    const scopeParams=new URLSearchParams();
-    if(attractionId!==null)scopeParams.set('attraction_id',String(attractionId));
-    const monthPath=`/api/month-closes/${month}`;
-    const monthHeading=data=>`${esc(data.attraction_name)} · ${esc(data.month)} 月结`;
-    const data=await api(scopeParams.size?`${monthPath}?${scopeParams}`:monthPath,{cache:'no-store'}).catch(error=>{
-      if(current()){
-        result.innerHTML='<div class="error">查询失败，请重试</div>';
-        toast(error.message,true);
-      }
-      return null;
-    });
-    if(!data||!current())return;
-    state.monthCloseFilters={owner:filterOwner,month,circle};
-
-    const reopenTarget=Object.hasOwn(data,'reopen_target_attraction_id')?data.reopen_target_attraction_id:attractionId;
-    const reopenScope=data.effective_scope||data.attraction_name;
-    const globalReopen=data.is_closed&&reopenTarget===null;
-    const checklist=data.checklist||[];
-    const remaining=checklist.reduce((sum,row)=>sum+Number(row.count),0);
-    const allowedTabs=new Set(menuItems().map(([id])=>id));
-    const checklistRows=checklist.map(row=>monthCloseChecklistRow(row,allowedTabs)).join('')||'<li>暂无待核对项目</li>';
-    const reminders=(data.advisories||[]).map(row=>
-      `<li class="notice"><strong>${esc(row.title)}</strong><p>${esc(row.message)}</p>${
-        row.target&&allowedTabs.has(row.target)?`<button type="button" class="secondary" data-month-target="${esc(row.target)}">前往核对</button>`:''}</li>`
-    ).join('');
-    const status=data.is_closed?`<span class="badge danger">已月结</span> ${esc(data.closed_by_name||'')} · ${esc(data.closed_at||'')}`:'<span class="badge ok">未月结</span>';
-    result.innerHTML=`<h2 tabindex="-1">${monthHeading(data)}</h2><p>${status}</p>${data.is_closed?`<p>关闭原因：${esc(data.close_reason||'未填写')}</p><p>实际生效范围：<strong>${esc(reopenScope)}</strong></p>${data.reopen_block_reason?`<p class="notice">${esc(data.reopen_block_reason)}</p>`:''}`:`<p>以下项目全部为 0 后才可关闭月结。</p>`}${!data.is_closed&&data.close_block_reason?`<p class="notice">${esc(data.close_block_reason)}</p>`:''}<h3>月结检查清单</h3><p class="field-hint" role="status">${returning?'已刷新 · ':''}剩余 ${remaining} 项</p><ul class="month-close-checklist">${checklistRows}</ul><div data-month-detail-host></div><div class="actions">${!data.is_closed&&data.can_close?'<button type="button" class="primary" data-month-close>确认关闭月结</button>':''}${data.is_closed&&data.can_reopen?`<button type="button" class="warn" data-month-reopen>${globalReopen?'临时开放全部景点圈月结':'临时开放月结'}</button>`:''}</div>`;
-    if(reminders)result.querySelector('[data-month-detail-host]').insertAdjacentHTML('afterend',
-      `<section data-month-advisories><h3>核对提醒</h3><p class="field-hint">以下提醒不计入剩余项，不影响月结操作。</p><ul class="month-close-checklist">${reminders}</ul></section>`);
-    if(returning)result.querySelector('h2').focus();
-
-    let detailSequence=0;
-    const fetchDetails=(type,params)=>{
-      const query=new URLSearchParams(scopeParams);
-      for(const [key,value] of Object.entries(params))query.set(key,String(value));
-      return api(`${monthPath}/blockers/${encodeURIComponent(type)}?${query}`,{cache:'no-store'});
-    };
-    const openRecord=async(type,recordId)=>{
-      const serial=++detailSequence;
-      result.innerHTML=`<h2>${monthHeading(data)}</h2><div class="actions"><button type="button" class="secondary" data-month-return>返回月结清单</button></div><h3>${esc(monthCloseRecordTypes[type])}</h3><div data-month-record-body class="section-gap" aria-live="polite"><p class="empty">正在查询记录…</p></div>`;
-      const back=result.querySelector('[data-month-return]');
-      back.onclick=()=>show({returning:true});
-      back.focus();
-      const host=result.querySelector('[data-month-record-body]');
-      try{
-        const detail=await fetchDetails(type,{record_id:recordId});
-        if(!current()||serial!==detailSequence||!host.isConnected)return;
-        const record=detail.items[0];
-        host.innerHTML=record?monthCloseRecordHtml(type,record):'<p class="empty">这条记录已不在待办中，返回清单可查看最新结果。</p>';
-      }catch(error){
-        if(current()&&serial===detailSequence&&host.isConnected)host.innerHTML=`<p class="error">${esc(error.message)}</p>`;
-      }
-    };
-    result.querySelectorAll('[data-month-record-type]').forEach(button=>{
-      button.onclick=()=>openRecord(button.dataset.monthRecordType,button.dataset.workRecord);
-    });
-    result.querySelectorAll('[data-month-details]').forEach(button=>button.onclick=()=>{
-      const host=result.querySelector('[data-month-detail-host]');
-      const type=button.dataset.monthDetails;
-      const title=button.closest('li').querySelector('strong').textContent;
-      const loadDetails=async(page=1)=>{
-        const serial=++detailSequence;
-        try{
-          const detail=await fetchDetails(type,{page});
-          if(!current()||serial!==detailSequence||!host.isConnected)return;
-          const viewRecords=Object.hasOwn(monthCloseRecordTypes,type);
-          host.innerHTML=`<h3>${esc(title)}明细</h3>${workItemDetailsHtml(detail,{viewRecords})}`;
-          host.querySelector('[data-work-prev]').onclick=()=>loadDetails(detail.page-1);
-          host.querySelector('[data-work-next]').onclick=()=>loadDetails(detail.page+1);
-          host.querySelectorAll('[data-work-record]').forEach(recordButton=>{
-            recordButton.onclick=()=>openRecord(type,recordButton.dataset.workRecord);
-          });
-        }catch(error){if(current()&&serial===detailSequence)toast(error.message,true);}
-      };
-      void loadDetails();
-    });
-    result.querySelectorAll('[data-month-target]').forEach(button=>button.onclick=()=>{
-      state.tab=button.dataset.monthTarget;
-      renderTabs();
-      render();
-    });
-
-    const reasonPrompt=async(title,action)=>{
-      if(submitting||!current())return;
-      submitting=true;
-      try{
-        const reason=await promptModal(`${title}原因`,action==='reopen'?`本次开放范围：${esc(reopenScope)}。${globalReopen?'这会解除全部景点圈的全局月结限制；仍有单圈月结的，需另行按圈开放。':''}将写入审计。`:'将写入审计。','请填写原因','确认');
-        if(reason===null||!current())return;
-        if(!reason.trim()){toast('原因必填',true);return;}
-        try{
-          await api(`${monthPath}/${action}`,json('POST',{attraction_id:action==='reopen'?reopenTarget:attractionId,reason:reason.trim()}));
-          toast(action==='close'?'月结已关闭':'月结已临时开放');
-          request.refresh(show);
-        }catch(error){
-          const items=error?.detail?.items||[];
-          toast(items.length?`${error.message}：${items.map(row=>`${row.name}${row.count}项`).join('；')}`:error.message,true);
-        }
-      }finally{submitting=false;}
-    };
-    result.querySelector('[data-month-close]')?.addEventListener('click',()=>reasonPrompt('确认关闭月结','close'));
-    result.querySelector('[data-month-reopen]')?.addEventListener('click',()=>reasonPrompt(globalReopen?'临时开放全部景点圈月结':'临时开放月结','reopen'));
-  };
-  form.onsubmit=async event=>{
-    event.preventDefault();
-    try{await show();}
-    catch(error){if(request.isCurrent()){result.innerHTML='<div class="error">查询失败，请重试</div>';toast(error.message,true);}}
-  };
-  await show();
 }
 
 // 小组管理：只管组本身和负责人（主管/代理主管）；组员在员工管理中调整。
@@ -265,10 +79,8 @@ async function renderHrGroups(){
   app.querySelectorAll('[data-close-group]').forEach(button=>button.onclick=async()=>{const group=groups.find(row=>String(row.id)===button.dataset.closeGroup);const reason=await promptModal(`关闭 ${group.name}`,'该组没有组员。关闭后不再出现在小组选项中，历史记录保留并标注“已关闭”；空出的字母会在下次新建小组时优先使用。请输入关闭原因（必填）：','关闭原因');if(!reason)return;try{await api('/api/hr/groups/'+group.id+'/close',json('POST',{reason,revision:group.revision}));toast('小组已关闭');request.refresh(renderHrGroups)}catch(error){toast(error.message,true)}});
 }
 
-async function renderHrScores(){return renderScoreSettings();}
-
-async function renderLogs(){
-  const request=beginViewRequest();const rows=await api('/api/admin/logs');if(!request.isCurrent())return;
+async function renderLogs(firstRead){
+  const request=beginViewRequest();const rows=await (firstRead??api('/api/admin/logs'));if(!request.isCurrent())return;
   const scoped=state.me.role_code==='HR_CIRCLE';
   const scope=scoped?'仅显示本景点圈CM／TR、主管及TA主管的操作摘要；不显示GSM、TA GSM及以上人员的操作或人员记录。':'显示当前权限范围内的操作摘要。';
   const timestamp=value=>{
@@ -299,4 +111,4 @@ async function renderLogs(){
   });
 }
 
-export { renderCircleTransfers, renderHrGroups, renderHrScores, renderLogs, renderMonthClose };
+export { renderCircleTransfers, renderHrGroups, renderLogs };

@@ -9,7 +9,7 @@ import { esc, fmt, today } from './format.js';
 import { opt } from './records.js';
 import { app, has, state } from './state.js';
 import { appendRecognitionImage, sendRecognitionImage, bindDateSubmissionFallbacks, clearSubmissionKey, newSubmissionKey, readableEvidenceFile, recognitionImageFailureMessage, recognitionImageIssueMessage, recognitionSubmissionData, requireSubmittedDate, submissionData, submittedDateValue, withSubmitLock } from './submission.js';
-import { toast } from './toast.js';
+import { scopedErrorToast, toast } from './toast.js';
 import { bindRecognitionPhoto } from './recognition-photo.js';
 import { bindPocBatch, pocBatchMarkup } from './poc-batch.js';
 
@@ -117,6 +117,8 @@ async function renderRegister(){
   if(recognitionForm&&batchSelf)await bindSelfRecognitionBatch(recognitionForm,imageField);
   if(!request.isCurrent())return;
   if(recognitionForm&&!batchSelf){
+    const submitError=scopedErrorToast();
+    registerPageCleanup(submitError.clear);
     const photo=bindRecognitionPhoto(recognitionForm);
     const attraction=document.getElementById('attractionSelect'), recognizer=document.getElementById('recognizerSelect'),recognitionType=document.getElementById('recognitionTypeSelect'),recognitionDate=document.getElementById('recognitionDate'),target=recognitionForm.querySelector('[name=employee_id]');let recognizerRows=[],recognitionTypes=state.options.recognition_types;
     function recognizerGroups(rows){const groups=new Map([['circle:heat',{label:'热力追踪主管',order:0,rows:[]}],['circle:dwarf',{label:'矮人迷宫主管',order:1,rows:[]}],['circle:bear',{label:'小熊罐子主管',order:2,rows:[]}],['tagsm_plus',{label:'TAGSM及以上',order:3,rows:[]}]]);rows.forEach(row=>{let key=row.group_key||'other';if(key.startsWith('circle:'))key=[...groups].find(([,group])=>group.label===row.group_label||group.label===`${row.group_label}主管`)?.[0]||key;const entry=groups.get(key)||{label:row.group_label||'其他',order:Number(row.group_order||99),rows:[]};entry.rows.push(row);groups.set(key,entry)});return [...groups.values()].sort((a,b)=>a.order-b.order);}
@@ -141,7 +143,7 @@ async function renderRegister(){
       const form=e.target;
       if(!requireEmployeeSelection(form))return;
       if(!recognizer.value){
-        toast('请选择认可人',true);
+        submitError.show('请选择认可人');
         recognizer.closest('[data-recognizer-picker]').querySelector('.recognizer-trigger').focus();
         return;
       }
@@ -164,20 +166,45 @@ async function renderRegister(){
               data.set('same_day_duplicate_token',token);
             }
           }
+          submitError.clear();
           clearSubmissionKey(form);
           if(reissue&&!reissue.poc_period_type){clearReissue();if(request.isCurrent())renderRecognizerOptions();}
           if(!request.isCurrent()){toast('认可已提交');return;}
           if(!showPerformanceRegistrationFeedback('recognition',result))showRecognitionEncouragement(result?.encouragement_options);
           form.querySelector('[name=content]').value='';
           photo.reset();
-        }catch(error){toast(recognitionImageFailureMessage(error)||error.message,true);}
+        }catch(error){if(request.isCurrent())submitError.show(recognitionImageFailureMessage(error)||error.message);}
       });
     };
   }
   if(!request.isCurrent())return;
   const pocForm=document.getElementById('pocRecognitionForm');
   bindPocBatch(app.querySelector('[data-poc-batch-form]'));
-  if(pocForm)pocForm.onsubmit=async event=>{event.preventDefault();if(!requireEmployeeSelection(pocForm))return;await withSubmitLock(pocForm,async()=>{try{const data=submissionData(pocForm);if(reissue?.poc_period_type)data.set("reissue_of_id",String(reissue.id));requireSubmittedDate(data,pocForm.querySelector('[name=recognition_date]'),'认可日期');const out=await api('/api/recognitions/poc',{method:'POST',body:data});clearSubmissionKey(pocForm);if(reissue?.poc_period_type)clearReissue();if(!request.isCurrent()){toast('POC特别贡献已登记并计分');return;}if(!showPerformanceRegistrationFeedback('recognition',out))toast('POC特别贡献已登记并计分');pocForm.reset();pocForm.querySelector('[name=employee_id]').value='';pocForm.querySelector('.employee-selected').hidden=true;pocForm.querySelector('[data-employee-search]').value='';}catch(error){toast(error.message,true)}})};
+  if(pocForm){
+    const submitError=scopedErrorToast();
+    registerPageCleanup(submitError.clear);
+    pocForm.onsubmit=async event=>{
+      event.preventDefault();
+      if(!requireEmployeeSelection(pocForm))return;
+      await withSubmitLock(pocForm,async()=>{
+        try{
+          const data=submissionData(pocForm);
+          if(reissue?.poc_period_type)data.set('reissue_of_id',String(reissue.id));
+          requireSubmittedDate(data,pocForm.querySelector('[name=recognition_date]'),'认可日期');
+          const out=await api('/api/recognitions/poc',{method:'POST',body:data});
+          submitError.clear();
+          clearSubmissionKey(pocForm);
+          if(reissue?.poc_period_type)clearReissue();
+          if(!request.isCurrent()){toast('POC特别贡献已登记并计分');return;}
+          if(!showPerformanceRegistrationFeedback('recognition',out))toast('POC特别贡献已登记并计分');
+          pocForm.reset();
+          pocForm.querySelector('[name=employee_id]').value='';
+          pocForm.querySelector('.employee-selected').hidden=true;
+          pocForm.querySelector('[data-employee-search]').value='';
+        }catch(error){if(request.isCurrent())submitError.show(error.message);}
+      });
+    };
+  }
   if(reissue){
     const form=reissue.poc_period_type?pocForm:managerRecognition?recognitionForm:null;
     if(form){

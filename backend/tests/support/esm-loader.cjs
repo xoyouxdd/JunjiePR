@@ -3,6 +3,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const appRoot = path.resolve(__dirname, '../../app/static/js/app');
+const languageModule = path.resolve(appRoot, '../language.js');
 
 // Load complete production modules and let Node resolve their actual imports.
 // Only explicitly supplied browser boundaries are replaced in isolated tests.
@@ -13,7 +14,8 @@ async function loadAppModules(entries, globals, mocks = {}) {
   function load(filename) {
     if (modules.has(filename)) return modules.get(filename);
     const relative = path.relative(appRoot, filename);
-    if (!relative || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) || path.extname(relative) !== '.js') {
+    const outsideApp = relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+    if (!relative || (outsideApp && filename !== languageModule) || path.extname(relative) !== '.js') {
       throw new Error(`Unexpected app module: ${filename}`);
     }
     const options = {context, identifier: filename};

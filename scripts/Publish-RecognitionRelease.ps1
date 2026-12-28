@@ -65,6 +65,12 @@ try {
         throw 'Package manifest does not match current commit and version'
     }
 
+    & $python scripts\build_release.py --check-archive $package.FullName
+    if ($LASTEXITCODE -ne 0) { throw 'Local package isolation check failed' }
+    if ((Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash -ne $sha) {
+        throw 'Package changed during local isolation check'
+    }
+
     $deploymentId = "$commit-$sha"
     $remoteSources = "$remoteIncoming/$deploymentId"
     $remoteScript = "$remoteSources/junjiepr-server-release.py"

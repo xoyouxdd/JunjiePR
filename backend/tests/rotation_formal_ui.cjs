@@ -72,9 +72,24 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     await page.evaluate(()=>RT.load());
     await page.getByRole('button',{name:'101 模式',exact:true}).click();
     await page.getByRole('button',{name:'确认开启',exact:true}).click();
-    const fixed=page.locator('.rt-mode101-fixed [data-mode101-post]');
+    const fixedSelector='.rt-mode101-fixed [data-mode101-post]';
+    const fixed=page.locator(fixedSelector);
     await fixed.waitFor();
     assert.match(await fixed.innerText(),/（塔台）/);
+    // Resolve and press in one browser task. A board refresh can detach the
+    // locator's node before evaluate runs, swallowing all three events.
+    const press=await page.evaluate(async selector=>{
+      const buttons=document.querySelectorAll(selector);
+      if(buttons.length!==1)throw new Error('Expected one live 101 post');
+      const button=buttons[0];
+      const pointer=type=>button.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:'mouse',button:0}));
+      pointer('pointerdown');pointer('pointerup');pointer('pointerdown');
+      await new Promise(resolve=>setTimeout(resolve,220));
+      const held=RT.pressing&&button.isConnected;
+      pointer('pointercancel');
+      return {held,released:!RT.pressing};
+    },fixedSelector);
+    assert.deepEqual(press,{held:true,released:true},'101 protects a second press and releases it on cancellation');
     const towerRow=page.locator('[data-f-slot="A1#0"]'),normalRow=page.locator('[data-f-slot="A1#1"]');
     await normalRow.locator('[data-f-drag]').dragTo(towerRow);
     await page.getByRole('heading',{name:'确认交换人员',exact:true}).waitFor();

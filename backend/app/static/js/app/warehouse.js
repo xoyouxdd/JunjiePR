@@ -772,7 +772,7 @@ export async function renderWarehouse(root, context = {}) {
     const mine = same(issue.assignee_id,operator().id);
     const progress = status === 'closed' ? '已处理' : status === 'claimed' ? `${assignee_name || '负责人'}处理中` : '待接手';
     const controls = status === 'open' ? button('接手处理','issue-claim',id,'primary') : status === 'claimed' && mine ? `${button('复点并处理','issue-resolve',id,'primary')}${button('转交','issue-transfer',id)}` : '';
-    return `<article class="wh-task-card" ${same(openTaskId,id) ? 'aria-current="true"' : ''}><div class="wh-task-title"><div><strong>${esc(issue.title || '货位异常')}</strong><small>${[reporter_name,timeLabel(opened_at),transaction_id ? `单据 ${transaction_id}` : ''].filter(Boolean).map(esc).join(' · ')}</small></div>${tag(progress,status === 'open' ? 'low' : status === 'closed' ? 'healthy' : 'near')}</div>${transaction_status === 'pending' ? '<p class="wh-annotation">实物已取走，原出库待补记。</p>' : ''}<div class="wh-task-lines">${(issue.lines ?? []).map(line => { const item = itemById(line.item_id); const place = locById(line.position_id); const seen = line.observed_quantity == null ? '' : ` · 实见 ${quantity(item,line.observed_quantity)}`; return `<span>${esc(item?.name || '物资')} · ${esc(place ? locationName(place) : '货位')} · 账面 ${esc(quantity(item,line.book_quantity))}${esc(seen)}</span>`; }).join('')}</div>${issue.note ? `<p>${esc(issue.note)}</p>` : ''}${issue.resolution ? `<p>${esc(issue.resolution)}</p>` : ''}${issue.photo_cleared ? '<small>照片已按保留规则清理</small>' : issue.photo_id ? photoMarkup(`/api/warehouse/photos/${issue.photo_id}?warehouse=${code}`,'报告现场照片') : ''}${controls ? `<div class="wh-row-end">${controls}</div>` : ''}</article>`;
+    return `<article class="wh-task-card" ${same(openTaskId,id) ? 'aria-current="true"' : ''}><div class="wh-task-title"><div><strong>${esc(issue.title || '货位异常')}</strong><small>${[reporter_name,timeLabel(opened_at),transaction_id ? `单据 ${transaction_id}` : ''].filter(Boolean).map(esc).join(' · ')}</small></div>${tag(progress,status === 'open' ? 'low' : status === 'closed' ? 'healthy' : 'near')}</div>${transaction_status === 'pending' ? '<p class="wh-annotation">实物已取走，原出库待补记。</p>' : ''}<div class="wh-task-lines">${(issue.lines ?? []).map(line => { const item = itemById(line.item_id); const place = locById(line.position_id); const seen = line.observed_quantity == null ? '' : ` · 实见 ${quantity(item,line.observed_quantity)}`; return `<span>${esc(item?.name || '物资')} · ${esc(place ? locationName(place) : '货位')} · 账面 ${esc(quantity(item,line.book_quantity))}${esc(seen)}</span>`; }).join('')}</div>${issue.note ? `<p translate="no">${esc(issue.note)}</p>` : ''}${issue.resolution ? `<p>${esc(issue.resolution)}</p>` : ''}${issue.photo_cleared ? '<small>照片已按保留规则清理</small>' : issue.photo_id ? photoMarkup(`/api/warehouse/photos/${issue.photo_id}?warehouse=${code}`,'报告现场照片') : ''}${controls ? `<div class="wh-row-end">${controls}</div>` : ''}</article>`;
   }
 
   function alertCard(alert) {
@@ -878,7 +878,7 @@ export async function renderWarehouse(root, context = {}) {
       return `<article class="wh-task-card"><div class="wh-task-title"><strong>#${row.id} · ${esc(row.name)} ${esc(quantity(row,row.quantity))}</strong>${tag((row.overdue?'超时 · ':'')+transferStates[row.status],row.overdue||row.status==='difference'?'low':row.remaining?'near':'healthy')}</div>
         <p>${esc(siteName(row.source))} → ${esc(siteName(row.target))}</p>
         <small>${esc(row.actor_name)} · ${esc(timeLabel(row.created_at))}</small>
-        ${row.note?`<p>${esc(row.note)}</p>`:''}
+        ${row.note?`<p translate="no">${esc(row.note)}</p>`:''}
         ${row.remaining?`<div class="wh-row-end">待处理 ${esc(quantity(row,row.remaining))}${actions.map(action=>button(transferActions[action],'settle',row.id+':'+action,action==='receive'||action==='return'?'primary':'plain')).join('')}</div>`:''}</article>`;
     };
     const pending = rows.filter(row=>taskIds.includes(row.id));
@@ -1050,10 +1050,12 @@ export async function renderWarehouse(root, context = {}) {
       if (movement?.position_id != null && lines.includes(line)) details.push(`余量 ${fmt(movement.quantity_before)} → ${fmt(movement.quantity_after)}`);
       if (line.received != null && receipts.includes(line)) details.push(`实收 ${quantity(item,line.received)}`);
       if (line.damaged) details.push(`破损 ${quantity(item,line.damaged)}`);
-      if (line.direct_quantity) details.push(`直用 ${quantity(item,line.direct_quantity)}`);
+      if (line.direct_quantity != null && (line.direct_quantity || row.kind === 'correction')) details.push(`直用 ${quantity(item,line.direct_quantity)}`);
+      if (movement?.correction_version) details.push(`当前有效 ${quantity(item,movement.effective_quantity)}`);
       if (line.direct_destination) details.push(line.direct_destination);
       if (line.note && receipts.includes(line)) details.push(`收货说明 ${line.note}`);
-      const canCorrect = row.status === 'posted' && ['inbound','outbound'].includes(row.kind) && (lines.includes(line) || line.direct_quantity);
+      if (item?.active === false) details.push('请先恢复物资再纠正');
+      const canCorrect = item?.active !== false && row.status === 'posted' && ['inbound','outbound'].includes(row.kind) && (lines.includes(line) || line.direct_quantity);
       return `<div class="wh-history-line"><div><strong>${esc(item?.name ?? line.item_name ?? '物资')}</strong><small>${details.map(esc).join(' · ')}</small></div>${canCorrect ? `<button type="button" class="wh-button wh-button--plain" ${actionAttrs('correct-record',line.item_id)} data-wh-location="${esc(line.position_id ?? '')}">${lines.includes(line) ? '纠正数量' : '纠正直用量'}</button>` : ''}</div>`;
     });
     const evidence = photos.map(photo => {
@@ -1068,11 +1070,12 @@ export async function renderWarehouse(root, context = {}) {
   async function correctDialog(itemValue, placeValue) {
     const row = viewData.historyRecord;
     const item = itemById(itemValue);
-    if (!manager() || !row || !item) return;
-    await refresh();
-    if (!active() || view !== 'history' || !dialog.open || viewData.historyRecord !== row) return;
+    if (!manager() || !row || !item || item.active === false) return;
     const place = locById(placeValue);
-    openDialog('纠正原单数量',`<form class="wh-form" data-wh-form="correct" data-wh-id="${esc(row.id)}" data-wh-item="${esc(itemValue)}" data-wh-location="${esc(placeValue)}" data-wh-version="${esc(place?.version)}"><p>原单 ${esc(row.id)} · ${esc(item.name)} · ${esc(place ? locationName(place) : '到货直用')}</p><label>纠正后的单据总量（${esc(item.unit)}）<input type="number" name="quantity" min="0" step="1" inputmode="numeric" required></label><label>纠正原因<textarea name="reason" rows="3" required maxlength="240"></textarea></label><button class="wh-button wh-button--primary">确认纠错</button></form>`);
+    const movement = row.movements?.find(m => same(m.item_id,itemValue) && same(m.position_id,placeValue));
+    const position = row.positions?.find(p => same(p.id,placeValue));
+    const effective = movement?.effective_quantity == null ? '' : ' · 当前有效 '+quantity(item,movement.effective_quantity);
+    openDialog('纠正原单数量',`<form class="wh-form" data-wh-form="correct" data-wh-id="${esc(row.id)}" data-wh-item="${esc(itemValue)}" data-wh-location="${esc(placeValue)}" data-wh-version="${esc(position?.version ?? place?.version)}" data-wh-correction="${esc(movement?.correction_version ?? 0)}"><p>原单 ${esc(row.id)} · ${esc(item.name)} · ${esc(place ? locationName(place) : '到货直用')}${esc(effective)}</p><label>纠正后的单据总量（${esc(item.unit)}）<input type="number" name="quantity" min="0" step="1" inputmode="numeric" required></label><label>纠正原因<textarea name="reason" rows="3" required maxlength="240"></textarea></label><button class="wh-button wh-button--primary">确认纠错</button></form>`);
   }
 
   const scroller = shell.closest('.app-shell');
@@ -1482,7 +1485,20 @@ export async function renderWarehouse(root, context = {}) {
       return commit('/moves','POST',{client_id:form.dataset.whClient,item_id:Number(item),from_position_id:from.id,to_position_id:to.id,
         from_version:from.version,to_version:to.version,quantity:Number(get('quantity'))},'移位已登记，两个货位待补照。');
     }
-    if (type === 'correct') return commit(`/transactions/${encodeURIComponent(id)}/correct`,'POST',{item_id:Number(item),position_id:numeric(location),quantity:Number(get('quantity')),version:numeric(form.dataset.whVersion),reason:get('reason')},'已保留原单并记录纠错。');
+    if (type === 'correct') {
+      try {
+        return await commit(`/transactions/${encodeURIComponent(id)}/correct`,'POST',{
+          item_id:Number(item),position_id:numeric(location),quantity:Number(get('quantity')),
+          version:numeric(form.dataset.whVersion),correction_version:Number(form.dataset.whCorrection),reason:get('reason')
+        },'已保留原单并记录纠错。');
+      } catch (error) {
+        if (error.status === 409 && form.isConnected && active() && view === 'history') {
+          await refresh();
+          if (form.isConnected && active() && dialog.open) await historyDialog(id);
+        }
+        throw error;
+      }
+    }
     if (type === 'calibration' && manager()) {
       const positionId = Number(get('position_id'));
       const version = Number(form.dataset.whVersion);

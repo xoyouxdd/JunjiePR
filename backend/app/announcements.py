@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 import difflib
+from itertools import islice
 import json
+import logging
 
 from fastapi import Depends, HTTPException
-from sqlalchemy import or_, text
+from sqlalchemy import and_, bindparam, case, func, or_, select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -16,10 +18,12 @@ from app.v2_auth import V2User, current_user
 from app.database.connection import get_db
 from app.v2_models import (Announcement, AnnouncementAsset, AnnouncementDelivery,
     AnnouncementFavorite, AnnouncementGrant, AnnouncementHandover, AnnouncementMedia,
+    AnnouncementResponsibilityHandover,
     AnnouncementNotification, AnnouncementProject, AnnouncementProjectMember,
     AnnouncementVersion, Attraction, Employee, EmployeeLOAPeriod, GroupLeaderAssignment, GroupMembership, StoredFile, UserAccount, WorkGroup)
 from app.services.identity import base_roles_at, duties_at_bulk, role_at
 from app.services.organization import direct_member_ids
+from app.services.announcement_sync import bulk_page_cache, check_rotation, standalone_sync
 
 CATEGORIES = ["安全 & 合规", "演出 & 5S", "排班 & 效率", "礼仪 & MM", "HR & 活动", "培训"]
 TIERS = {"frontline": "CM / TR", "lead": "TA LEAD / LEAD", "gsm": "TA GSM / GSM", "am": "AM", "hr": "HR"}
@@ -137,7 +141,11 @@ def notify(db, employee_id, announcement_id, event_key, kind, message):
 
 def audience_context(db):
     today = date.today().isoformat()
-    employees = db.query(Employee).join(UserAccount, UserAccount.employee_id == Employee.id).filter(
+    # Independent reconciliation only uses these fields. A receipt or
+    # publication can still depend on unflushed ORM objects in its session.
+    query = (db.query(Employee.id, Employee.employee_no, Employee.name, Employee.attraction_id)
+             if db.info.get("standalone_delivery") else db.query(Employee))
+    employees = query.join(UserAccount, UserAccount.employee_id == Employee.id).filter(
         Employee.is_active.is_(True), UserAccount.enabled.is_(True),
         or_(Employee.hired_on.is_(None), Employee.hired_on <= today),
         or_(Employee.terminated_on.is_(None), Employee.terminated_on > today)).all()
@@ -169,6 +177,233 @@ def intended(context, memberships, version):
         data["employee"].attraction_id in circles if version.scope_kind == "circle" else id in memberships.get(version.project_id, set()))}
 
 
+def scheduled_version(db, announcement):
+    return db.query(AnnouncementVersion).filter_by(
+        announcement_id=announcement.id, number=announcement.current_version + 1).first()
+
+
+def activate_revision(db, announcement, previous, version):
+    """Switch receipt, training and notification state in the sync writer transaction."""
+    from app import announcement_training as training
+
+    training.end_codes(db, previous.id)
+    seen = set()
+    for delivery in db.query(AnnouncementDelivery).filter_by(version_id=previous.id):
+        if delivery.seen_at:
+            seen.add(delivery.employee_id)
+        if delivery.status == "pending" and not delivery.confirmed_at:
+            delivery.status = "superseded"
+    announcement.current_version = version.number
+    db.flush()
+    for employee_id in training.settings(db, version.id)["trainer_ids"]:
+        if training.authorized(db, version.id, employee_id):
+            notify(db, employee_id, announcement.id, f"training:{version.id}:start",
+                   "training", f"请跟进培训：《{version.title}》V{version.number}")
+    return seen
+
+
+def _settled_versions(db, targets, on_leave):
+    """Prove that _sync_recipients would make no changes, inside the writer lock.
+
+    Check the actual employee sets, not just counts. Suspended, exited, revised
+    or inconsistent receipts must go through the original reconciliation.
+    """
+    if not targets:
+        return set()
+    d = AnnouncementDelivery
+    stable = and_(d.reason != "LOA暂缓", or_(
+        and_(d.status == "pending", d.confirmed_at.is_(None)),
+        and_(d.status == "completed", d.confirmed_at.is_not(None))))
+    rows = db.query(d.version_id, func.json_group_array(d.employee_id)).filter(
+        d.version_id.in_(list(targets))).group_by(d.version_id).having(
+            func.min(case((stable, 1), else_=0)) == 1)
+    return {version_id for version_id, members in rows
+            if targets[version_id].isdisjoint(on_leave)
+            and targets[version_id] == set(json.loads(members))}
+
+
+def _sync_batches(db, due_revisions, audience, on_leave, today):
+    """Bound the number of delivery sets held at once inside the existing writer lock."""
+    current = db.query(Announcement, AnnouncementVersion).outerjoin(
+        AnnouncementVersion, (AnnouncementVersion.announcement_id == Announcement.id) &
+        (AnnouncementVersion.number == Announcement.current_version)
+    ).filter(Announcement.status == "published").yield_per(16)
+    rows = iter(current)
+    while batch := list(islice(rows, 16)):
+        versions = {}
+        for announcement, version in batch:
+            if version is None or version.number != announcement.current_version:
+                version = current_version(db, announcement)
+            versions[announcement.id] = version
+        candidates = {v.id: audience(v) for key, v in versions.items()
+                      if key not in due_revisions and v.effective_on <= today
+                      and (not v.expires_on or v.expires_on >= today)}
+        settled = _settled_versions(db, candidates, on_leave)
+        targets = {due_revisions.get(key, version).id: [] for key, version in versions.items()
+                   if version.id not in settled}
+        if not targets:
+            continue
+        d = AnnouncementDelivery
+        receipts = db.query(d.version_id, d.id, d.employee_id, d.status, d.reason, d.due_on, d.confirmed_at)
+        for receipt in receipts.filter(d.version_id.in_(targets)).yield_per(256):
+            targets[receipt.version_id].append(receipt)
+        for announcement, _ in batch:
+            version = versions[announcement.id]
+            if version.id in settled:
+                continue
+            yield announcement, version, targets[due_revisions.get(announcement.id, version).id]
+
+
+def _insert_new(db, model, rows):
+    """Bound each executemany, without releasing the caller's writer lock."""
+    if not rows:
+        return
+    statement = insert(model.__table__).on_conflict_do_nothing()
+    for start in range(0, len(rows), 256):
+        check_rotation(db)
+        db.execute(statement, rows[start:start + 256])
+
+
+def _previous_recipients(db, version, missing):
+    if version.number <= 1 or not missing:
+        return set()
+    previous = set()
+    query = db.query(AnnouncementDelivery.employee_id).join(
+        AnnouncementVersion, AnnouncementVersion.id == AnnouncementDelivery.version_id).filter(
+        AnnouncementVersion.announcement_id == version.announcement_id,
+        AnnouncementVersion.number < version.number)
+    people = iter(missing)
+    while batch := list(islice(people, 400)):
+        previous.update(employee_id for employee_id, in query.filter(
+            AnnouncementDelivery.employee_id.in_(batch)).distinct())
+    return previous
+
+
+def _update_receipts(db, changes):
+    # Only changed receipts need ORM tracking. Preserve identity for other users
+    # of this session, including the receipt and training paths after sync.
+    ids = iter(changes)
+    while batch := list(islice(ids, 400)):
+        for receipt in db.query(AnnouncementDelivery).filter(AnnouncementDelivery.id.in_(batch)):
+            receipt.status, receipt.reason, receipt.due_on = changes[receipt.id]
+
+
+def _bulk_supplements(db, announcement, version, people, context, due):
+    """New, regular late recipients only. Eligibility is still computed by intended()."""
+    # Use the same pinned snapshot for employee details and delivery. Pass only
+    # the selected IDs and current role labels; never infer eligibility in SQL.
+    if len(people) >= 1024:
+        bulk_page_cache(db, len(people))
+    # Adjacent versions often supplement the exact same audience. The
+    # context is fixed within this scan. Match the whole ordered list and
+    # retain at most one batch, never across transactions or retries.
+    keys = tuple(people)
+    previous = db.info.get("delivery_participants")
+    if previous and previous[0] is context and previous[1] == keys:
+        recipients = previous[2]
+    else:
+        recipients = json.dumps({key: context[key]["role_label"] for key in people}, ensure_ascii=False)
+        if db.info.get("standalone_delivery"):
+            db.info["delivery_participants"] = context, keys, recipients
+    params = dict(participants=recipients, version=version.id, due=due, announcement=announcement.id,
+                  event=f"delivery:{version.id}", message=f"{version.title} · V{version.number} · 补收",
+                  stamp=datetime.now().isoformat(" ", timespec="microseconds"))
+    db.execute(text("""
+        INSERT INTO announcement_deliveries
+            (version_id, employee_id, employee_no, employee_name, attraction_id, role_label,
+             status, reason, due_on, delivered_at)
+        SELECT :version, e.id, e.employee_no, e.name, e.attraction_id, j.value,
+               'pending', '适用公告补收', :due, :stamp
+          FROM json_each(:participants) j JOIN employees e ON e.id = CAST(j.key AS INTEGER)
+         WHERE true ON CONFLICT(version_id, employee_id) DO NOTHING
+    """), params)
+    check_rotation(db)
+    db.execute(text("""
+        INSERT INTO announcement_notifications
+            (employee_id, announcement_id, event_key, kind, message, created_at)
+        SELECT CAST(key AS INTEGER), :announcement, :event, 'supplement', :message, :stamp
+          FROM json_each(:participants) WHERE true ON CONFLICT(employee_id, event_key) DO NOTHING
+    """), params)
+
+
+def _sync_recipients(db, announcement, version, deliveries, ids, context, late, today):
+    def grace():
+        until = (date.today() + timedelta(days=3)).isoformat()
+        return min(until, version.expires_on) if version.expires_on else until
+
+    existing = {row.employee_id: row for row in deliveries}
+    missing = ids - existing.keys()
+    previous = _previous_recipients(db, version, missing)
+    additions, notices, changes = [], [], {}
+
+    remaining = ids
+    check_rotation(db, max(len(ids), len(deliveries)), len(missing))
+    if late and db.info.get("standalone_delivery") and len(missing) >= 128:
+        regular = {key for key in missing - previous if not context[key]["loa"]}
+        due = version.due_on
+        if due and due < today:
+            due = grace()
+        people = iter(regular)
+        batch_size = 5000 if len(regular) >= 1024 else 256
+        while batch := list(islice(people, batch_size)):
+            check_rotation(db)
+            _bulk_supplements(db, announcement, version, batch, context, due)
+        remaining = ids - regular
+
+    def queue(employee_id, event_key, kind, message):
+        notices.append(dict(employee_id=employee_id, announcement_id=announcement.id,
+                            event_key=event_key, kind=kind, message=message, created_at=datetime.now()))
+
+    for employee_id in remaining:
+        data = context[employee_id]
+        row = existing.get(employee_id)
+        if row is None:
+            employee = data["employee"]
+            updated = employee_id in previous
+            reason = "版本更新" if updated else "适用公告补收" if late else "首次接收"
+            due = version.due_on
+            if late and due and due < today:
+                due = grace()
+            additions.append(dict(version_id=version.id, employee_id=employee_id,
+                employee_no=employee.employee_no, employee_name=employee.name, attraction_id=employee.attraction_id,
+                role_label=data["role_label"], status="suspended" if data["loa"] else "pending",
+                reason="LOA暂缓" if data["loa"] else reason, due_on=due, delivered_at=datetime.now()))
+            queue(employee_id, f"updated:{version.id}" if updated else f"delivery:{version.id}",
+                  "updated" if updated else "supplement" if late else "published",
+                  f"{version.title} · V{version.number}" + (" · 请确认更新" if updated else " · 补收" if late else ""))
+            continue
+
+        _, receipt_id, _, old_status, reason, due, confirmed = row
+        status = "suspended" if data["loa"] else ("completed" if confirmed else "pending")
+        if data["loa"]:
+            if not confirmed:
+                reason = "LOA暂缓"
+        elif reason == "LOA暂缓":
+            reason = "返岗补收"
+            if due and due < today:
+                due = grace()
+            if not confirmed:
+                queue(employee_id, f"return:{version.id}:{today}", "supplement",
+                      f"返岗补收：{version.title} · V{version.number}")
+        elif old_status == "exited" and not confirmed:
+            reason = "重新适用补收"
+            if due and due < today:
+                due = grace()
+            queue(employee_id, f"rejoin:{version.id}:{today}", "supplement",
+                  f"适用公告补收：{version.title} · V{version.number}")
+        if status != old_status or reason != row.reason or due != row.due_on:
+            changes[receipt_id] = status, reason, due
+
+    for employee_id in existing.keys() - ids:
+        row = existing[employee_id]
+        if row.status != "exited":
+            changes[row.id] = "exited", row.reason, row.due_on
+    check_rotation(db, changes=len(changes))
+    _insert_new(db, AnnouncementDelivery, additions)
+    _insert_new(db, AnnouncementNotification, notices)
+    _update_receipts(db, changes)
+
+
 def sync_current(db, initial_id=None):
     """Idempotent lazy reconciliation, also invoked by the existing scheduler."""
     if not db.connection().connection.driver_connection.in_transaction:
@@ -177,87 +412,80 @@ def sync_current(db, initial_id=None):
     training.reconcile(db)
     today = date.today().isoformat()
     context, memberships = audience_context(db)
-    def grace(version):
-        until = (date.today()+timedelta(days=3)).isoformat()
-        return min(until, version.expires_on) if version.expires_on else until
-    for announcement in db.query(Announcement).filter_by(status="published"):
-        version = current_version(db, announcement)
-        deliveries = db.query(AnnouncementDelivery).filter_by(version_id=version.id).all()
+    due_revisions = {v.announcement_id: v for v in db.query(AnnouncementVersion).join(
+        Announcement, Announcement.id == AnnouncementVersion.announcement_id).filter(
+            Announcement.status == "published", AnnouncementVersion.number == Announcement.current_version + 1,
+            AnnouncementVersion.effective_on <= today)}
+    # Only identical scopes in this sync share a set. Membership, role dates,
+    # leave and training are still re-read on every invocation.
+    scopes = {}
+    on_leave = {key for key, person in context.items() if person["loa"]}
+
+    def audience(version):
+        key = (version.scope_kind, version.attraction_ids_json, version.tiers_json, version.project_id)
+        if key not in scopes:
+            scopes[key] = intended(context, memberships, version)
+        return scopes[key]
+
+    for announcement, version, deliveries in _sync_batches(db, due_revisions, audience, on_leave, today):
+        check_rotation(db)
+        seen = set()
+        if announcement.id in due_revisions:
+            superseded, version = version, due_revisions[announcement.id]
+            seen = activate_revision(db, announcement, superseded, version)
         if version.expires_on and version.expires_on < today:
-            for delivery in deliveries:
-                if not delivery.confirmed_at:
-                    delivery.status = "expired"
+            _update_receipts(db, {d.id: ("expired", d.reason, d.due_on) for d in deliveries
+                                  if d.status == "pending" and not d.confirmed_at})
             continue
         if version.effective_on > today:
             continue
-        ids = intended(context, memberships, version)
-        existing = {d.employee_id: d for d in deliveries}
-        for id in ids:
-            data = context[id]
-            if id not in existing:
-                employee = data["employee"]
-                late = announcement.id != initial_id
-                previous = version.number > 1 and db.query(AnnouncementDelivery.id).join(
-                    AnnouncementVersion, AnnouncementVersion.id == AnnouncementDelivery.version_id).filter(
-                    AnnouncementVersion.announcement_id == announcement.id,
-                    AnnouncementVersion.number < version.number, AnnouncementDelivery.employee_id == id).first()
-                reason = "版本更新" if previous else "适用公告补收" if late else "首次接收"
-                due = version.due_on
-                if late and due and due < today:
-                    due = grace(version)
-                db.execute(insert(AnnouncementDelivery).values(version_id=version.id, employee_id=id,
-                    employee_no=employee.employee_no, employee_name=employee.name, attraction_id=employee.attraction_id,
-                    role_label=data["role_label"], status="suspended" if data["loa"] else "pending",
-                    reason="LOA暂缓" if data["loa"] else reason, due_on=due, delivered_at=datetime.now()).on_conflict_do_nothing())
-                notify(db, id, announcement.id, f"updated:{version.id}" if previous else f"delivery:{version.id}",
-                       "updated" if previous else "supplement" if late else "published",
-                       f"{version.title} · V{version.number}" + (" · 请确认更新" if previous else " · 补收" if late else ""))
-            else:
-                delivery = existing[id]
-                previous_status = delivery.status
-                delivery.status = "suspended" if data["loa"] else ("completed" if delivery.confirmed_at else "pending")
-                if not data["loa"] and delivery.reason == "LOA暂缓":
-                    delivery.reason = "返岗补收"
-                    if delivery.due_on and delivery.due_on < today:
-                        delivery.due_on = grace(version)
-                    if not delivery.confirmed_at:
-                        notify(db, id, announcement.id, f"return:{version.id}:{today}", "supplement",
-                               f"返岗补收：{version.title} · V{version.number}")
-                elif not data["loa"] and previous_status == "exited" and not delivery.confirmed_at:
-                    delivery.reason = "重新适用补收"
-                    if delivery.due_on and delivery.due_on < today:
-                        delivery.due_on = grace(version)
-                    notify(db, id, announcement.id, f"rejoin:{version.id}:{today}", "supplement",
-                           f"适用公告补收：{version.title} · V{version.number}")
-                if data["loa"] and not delivery.confirmed_at:
-                    delivery.reason = "LOA暂缓"
-        for id, delivery in existing.items():
-            if id not in ids:
-                delivery.status = "exited"
+        ids = audience(version)
+        _sync_recipients(db, announcement, version, deliveries, ids, context, announcement.id != initial_id, today)
+        for employee_id in seen - ids:
+            notify(db, employee_id, announcement.id, f"updated:{version.id}", "updated",
+                   f"《{superseded.title}》已更新，请在公告中心查看适用版本。")
     db.flush()
 
 
-def record_ids(db, user, announcement, version):
-    rows = db.query(AnnouncementDelivery).filter_by(version_id=version.id)
-    if admin(user) or user.id == announcement.publisher_id or responsibilities.manages(db, user, announcement):
+def sync_for_read(engine):
+    """Run independently of any waiting HTTP request, including cancellation."""
+    try:
+        with Session(bind=engine, autoflush=False) as db:
+            standalone_sync(db, sync_current)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logging.getLogger(__name__).error("Announcement synchronization failed (%s)", type(exc).__name__)
+        raise HTTPException(503, "公告同步暂未完成，请重新加载核对收件状态。无需重复签收。",
+                            headers={"Retry-After": "2"}) from exc
+
+
+def record_ids(db, user, announcement, version, *, page=None):
+    if can_view_handover(db, user, announcement, page=page):
         return None
+    if not user.has_role("GSM", "TA_GSM", "AM", "SUPERVISOR", "TA_SUPERVISOR"):
+        return set()
+    rows = page.recipients[version.id] if page else db.query(AnnouncementDelivery).filter_by(version_id=version.id)
     if user.has_role("GSM", "TA_GSM", "AM"):
-        config = grant_config(db, user.id)
+        config = page.grant if page else grant_config(db, user.id)
         if version.scope_kind == "project" and version.project_id in {p["id"] for p in config["projects"]}:
             return None
         # Suspending publication does not remove ordinary management access.
-        managed = set(live_circles(db)) if user.has_role("TA_GSM", "AM") else ({user.employee.attraction_id} | set(config["circles"]))
+        managed = set(page.circles if page else live_circles(db)) if user.has_role("TA_GSM", "AM") else ({user.employee.attraction_id} | set(config["circles"]))
         ids = {d.employee_id for d in rows if d.attraction_id in managed} if version.scope_kind in ("circle","all_leads") else set()
         if ids:
             return ids
     if user.has_role("SUPERVISOR", "TA_SUPERVISOR"):
-        ids = direct_member_ids(db, user.id, include_overseen=True)
+        ids = page.reports if page else direct_member_ids(db, user.id, include_overseen=True)
         return ids & {d.employee_id for d in rows}
     return set()
 
 
 def can_read_version(db, user, announcement, version):
     from app import announcement_training as training
+    if version.number > announcement.current_version:
+        return (user.id == announcement.publisher_id or admin(user)
+                or responsibilities.manages(db, user, announcement))
     ids = record_ids(db, user, announcement, version)
     return training.authorized(db, version.id, user.id) or admin(user) or user.id in {announcement.owner_id, announcement.publisher_id} or bool(
         db.query(AnnouncementDelivery.id).filter_by(version_id=version.id, employee_id=user.id).first()) or ids is None or bool(ids) or bool(
@@ -292,15 +520,15 @@ def validate_attachments(db, user, attachments, previous=None):
             raise HTTPException(400, "封面和正文配图必须是图片")
 
 
-def delivery_payload(db, row):
+def delivery_payload(db, row, *, page=None):
     from app import announcement_training as training
-    circles = live_circles(db)
+    circles = page.circles if page else live_circles(db)
     return {"id": row.id, "employee_id": row.employee_id, "employee_no": row.employee_no, "employee_name": row.employee_name,
             "role_label": row.role_label, "attraction_id": row.attraction_id, "attraction_name": circles.get(row.attraction_id, ""),
             "status": row.status, "reason": row.reason, "due_on": row.due_on, "seen_at": row.seen_at,
             "confirmed_at": row.confirmed_at, "delivered_at": row.delivered_at,
             "signature_url": f"/api/files/{row.signature_file_id}?preview=true" if row.signature_file_id else None,
-            "signing_statement": row.signing_statement, **training.receipt_fields(db, row.id),
+            "signing_statement": row.signing_statement, **training.receipt_fields(db, row.id, evidence=page.evidence if page else None),
             "overdue": row.status == "pending" and bool(row.due_on and row.due_on < date.today().isoformat())}
 
 
@@ -366,8 +594,10 @@ def grouped_records(db, rows):
     return items, ordered
 
 
-def can_view_handover(db, user, announcement):
-    return admin(user) or user.id == announcement.publisher_id or responsibilities.manages(db, user, announcement)
+def can_view_handover(db, user, announcement, *, page=None):
+    if admin(user) or user.id == announcement.publisher_id:
+        return True
+    return user.id in page.members[announcement.id] if page else responsibilities.manages(db, user, announcement)
 
 
 def handover_overview(db, announcement, user):
@@ -456,8 +686,10 @@ def revision_changes(db, previous, version, training_settings):
     return list(dict.fromkeys(fields)), changed_lines, asset_changes, removed_lines, removed_assets
 
 
-def version_attachments(db, version):
-    return [{**item, "filename": db.get(StoredFile, item["file_id"]).original_filename,
+def version_attachments(db, version, *, page=None):
+    def filename(key):
+        return (page.files[key] if page else db.get(StoredFile, key)).original_filename
+    return [{**item, "filename": filename(item["file_id"]),
              "url": f"/api/files/{item['file_id']}"} for item in unpack(version.attachments_json)]
 
 
@@ -471,17 +703,30 @@ def revision_markup(db, version, previous, training_settings, attachments):
             "changed_fields": fields, "removed_body_lines": removed_lines, "removed_assets": removed_assets}
 
 
-def payload(db, user, announcement, version, detail=False):
+def payload(db, user, announcement, version, detail=False, *, page=None):
     from app import announcement_training as training
-    receipt = db.query(AnnouncementDelivery).filter_by(version_id=version.id, employee_id=user.id).first()
-    favorite = db.query(AnnouncementFavorite.id).filter_by(announcement_id=announcement.id, employee_id=user.id).first()
-    circles = live_circles(db)
-    project = db.get(AnnouncementProject, version.project_id) if version.project_id else None
+    if page:
+        receipt = page.receipts.get(version.id)
+        favorite = announcement.id in page.favorites
+        circles = page.circles
+        project = page.projects.get(version.project_id)
+        publisher = page.employees.get(announcement.publisher_id)
+        training_settings = training.training_fields(page.configs.get(version.id), page.trainers[version.id])
+        group = page.groups[announcement.id]
+        members = page.members[announcement.id]
+    else:
+        receipt = db.query(AnnouncementDelivery).filter_by(version_id=version.id, employee_id=user.id).first()
+        favorite = db.query(AnnouncementFavorite.id).filter_by(announcement_id=announcement.id, employee_id=user.id).first()
+        circles = live_circles(db)
+        project = db.get(AnnouncementProject, version.project_id) if version.project_id else None
+        publisher = db.get(Employee, announcement.publisher_id)
+        training_settings = training.settings(db, version.id)
+        group = responsibilities.responsibility(db, announcement)
+        members = responsibilities.members_for(announcement, group)
+    handover = can_view_handover(db, user, announcement, page=page)
     today = date.today().isoformat()
     effective = announcement.status == "published" and version.number == announcement.current_version and version.effective_on <= today and (not version.expires_on or version.expires_on >= today)
-    attachments = version_attachments(db, version)
-    training_settings = training.settings(db, version.id)
-    publisher = db.get(Employee, announcement.publisher_id)
+    attachments = version_attachments(db, version, page=page)
     result = {"id": announcement.id, "version_id": version.id, "version": version.number, "current_version": announcement.current_version,
         "title": version.title, "summary": version.summary, "category": version.category,
         "scope_kind": version.scope_kind, "attraction_ids": unpack(version.attraction_ids_json), "project_id": version.project_id,
@@ -491,13 +736,19 @@ def payload(db, user, announcement, version, detail=False):
         "published_at": announcement.published_at, "updated_at": version.created_at, "owner_id": announcement.owner_id,
         "publisher_id": announcement.publisher_id, "publisher_name": publisher.name if publisher else "",
         "status": announcement.status, "effective": effective, "favorite": bool(favorite), "change_summary": version.change_summary,
-        "receipt": delivery_payload(db, receipt) if receipt else None, "attachments": attachments,
-        "can_edit": responsibilities.manages(db, user, announcement), "owners": responsibilities.people(db, responsibilities.member_ids(db, announcement)) if can_view_handover(db, user, announcement) else [], "can_manage": record_ids(db, user, announcement, version) != set(),
-        "responsibility_scope_locked": responsibilities.responsibility(db, announcement) is not None,
+        "receipt": delivery_payload(db, receipt, page=page) if receipt else None, "attachments": attachments,
+        "can_edit": user.id in members,
+        "owners": responsibilities.people(db, members, employees=page.employees if page else None) if handover else [],
+        "can_manage": record_ids(db, user, announcement, version, page=page) != set(),
+        "responsibility_scope_locked": group is not None,
         "withdrawn_reason": announcement.withdrawn_reason, "withdrawn_at": announcement.withdrawn_at,
-        **training_settings, "can_train": effective and training.authorized(db, version.id, user.id),
-        "can_view_handover": can_view_handover(db, user, announcement),
-        "can_followup_export": can_view_handover(db, user, announcement)}
+        **training_settings, "can_train": effective and training.authorized(db, version.id, user.id, page=page),
+        "can_view_handover": handover,
+        "can_followup_export": handover}
+    if result["can_edit"] and announcement.status == "published":
+        scheduled = page.scheduled.get(announcement.id) if page else scheduled_version(db, announcement)
+        if scheduled:
+            result["scheduled"] = {"number": scheduled.number, "effective_on": scheduled.effective_on}
     if detail:
         previous = db.query(AnnouncementVersion).filter_by(announcement_id=announcement.id, number=version.number-1).first()
         result.update(body=version.body, announcement_due_on=version.due_on,
@@ -509,18 +760,26 @@ def payload(db, user, announcement, version, detail=False):
     return result
 
 
+# Share SQL statement shapes only. Every request still reads the caller's
+# current deliveries, notices and pending handovers from the database.
+_RECIPIENT = bindparam("recipient_id")
+_INBOX_COUNTS = select(
+    select(func.count()).select_from(AnnouncementDelivery).where(
+        AnnouncementDelivery.employee_id == _RECIPIENT, AnnouncementDelivery.status == "pending").scalar_subquery(),
+    select(func.count()).select_from(AnnouncementNotification).where(
+        AnnouncementNotification.employee_id == _RECIPIENT, AnnouncementNotification.read_at.is_(None)).scalar_subquery(),
+)
+_BATCHES = select(AnnouncementResponsibilityHandover).where(
+    AnnouncementResponsibilityHandover.to_id == _RECIPIENT, AnnouncementResponsibilityHandover.status == "pending")
+_OTHER_HANDOVERS = select(func.count()).select_from(AnnouncementHandover).where(
+    AnnouncementHandover.to_id == _RECIPIENT, AnnouncementHandover.status == "pending",
+    AnnouncementHandover.id.notin_(bindparam("linked_ids", expanding=True)))
+
+
 def committed_summary(db, user):
-    pending = db.query(AnnouncementDelivery).filter_by(employee_id=user.id, status="pending").count()
-    messages = db.query(AnnouncementNotification).filter_by(employee_id=user.id, read_at=None).count()
-    from app.v2_models import AnnouncementResponsibilityHandover
-    batches = db.query(AnnouncementResponsibilityHandover).filter_by(to_id=user.id, status="pending").all()
-    linked = {id for b in batches for id in unpack(b.handover_ids_json)}
-    handovers = len(batches) + db.query(AnnouncementHandover).filter_by(to_id=user.id, status="pending").filter(AnnouncementHandover.id.notin_(linked)).count()
+    params = {"recipient_id": user.id}
+    pending, messages = db.execute(_INBOX_COUNTS, params).one()
+    batches = db.scalars(_BATCHES, params).all()
+    linked = {key for b in batches for key in unpack(b.handover_ids_json)}
+    handovers = len(batches) + db.scalar(_OTHER_HANDOVERS, {**params, "linked_ids": list(linked)})
     return {"pending": pending, "messages": messages, "handovers": handovers, "total": pending+messages+handovers}
-
-
-def summary(db, user):
-    sync_current(db)
-    counts = committed_summary(db, user)
-    db.commit()
-    return counts

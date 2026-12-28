@@ -17,7 +17,7 @@ async function action14(a,id){
  if(a==='defer14'){
   const waiting=blocking14(day())
   check(waiting.length,'草稿已处理')
-  if(!confirm('已与现场确认？这 '+waiting.length+' 份草稿不计入本次邮件。保留本人原文，已发送且跨日清理后只能转入今日。'))return
+  if(!recapConfirm('已与现场确认？这 '+waiting.length+' 份草稿不计入本次邮件。保留本人原文，已发送且跨日清理后只能转入今日。'))return
   await tx((x,d,u)=>{
    check(canSign(x,d,u)&&d.rev===day().rev,'请由汇总 MOD 刷新核对')
    const current=blocking14(d)

@@ -6,7 +6,7 @@ import hashlib
 import json
 import zlib
 from app.date_utils import month_bounds as calendar_month_bounds
-from app.rotation import replay, service as S
+from app.rotation import replay, screen_messages, service as S
 from app.rotation.namespace import tables_for
 from app.rotation.policies import scheduled_opening
 from app.rotation.models import RotationDay, RotationRosterEntry, RotationSnapshot
@@ -48,7 +48,7 @@ def month_payload(db,attraction_id,month):
     roster={r[0] for r in db.query(RotationRosterEntry.work_date).filter(RotationRosterEntry.attraction_id==attraction_id,RotationRosterEntry.work_date>=first,RotationRosterEntry.work_date<=last).distinct()}
     rows={r.work_date:r for r in db.query(RotationDay).filter(RotationDay.attraction_id==attraction_id,RotationDay.work_date>=first,RotationDay.work_date<=last)}
     return {'month':month,'today':today,'days':[{'date':f'{month}-{n:02d}','has_roster':f'{month}-{n:02d}' in roster,
-        'status':rows[f'{month}-{n:02d}'].status if f'{month}-{n:02d}' in rows else None} for n in range(1,int(last[-2:])+1)]}
+        'status':S.display_day_status(rows[f'{month}-{n:02d}'],today) if f'{month}-{n:02d}' in rows else None} for n in range(1,int(last[-2:])+1)]}
 
 
 def present(db, attraction_id, state, minute, *, opening=False):
@@ -80,6 +80,9 @@ def plan_revision(state):
                'persons': {pid: {k: p.get(k) for k in (
                    'role', 'start', 'end', 'state', 'plannedOther', 'initialPool', 'initialPoolRemaining', 'initialAway', 'manualPaused')}
                    for pid, p in state['persons'].items()}}
+    for field in ('weeklyVacancies', 'manualRoles'):
+        if state.get(field):
+            content[field] = state[field]
     return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -96,6 +99,8 @@ def day_payload(db,attraction_id,work_date,at=None):
     minute=S.action_time(at) if at is not None else None
     row=S.day_row(db,attraction_id,work_date)
     state=S.day_state(row) if row else None
+    if row and at is None and work_date >= today:
+        S.upgrade_initial_posts(db, cfg, row, state)
     bound_roster=state.get('rosterUploadId') if row and (row.status!='draft' or work_date<today) else None
     roster=S.roster_summary(db,attraction_id,work_date,upload_id=bound_roster)
     current_rules = bool(state and state.get('ruleVersion') == 2)
@@ -144,6 +149,8 @@ def day_payload(db,attraction_id,work_date,at=None):
         result['can_edit'] = result['can_edit'] or editable_live
         result['can_generate'] = result['can_generate'] and (result['can_edit'] or retired)
         result['can_publish'] = row.status == 'draft' and work_date == today and not (retired or result['roster_changed'])
+        if result['can_publish']:
+            result['can_publish'] = now >= S.prearrange_minute(db, cfg, attraction_id, work_date, automatic=False)
         if opening_live:
             result['day'] = S.live_view(db, cfg, row, now, committed_only=True)
             result['prestart_live'] = True
@@ -351,7 +358,7 @@ def set_prestart_line(state,lid,active, *, settings=None, read_history=None, now
                     opened=bool(post.get('openExpired') or not post.get('openAt')),
                     occ=None,since=None,manual=bool(post.get('draftClosed')))
         if enabling_forecast and state['status'] == 'live':
-            resume_line_post(post)
+            resume_line_post(post, now)
             if post['open']:
                 post['opened'] = True
     fill_new_seven_slots(state, previous_open, settings or S.E.DEFAULT_SETTINGS, read_history)
@@ -441,7 +448,7 @@ def opening_conflicts(state):
             key = post.get('key') or f"{line['id']}#{i}"
             if scheduled_opening(post) and not opens_by_shift(S.E._m(post['openAt']), person):
                 result.add(('open', key, pid, post['openAt'], person['start']))
-            if post.get('closeAt') and not post.get('closedAuto') and S.E._m(post['closeAt']) <= person['start']:
+            if not post.get('closedAuto') and S.E.closes_by_start(post, person['start']):
                 result.add(('close', key, pid, post['closeAt'], person['start']))
     return result
 
@@ -537,6 +544,8 @@ def configure_post(state, body, now, actor):
                 raise S.ActionError('请在已有预排人员且无撤岗计划的开放岗位设置定岗')
             post['draftHold'] = {'pid': pid, 'reason': reason.strip() or '现场任务',
                                  'by': getattr(actor, 'name', str(actor))}
+            if reason.strip():
+                screen_messages.stamp(post['draftHold'], actor)
     elif change in ('open', 'close', 'cancel_close'):
         if post.get('draftHold') or post.get('hold'):
             raise S.ActionError('请先取消定岗再调整开撤岗')
@@ -632,6 +641,9 @@ def edit(db,attraction_id,actor,work_date,body):
         raise S.ConfirmationConflict('班表已更新，请刷新后重新调整')
     action=body.get('action')
     if not isinstance(action,str):raise S.ActionError('操作必须是字符串')
+    if (row and action not in ('draft_generate', 'draft_discard')
+            and S.pending_initial_template(db, row, state) is not None):
+        raise S.ConfirmationConflict('初始岗位已更新，请刷新每日班表并核对后调整')
     if action in ('opening_tr', 'opening_op'):
         from app.rotation import forecast
         from app.rotation.opening_op import adjust, prepare
@@ -690,8 +702,15 @@ def edit(db,attraction_id,actor,work_date,body):
         return
     if action=='draft_generate':
         if body.get('force'):raise S.ActionError('每日班表不支持清空运行记录')
-        S.do_draft_action(db,attraction_id,actor,{'action':action,'date':work_date})
-        planned=S.day_row(db,attraction_id,work_date);state=S.day_state(planned);state['dailyAutoStart']=work_date>today;S.save_day(db,planned,state);return
+        generate = {'action': action, 'date': work_date}
+        if row and (body.get('confirm_regenerate') is True or 'roster_revision' in body):
+            generate['roster_revision'] = body.get('roster_revision')
+        S.do_draft_action(db,attraction_id,actor,generate)
+        planned=S.day_row(db,attraction_id,work_date)
+        state=S.day_state(planned)
+        state['dailyAutoStart']=work_date>today
+        S.save_generated_draft(db,planned,state)
+        return
     if state and row.status != 'draft':
         S.require_current_rules(state)
     if not row or (row.status!='draft' and not live_edit):raise S.ActionError('首个班次已开始，每日班表已固定，请到看板处理现场调整')

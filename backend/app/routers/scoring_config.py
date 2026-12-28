@@ -5,13 +5,16 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
-from app.database.connection import reserve_writer
+from app.database.connection import read_transaction
+from app.services.concurrent_reads import grouped_read
+from app.services.background_admission import read_policy_snapshot
+from app.services.score_config_transactions import begin_edit, commit_edit
 from app.v2_auth import V2User, require_permissions, current_user
 from app.database.connection import get_db
 from app.deduction_policy import RETIRED_CLOCK_CODES
-from app.v2_models import ScoringPolicy, RecognitionType, DeductionType, DeductionLevel, Role
+from app.v2_models import ScoringPolicy, RecognitionType, DeductionType, DeductionLevel, Role, RecognitionScoreRule
 from app.services import scoring_policies as P
-from app.services.identity import recognition_score_for_role
+from app.services.identity import recognition_rule_score
 from app.date_utils import parse_iso_date
 from app.http_utils import client_ip
 from app.services.audit import write_audit
@@ -53,22 +56,74 @@ def recognition_options(scope: str = 'frontline', on_date: str = '', db: Session
 
 
 @router.get('/hr/scoring-config')
-def read_config(on_date: str = '', db: Session = Depends(get_db), user=Depends(require_permissions('HR_MANAGE'))):
+async def read_config(request: Request, on_date: str = '', db: Session = Depends(get_db), user=Depends(require_permissions('HR_MANAGE'))):
     day = on_date or date.today().isoformat()
     policy_date(day, '生效日期')
-    result = {'revision': P.revision(db), 'can_edit': user.role.code == 'SYSTEM_ADMIN' or user.delegated('score_edit'), 'date': day, 'recognition': {}, 'roles': {}, 'deduction': [], 'levels': []}
-    for scope in ('frontline','supervisor'):
-        result['recognition'][scope] = [dict(code=t.code, **{**P.category(db,'recognition',scope,t.code,day),
-            'name': P.category(db,'recognition',scope,t.code,day).get('name',t.name)}, dedicated=t.code=='POC') for t in db.query(RecognitionType).filter_by(active=True).order_by(RecognitionType.id)]
-        codes = ['TA_SUPERVISOR','SUPERVISOR','TA_GSM','GSM','AM','OM'] if scope=='frontline' else ['TA_GSM','GSM','AM','OM']
-        result['roles'][scope] = [dict(code=code,name=(role:=db.query(Role).filter_by(code=code).one()).name,
-            score=float(recognition_score_for_role(db,role.id,day,'SUPERVISOR' if scope=='supervisor' else 'CM'))) for code in codes]
+    can_edit = user.role.code == 'SYSTEM_ADMIN' or user.delegated('score_edit')
+    snapshot = await read_policy_snapshot(request, db, day, _load_config)
+    return {**snapshot, 'can_edit': can_edit, 'editor_protocol': 1}
+
+
+def _load_config(engine, day):
+    def load():
+        with Session(bind=engine, autoflush=False) as db, read_transaction(db):
+            return _config_snapshot(db, day)
+
+    # The global policy is identical across HR viewers. Permission is per request.
+    return grouped_read((engine, 'scoring-config', day), load)
+
+
+def _check_editor(request, changes):
+    # A cached workbench could submit the previous date's values after a
+    # failed date switch. Native API clients retain their revision contract.
+    marker = request.headers.get('x-score-editor')
+    if marker is None and request.headers.get('sec-fetch-site') != 'same-origin':
+        return
+    if any(marker != '1/' + item.effective_date for item in changes):
+        raise HTTPException(409, '分值设置页面版本或生效日期不匹配，请刷新工作台后重新核对')
+
+
+def _config_snapshot(db, day):
+    result = {'revision': P.revision(db), 'date': day, 'recognition': {}, 'roles': {}, 'deduction': [], 'levels': []}
+    lookup = P.effective_lookup(db, day)
+    categories = db.query(RecognitionType).filter_by(active=True).order_by(RecognitionType.id).all()
+    codes = {
+        'frontline': ('TA_SUPERVISOR', 'SUPERVISOR', 'TA_GSM', 'GSM', 'AM', 'OM'),
+        'supervisor': ('TA_GSM', 'GSM', 'AM', 'OM'),
+    }
+    roles = {r.code: r for r in db.query(Role).filter(Role.code.in_(codes['frontline']))}
+    # Match recognition_score_for_role: latest active as of day, otherwise earliest active.
+    defaults = {}
+    for rule in db.query(RecognitionScoreRule).filter(
+            RecognitionScoreRule.active.is_(True),
+            RecognitionScoreRule.role_id.in_([r.id for r in roles.values()])
+    ).order_by(RecognitionScoreRule.effective_date, RecognitionScoreRule.id):
+        if rule.role_id not in defaults or rule.effective_date <= day:
+            defaults[rule.role_id] = rule
+
+    for scope, role_codes in codes.items():
+        result['recognition'][scope] = []
+        for t in categories:
+            policy = P.category(db, 'recognition', scope, t.code, day, lookup=lookup)
+            result['recognition'][scope].append(dict(
+                code=t.code, **{**policy, 'name': policy.get('name', t.name)}, dedicated=t.code == 'POC'))
+        recipient = 'SUPERVISOR' if scope == 'supervisor' else 'CM'
+        result['roles'][scope] = []
+        for code in role_codes:
+            role = roles[code]
+            score = P.role_score(db, code, day, recipient, lookup=lookup)
+            if score is None:
+                score = recognition_rule_score(defaults.get(role.id), code, recipient)
+            result['roles'][scope].append(dict(code=code, name=role.name, score=float(score)))
+
     for t in db.query(DeductionType).filter_by(active=True).order_by(DeductionType.id):
-        policy=P.category(db,'deduction','all',t.code,day)
-        if t.code in RETIRED_CLOCK_CODES:
-            continue
-        result['deduction'].append(dict(code=t.code,**{**policy,'name':policy.get('name',t.name)}))
-    result['levels']=[dict(code=t.code,name=t.name,score=float(P.level_score(db,t,day))) for t in db.query(DeductionLevel).filter_by(active=True).order_by(DeductionLevel.points)]
+        policy = P.category(db, 'deduction', 'all', t.code, day, lookup=lookup)
+        if t.code not in RETIRED_CLOCK_CODES:
+            result['deduction'].append(dict(code=t.code, **{**policy, 'name': policy.get('name', t.name)}))
+    result['levels'] = [
+        dict(code=t.code, name=t.name, score=float(P.level_score(db, t, day, lookup=lookup)))
+        for t in db.query(DeductionLevel).filter_by(active=True).order_by(DeductionLevel.points)
+    ]
     return result
 
 
@@ -89,12 +144,10 @@ def save_config(body: Change, request: Request, db: Session = Depends(get_db), u
     policy_date(body.effective_date,'生效日期')
     if body.kind not in ('recognition','deduction','role','level'):
         raise HTTPException(422,'规则类型无效')
-    reserve_writer(db)
-    if body.revision != P.revision(db):
-        raise HTTPException(409,'计分规则已变化，请刷新后重新核对')
+    _check_editor(request, [body])
+    user = begin_edit(db, request, body.revision)
     code = write_change(body, request, db, user)
-    db.commit()
-    return {'ok':True,'code':code,'revision':P.revision(db)}
+    return {'ok':True,'code':code,'revision':commit_edit(db)}
 
 
 def write_change(body, request, db, user):
@@ -146,9 +199,9 @@ def save_batch(body: BatchChange, request: Request, db: Session = Depends(get_db
         raise HTTPException(422, '不能重复提交同一规则')
     for item in body.changes:
         policy_date(item.effective_date,'生效日期')
-    reserve_writer(db)
-    if body.revision != P.revision(db):
-        raise HTTPException(409, '计分规则已变化，请刷新后重新核对')
+    if any(item.revision != body.revision for item in body.changes):
+        raise HTTPException(409, '计分规则版本不一致，请刷新后重新核对')
+    _check_editor(request, body.changes)
+    user = begin_edit(db, request, body.revision)
     codes = [write_change(item,request,db,user) for item in body.changes]
-    db.commit()
-    return {'ok':True,'codes':codes,'revision':P.revision(db)}
+    return {'ok':True,'codes':codes,'revision':commit_edit(db)}

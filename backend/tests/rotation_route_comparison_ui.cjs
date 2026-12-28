@@ -125,6 +125,21 @@ async function main(){try{
       const now=performance.now.bind(performance);
       window.standingsTestOffset=0;
       performance.now=()=>(window.standingsTestNow??now())+window.standingsTestOffset;
+      // A version notification after departure can start a background GET.
+      // Track outstanding bodies so the cache exercise starts with idle reads.
+      const original=window.fetch;
+      const reads=window.standingsReads={pending:0,count:0,restore:()=>{window.fetch=original;}};
+      window.fetch=(input,options)=>{
+        const result=original.call(window,input,options);
+        if(new URL(input.url??input,location.href).pathname==='/api/rotation-board/me'){
+          reads.count++;
+          reads.pending++;
+          reads.last=result;
+          const done=()=>{reads.pending--;};
+          result.then(res=>res.clone().arrayBuffer()).then(done,done);
+        }
+        return result;
+      };
     });
     await mobile.goto(base+'/?view=actionCenter');
     await mobile.locator('.rt-boarding-route [data-movement-pid="'+later.pid+'"]').waitFor();
@@ -154,29 +169,37 @@ async function main(){try{
       refresh.click(),
     ]);
     await mobile.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='刷新轮岗'&&!b.disabled));
-    const live=mobile.locator('[data-live-posts]'),summary=live.locator('summary');
-    let standingsReads=0,allowStandings;
-    const holdStandings=new Promise(resolve=>{allowStandings=resolve;});
-    const readPath='**/api/rotation-board/me?*';
-    const holdRead=async route=>{standingsReads++;await holdStandings;await route.continue();};
-    await mobile.route(readPath,holdRead);
-    await summary.evaluate(el=>el.click());
-    assert(await mobile.locator('[data-live-posts] .rt-onpost-badge').isVisible());
-    assert(await mobile.locator('[data-live-posts] .rt-post.me').isVisible());
-    const initialPosition=await live.locator('.rt-live-position').innerText();
-    assert.equal(standingsReads,0,'Fresh standings open without calling the server');
-    const refreshed=mobile.waitForResponse(response=>new URL(response.url()).pathname==='/api/rotation-board/me'&&response.ok());
-    try{
-      const requested=mobile.waitForRequest(request=>new URL(request.url()).pathname==='/api/rotation-board/me');
-      await mobile.evaluate(el=>{el.click();window.standingsTestOffset=26000;el.click();},await summary.elementHandle());
-      await requested;
-      assert(await live.locator('.rt-post.me').isVisible(),'Stale expand shows the existing positions before the response');
-      await summary.evaluate(el=>{el.click();el.click();});
-      assert.equal(standingsReads,1,'Reopening merges with the pending read');
-      await mobile.evaluate(()=>{window.standingsTestOffset=0;delete window.standingsTestNow;});
-    }finally{allowStandings();}
-    await refreshed;
-    await mobile.unroute(readPath,holdRead);
+    // The click handler starts fetch synchronously. Sample all three clicks in
+    // one browser task: SSE, polling and the real response cannot interleave.
+    const probe=await mobile.waitForFunction(()=>{
+      const reads=window.standingsReads,live=document.querySelector('[data-live-posts]');
+      if(reads.pending||!live)return false;
+      const summary=live.querySelector('summary'),before=reads.count;
+      const visible=selector=>{
+        const node=live.querySelector(selector);
+        return !!node?.getClientRects().length&&getComputedStyle(node).visibility==='visible';
+      };
+      summary.click();
+      const fresh=reads.count-before,position=live.querySelector('.rt-live-position').innerText;
+      const shown=visible('.rt-onpost-badge')&&visible('.rt-post.me');
+      summary.click();
+      window.standingsTestOffset=26000;
+      summary.click();
+      const stale=reads.count-before,retained=visible('.rt-post.me');
+      summary.click();summary.click();
+      const reopened=reads.count-before;
+      window.standingsTestOffset=0;delete window.standingsTestNow;
+      reads.restore();
+      return {fresh,shown,position,stale,retained,reopened};
+    });
+    const check=await probe.jsonValue();
+    assert.equal(check.fresh,0,'Fresh standings open without calling the server');
+    assert(check.shown,'Fresh standings show my position and on-post badge');
+    assert.equal(check.stale,1,'Stale expand starts a personal read');
+    assert(check.retained,'Stale expand shows the existing positions before the response');
+    assert.equal(check.reopened,1,'Reopening merges with the pending read');
+    assert(await mobile.evaluate(async()=>(await window.standingsReads.last).ok));
+    const initialPosition=check.position;
     const mobileTask=mobile.locator('[data-formal-rotation-todo] .rt-boarding-task');
     const originalTask=await mobileTask.innerText();
     let day=await board();assert.equal(day.lines.find(l=>l.id==='A').posts[0].occ,later.pid);assert.equal(day.persons.find(p=>p.pid===first.pid).state,'rest');
@@ -246,7 +269,8 @@ async function main(){try{
     const notice=side=>side.getByRole('region',{name:'批量上岗通知'});
     assert.match(await notice(screen).innerText(),/16:00 班批量排岗.*15:59:05/s);
     assert.equal(await notice(screen).innerText(),await notice(page).innerText());
-    const postColors=side=>side.locator('.rt-batch-on-post').evaluateAll(rows=>rows.map(row=>{
+    // Select and measure in one task so a ticker redraw cannot detach the rows.
+    const postColors=side=>side.evaluate(()=>Array.from(document.querySelectorAll('.rt-batch-on-post'),row=>{
       const style=getComputedStyle(row);
       return [row.dataset.fSlot,style.backgroundColor,style.borderInlineStartColor,getComputedStyle(row.querySelector('.rt-post-name')).color];
     }));

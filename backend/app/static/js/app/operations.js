@@ -36,7 +36,7 @@ function reviewDetailTable(rows,pageable){
       <span class="review-owner-count">${pageable?'本页 ':''}${group.rows.length} 条</span>
     </th></tr>
     ${group.rows.map(row=>`<tr>
-      <td data-label="员工"><div><strong>${esc(row.employee_name)}</strong><br><small>${esc(row.employee_no)}</small></div></td>
+      <td data-label="员工"><div><strong translate="no">${esc(row.employee_name)}</strong><br><small>${esc(row.employee_no)}</small></div></td>
       <td data-label="景点圈"><div>${esc(row.attraction_name)}${row.group_name?`<br><small>${esc(row.group_name)}</small>`:''}</div></td>
       <td data-label="签卡"><span>${esc(row.recognition_date)} · ${esc(row.recognition_type)}</span></td>
       <td data-label="提交时间"><span>${esc(row.submitted_at)}</span></td>
@@ -51,7 +51,7 @@ function reviewDetailTable(rows,pageable){
   const mobile=ordered.map(group=>`<section class="review-mobile-group">
     <div class="review-mobile-owner"><strong>${esc(group.name)}</strong>${group.role?` <span>${esc(group.role)}</span>`:''}<span>本页 ${group.rows.length} 条</span></div>
     ${group.rows.map(row=>`<article data-inline-review-row="${row.id}"><div class="review-mobile-row">
-      <div><strong>${esc(row.employee_name)}</strong> <small>${esc(row.employee_no)}</small><p>${esc(row.recognition_type)} · 等待 ${actionCenterWaiting(row.waiting_hours)}</p></div>
+      <div><strong translate="no">${esc(row.employee_name)}</strong> <small>${esc(row.employee_no)}</small><p>${esc(row.recognition_type)} · 等待 ${actionCenterWaiting(row.waiting_hours)}</p></div>
       <button type="button" class="primary" data-open-inline-review aria-expanded="false" aria-controls="inline-signcard-${row.id}">去复核</button>
     </div><div id="inline-signcard-${row.id}" class="review-mobile-form" data-inline-review-form hidden></div></article>`).join('')}
   </section>`).join('');
@@ -62,7 +62,7 @@ function actionCenterDetailHtml(detail){
   const rows=detail.items||[];
   if(detail.type==='warning_escalation')return `<section class="panel action-center-detail">
     <div class="statistics-detail-heading"><h3>${esc(detail.title)}</h3><button type="button" class="secondary" data-close-action-detail>关闭</button></div>
-    <ul class="operations-issues">${rows.map(row=>`<li><strong>${esc(row.employee_name)}</strong> · 工单 #${esc(row.work_id)} · 历史一级警告 #${esc(row.prior_record_id)}
+    <ul class="operations-issues">${rows.map(row=>`<li><strong translate="no">${esc(row.employee_name)}</strong> · 工单 #${esc(row.work_id)} · 历史一级警告 #${esc(row.prior_record_id)}
       <button type="button" class="secondary" data-warning-reminder="${esc(row.record_id)}">查看原工单</button></li>`).join('')||'<li>当前没有符合条件的工单</li>'}</ul>
   </section>`;
   if(detail.type==='deduction_follow_up')return `<section class="panel action-center-detail"><h3>${esc(detail.title)}</h3>${workItemDetailsHtml(detail)}</section>`;
@@ -70,7 +70,7 @@ function actionCenterDetailHtml(detail){
     const manual=detail.manual_backup||{},manualText=manual.status==='running'?'手动备份正在执行…':manual.status==='completed'?`最近手动备份成功：${esc(manual.file_name||'已完成')}`:manual.status==='failed'?'最近手动备份失败，请联系服务器管理员检查日志。':manual.status==='interrupted'?'上次手动备份可能已中断，请核对备份目录后重试。':'尚未执行手动备份';
     return `<section class="panel action-center-detail"><div class="statistics-detail-heading"><div><h3>${esc(detail.title)}</h3><span>最近检查：${esc(detail.checked_at_utc||'暂无')}</span></div><button type="button" class="secondary" data-close-action-detail>关闭</button></div><ul class="operations-issues">${rows.map(row=>`<li><strong>${esc(row.code)}</strong>${row.message?`：${esc(row.message)}`:''}</li>`).join('')||'<li>当前没有异常项</li>'}</ul><p class="field-hint" data-manual-backup-status>${manualText}</p><p class="field-hint">重新备份仅创建一次数据库快照，不会修复缺失的每日计划任务；清除待办不删除备份，若异常持续，24小时后会再次提醒。</p><div class="actions"><button type="button" class="secondary" data-backup-dismiss>删除此待办</button><button type="button" class="primary" data-backup-retry ${manual.status==='running'?'disabled':''}>重新备份</button></div></section>`;
   }
-  if(detail.type==='ungrouped_employee')return `<section class="panel action-center-detail"><div class="statistics-detail-heading"><div><h3>${esc(detail.title)}</h3><span>请在员工管理中为以下员工分配主管。</span></div><button type="button" class="secondary" data-close-action-detail>关闭</button></div><div class="table-wrap"><table><thead><tr><th>员工</th><th>角色</th><th>景点圈</th><th>未分组起算日</th><th>待分组时长</th><th>计算依据</th></tr></thead><tbody>${rows.map(row=>`<tr><td><strong>${esc(row.employee_name)}</strong><br><small>${esc(row.employee_no)}</small></td><td>${esc(row.role_name)}</td><td>${esc(row.attraction_name)}</td><td>${esc(row.unassigned_since||'—')}</td><td>${row.waiting_days===null||row.waiting_days===undefined?'—':`${Number(row.waiting_days)}天`}</td><td>${esc(row.waiting_basis||'—')}</td></tr>`).join('')||'<tr><td colspan="6" class="empty">当前没有待分组员工</td></tr>'}</tbody></table></div></section>`;
+  if(detail.type==='ungrouped_employee')return `<section class="panel action-center-detail"><div class="statistics-detail-heading"><div><h3>${esc(detail.title)}</h3><span>请在员工管理中为以下员工分配主管。</span></div><button type="button" class="secondary" data-close-action-detail>关闭</button></div><div class="table-wrap"><table><thead><tr><th>员工</th><th>角色</th><th>景点圈</th><th>未分组起算日</th><th>待分组时长</th><th>计算依据</th></tr></thead><tbody>${rows.map(row=>`<tr><td><strong translate="no">${esc(row.employee_name)}</strong><br><small>${esc(row.employee_no)}</small></td><td>${esc(row.role_name)}</td><td>${esc(row.attraction_name)}</td><td>${esc(row.unassigned_since||'—')}</td><td>${row.waiting_days===null||row.waiting_days===undefined?'—':`${Number(row.waiting_days)}天`}</td><td>${esc(row.waiting_basis||'—')}</td></tr>`).join('')||'<tr><td colspan="6" class="empty">当前没有待分组员工</td></tr>'}</tbody></table></div></section>`;
   const pageable=detail.type==='recognition_review'||detail.type==='supervisor_review';
   const restart=pageable&&!rows.length&&detail.total>0;
   const pager=pageable&&(detail.previous_cursor||detail.next_cursor||restart)

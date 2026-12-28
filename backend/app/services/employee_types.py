@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import bindparam, select
 
 from app.date_utils import parse_iso_date
 from app.v2_models import Employee, UserAccount, UserSession
@@ -32,19 +32,34 @@ def is_due(employee_type, ends_on):
     return bool((employee_type or '').strip().lower() == 'intern' and ends_on and ends_on < business_today().isoformat())
 
 
+def _due_employees(day):
+    return select(Employee.id).where(Employee.employee_type == 'Intern',
+        Employee.internship_ends_on < day, Employee.account_deleted_at.is_(None))
+
+
+# Bind both the current business date and the account's employee on every
+# login check. The single-account lookup needs no scan of other employees.
+_PERSON = bindparam('checked_employee')
+_EXPIRED_ACCOUNT = select(UserAccount).where(
+    UserAccount.enabled.is_(True), UserAccount.employee_id == _PERSON,
+    UserAccount.employee_id.in_(_due_employees(bindparam('cutoff')).where(Employee.id == _PERSON)),
+)
+
+
 def expire_accounts(db, employee_id=None):
     """Caller commits. CAS avoids duplicate audits and preserves manual-disable time."""
     from app.services.audit import write_audit
-    due = select(Employee.id).where(Employee.employee_type == 'Intern',
-        Employee.internship_ends_on < business_today().isoformat(), Employee.account_deleted_at.is_(None))
-    query = db.query(UserAccount).filter(UserAccount.enabled.is_(True), UserAccount.employee_id.in_(due))
-    if employee_id is not None:
-        query = query.filter(UserAccount.employee_id == employee_id)
+    day = business_today().isoformat()
+    if employee_id is None:
+        accounts = db.query(UserAccount).filter(
+            UserAccount.enabled.is_(True), UserAccount.employee_id.in_(_due_employees(day))).all()
+    else:
+        accounts = db.scalars(_EXPIRED_ACCOUNT, {'checked_employee': employee_id, 'cutoff': day}).all()
     count = 0
-    for account in query.all():
+    for account in accounts:
         stamp = datetime.now()
         updated = db.query(UserAccount).filter(UserAccount.id == account.id, UserAccount.enabled.is_(True),
-            UserAccount.employee_id.in_(due)).update({'enabled': False, 'disabled_at': stamp}, synchronize_session=False)
+            UserAccount.employee_id.in_(_due_employees(day))).update({'enabled': False, 'disabled_at': stamp}, synchronize_session=False)
         if not updated:
             continue
         account.enabled = False

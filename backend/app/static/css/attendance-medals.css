@@ -25,7 +25,7 @@
 .medal-item[open] { grid-column:1/-1; }
 .medal-item[open]>summary .medal-art { width:252px; }
 .medal-item[open]>summary>.medal-reveal { display:none; }
-.medal-item[open]>summary::after { content:'收起详情'; font-size:var(--fs-xs); color:#a7b4c8; }
+.medal-item[open]>summary::after { content:'收起详情'; font-size:var(--fs-xs); color:#a7b4c8; } html[lang="en"] .medal-item[open]>summary::after { content:"Hide details"; }
 .medal-detail-card { display:grid; grid-template-columns:78px minmax(0,1fr); gap:12px 16px; align-items:center; padding:16px; margin-top:16px; border:1px solid #596171; border-radius:var(--radius-2xl); background:#202a3b; text-align:left; }
 .medal-art.medal-art-small { width:78px; }
 .medal-detail-copy { min-width:0; }

@@ -15,23 +15,39 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710010',password:'formal-fixture-2026'}})).ok());
     await page.goto(base+'/rotation-board');
     const post=page.locator('[data-f-slot="A1#0"]');
-    await post.locator('[data-f-person]').click();
-    await page.getByRole('button',{name:'设置持续定岗'}).click();
-    await page.locator('#rtModal [data-ok]').click();
-    await post.locator('.post-hold').waitFor();
-    const watcher=await browser.newContext({viewport:{width:390,height:844}}),cm=await watcher.newPage();
-    assert((await watcher.request.post(base+'/api/login',{data:{employee_no:'9710000',password:'formal-fixture-2026'}})).ok());
-    await cm.goto(base+'/rotation-board');await cm.locator('.rt-post .post-hold').waitFor();
-    assert.equal(await cm.locator('[data-f-person]').count(),0);
-    for(const width of [320,390,430,768,1440]){
-      await page.setViewportSize({width,height:900});assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1));
-      if(width===390||width===1440)await page.screenshot({path:path.join(out,name+'-'+width+'.png'),fullPage:true});
+    for(const note of ['', '合成测试定岗说明']){
+      await post.locator('[data-f-person]').click();
+      await page.getByRole('button',{name:'设置持续定岗'}).click();
+      const form=page.locator('#rtModal form[data-form]');
+      const reason=form.locator('input[name=reason]');
+      assert.equal(await reason.inputValue(),'');
+      if(note)await reason.fill(note);
+      await form.getByRole('button',{name:'确认',exact:true}).click();
+      await post.locator('.post-hold').waitFor();
+      const readHold=async()=>{
+        const res=await context.request.get(base+'/api/rotation-board/board');
+        assert(res.ok());
+        return (await res.json()).day.lines[0].posts[0].hold;
+      };
+      assert.equal((await readHold())?.reason,note||'现场持续定岗');
+      const watcher=await browser.newContext({viewport:{width:390,height:844}}),cm=await watcher.newPage();
+      assert((await watcher.request.post(base+'/api/login',{data:{employee_no:'9710000',password:'formal-fixture-2026'}})).ok());
+      await cm.goto(base+'/rotation-board');await cm.locator('.rt-post .post-hold').waitFor();
+      assert.equal(await cm.locator('[data-f-person]').count(),0);
+      if(!note)for(const width of [320,390,430,768,1440]){
+        await page.setViewportSize({width,height:900});assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1));
+        if(width===390||width===1440)await page.screenshot({path:path.join(out,name+'-'+width+'.png'),fullPage:true});
+      }
+      await post.locator('[data-f-person]').click();
+      await page.getByRole('button',{name:'取消持续定岗'}).click();await page.locator('#rtModal [data-ok]').click();
+      await post.locator('.post-hold').waitFor({state:'detached'});
+      await cm.locator('.rt-post .post-hold').waitFor({state:'detached',timeout:15000});
+      assert(!(await readHold()));
+      assert.deepEqual(errors,[]);
+      await watcher.close();
+      console.log(name+': reason='+(note?'custom':'default')+', set/read-only sync/cancel PASS');
     }
-    await post.locator('[data-f-person]').click();
-    await page.getByRole('button',{name:'取消持续定岗'}).click();await page.locator('#rtModal [data-ok]').click();
-    await post.locator('.post-hold').waitFor({state:'detached'});
-    await cm.locator('.rt-post .post-hold').waitFor({state:'detached',timeout:15000});
-    assert.deepEqual(errors,[]);await watcher.close();await context.close();await browser.close();browser=null;
+    await context.close();await browser.close();browser=null;
     console.log(name+': TR set/cancel, CM read-only shared state, five widths, actual API passed');
   }
 }finally{

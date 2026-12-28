@@ -538,8 +538,8 @@
 #app[data-workspace-ui] .daily-wish{border:1px solid #e0eae4;border-radius:var(--radius-xl);background:var(--surface-raised);overflow:hidden}
 #app[data-workspace-ui] .daily-wish summary{display:flex;align-items:center;gap:9px;min-height:48px;padding:10px 15px;cursor:pointer;list-style:none;color:#4e785f;font-size:var(--fs-md)}
 #app[data-workspace-ui] .daily-wish summary::-webkit-details-marker{display:none}
-#app[data-workspace-ui] .daily-wish summary:after{content:'展开 +';margin-left:auto;font-size:var(--fs-sm);color:#748e7e}
-#app[data-workspace-ui] .daily-wish[open] summary:after{content:'收起 −'}
+#app[data-workspace-ui] .daily-wish summary:after{content:'展开 +';margin-left:auto;font-size:var(--fs-sm);color:#748e7e} html[lang="en"] #app[data-workspace-ui] .daily-wish summary:after { content:"Show +"; }
+#app[data-workspace-ui] .daily-wish[open] summary:after{content:'收起 −'} html[lang="en"] #app[data-workspace-ui] .daily-wish[open] summary:after { content:"Hide −"; }
 #app[data-workspace-ui] .daily-wish summary small{color:#81988a;font-size:var(--fs-sm)}
 #app[data-workspace-ui] .daily-wish-body{padding:0 15px 15px;max-width:480px}
 #app[data-workspace-ui] .daily-wish-hint,#app[data-workspace-ui] .daily-wish-note{font-size:var(--fs-sm);color:#778f80;margin:0 0 9px}

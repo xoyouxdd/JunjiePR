@@ -13,8 +13,10 @@ _sweep = Lock()
 def process_due():
     # Concurrent refreshes wait without a DB session, then rescan for newly
     # expired lots. Never replay a stale list of writer reservations.
+    # Wait in parallel without holding either the sweep lock or a
+    # connection. Scan in order, rechecking actual writes per lot.
+    yield_between_lots(before_scan=True)
     with _sweep:
-        yield_between_lots()
         _settle_due()
 
 

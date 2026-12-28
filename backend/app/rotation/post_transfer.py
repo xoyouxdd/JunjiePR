@@ -121,7 +121,7 @@ def transfer(eng, body, now, actor):
         post.update(open=False, occ=None, since=None)
         F.expire_closed_line_opening(target, post, now)
     elif not source.get('active'):
-        F.resume_line_post(post)
+        F.resume_line_post(post, now)
         if not person:
             post['since'] = None
     move_planned_post(eng.d, source, original, target, index, assignments)

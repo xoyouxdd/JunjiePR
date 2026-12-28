@@ -1,26 +1,190 @@
-/* Task-first workspace: local components, shared FZ brand and native controls. */
-.workbench-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 2px 4px}
+/* 今日工作。背景只用本地主题色，刷新和任务数量仍由原页面更新。 */
+.workbench-heading {
+  position:relative;isolation:isolate;overflow:hidden;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:16px 22px;border-radius:17px;
+  border:1px solid color-mix(in srgb,var(--primary) 16%,var(--panel));
+  background:radial-gradient(circle at 73% 81%,#fff9 0 27px,#fff3 28px 47px,transparent 48px),
+    linear-gradient(115deg,var(--panel),color-mix(in srgb,var(--primary) 17%,var(--panel)));
+}
+.workbench-heading::before,.workbench-heading::after {
+  content:"";position:absolute;inset:0 0 0 35%;z-index:-1;pointer-events:none;
+  background:linear-gradient(120deg,transparent,color-mix(in srgb,var(--primary) 27%,transparent));
+  clip-path:polygon(0 100%,24% 57%,38% 75%,53% 36%,66% 64%,83% 10%,100% 45%,100% 100%);
+}
+.workbench-heading::after {
+  background:linear-gradient(110deg,transparent,color-mix(in srgb,var(--primary) 48%,transparent));
+  clip-path:polygon(0 100%,32% 84%,42% 59%,60% 99%,73% 52%,81% 70%,100% 16%,100% 100%);
+}
+[data-skin=dark] .workbench-heading{background:linear-gradient(115deg,#1a2a40,#18436a)}
+[data-skin=dark] .workbench-heading::before,[data-skin=dark] .workbench-heading::after{opacity:.48}
 .workbench-heading>div{flex:1;min-width:0}
-#app .workbench-heading>button{flex:none;width:auto;min-width:64px;align-self:center}
-.workbench-heading h1{font-size:24px;line-height:1.3;margin:0 0 5px;color:var(--text-strong)}
-.workbench-heading p{margin:0;color:var(--muted,#64748b);font-size:var(--fs-md)}
+.workbench-heading h1{font-size:24px;line-height:1.3;margin:0 0 4px;color:var(--text-strong);letter-spacing:.04em}
+.workbench-heading p{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 5px;margin:0;color:var(--text-secondary);font-size:var(--fs-base)}
+.workbench-heading strong{font:700 19px/1.2 system-ui;color:var(--primary-dark)}
+#app #refreshActionCenter {
+  flex:none;width:auto;min-width:64px;padding-inline:16px;border-radius:11px;
+  border-color:var(--panel);background:var(--panel);color:var(--primary-dark);box-shadow:0 3px 10px #13396513;
+}
 .workbench-columns{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
-.workbench-columns>.panel{min-width:0}
-.workbench-shortcuts .shortcut-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
-#app .workbench-shortcuts .shortcut-heading h2{margin:0;font-size:var(--fs-lg)}
-.workbench-shortcuts .shortcut-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
-.workbench-shortcut{display:flex;gap:12px;align-items:center;width:100%;min-height:52px;background:transparent;color:#23415f;text-align:left;border:0;border-bottom:1px solid #edf1f6;border-radius:0;padding:10px 2px;font-weight:500}
-.workbench-shortcut svg{width:19px;height:19px;flex:none}.workbench-shortcut span:nth-child(2){flex:1}.workbench-shortcut:hover{background:var(--readonly-bg)}.workbench-shortcut:active{background:var(--btn-secondary-bg)}
-.workbench-shortcuts [data-workbench-exports]{margin-top:18px}.workbench-shortcuts [data-workbench-exports] button{width:100%}
-#app .action-center-page .action-card{box-shadow:none;border:0;border-bottom:1px solid #e8edf3;border-radius:0;background:transparent;padding:20px 0;gap:20px}
-#app .action-center-page .action-card.is-priority{padding:20px;border:1px solid #d4e3f6;border-radius:var(--radius-2xl);background:var(--info-bg-soft);margin-bottom:6px}
-#app .action-center-page .action-card-main strong{font-size:var(--fs-lg);line-height:1.5}
-#app .action-center-page .action-card-main p{font-size:var(--fs-md);color:#617185;line-height:1.7;margin:6px 0 0}
-#app .action-center-page .action-severity{font-size:var(--fs-sm);color:#657990;background:transparent;padding:0;margin-bottom:5px}
-#app .action-center-page .is-priority .action-severity{color:#185eb5}
-#app .action-center-page .action-center-empty{min-height:220px;padding:30px 14px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center}
+#app[data-view=actionCenter] .workbench-columns>.panel{min-width:0;border-radius:17px;padding:16px 20px}
+#app[data-view="actionCenter"] .action-center-panel:not(:has([data-rotation-live]))>.action-center-switch:not(:has([data-action-pane-tab="review"])){display:none}
+
+/* 普通待办。仓库优先任务和内嵌的操作表单保留各自的样式。 */
+.action-center-page .action-card{gap:12px;margin:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:13px 0}
+.action-center-page .action-card-main strong{font-size:var(--fs-md);line-height:1.5}
+#app .action-card-main p{margin:3px 0 0;font-size:var(--fs-base);color:var(--text-secondary);line-height:1.7}
+.action-center-page .action-severity{font-size:var(--fs-sm);color:var(--text-secondary);background:transparent;padding:0;margin-bottom:2px}
+.severity-critical .action-severity{color:var(--danger-text)}
+.severity-warning .action-severity{color:var(--warn-text)}
+.action-center-page .action-count b{font-size:var(--fs-3xl)}
+[data-other-action-todos]{gap:0}
+[data-other-action-todos] .action-card{min-height:94px;padding:16px 0;border-color:var(--skin-border)}
+[data-other-action-todos] .action-card.is-priority{padding-block:13px;gap:12px}
+[data-other-action-todos]>.action-center-item:first-child .action-card{padding-top:4px}
+[data-other-action-todos]>.action-center-item:last-child .action-card{padding-bottom:4px;border:0}
+[data-other-action-todos] .action-card-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px}
+#app [data-other-action-todos] .action-card-main p{margin:0;flex:0 0 100%;line-height:1.55;font-size:var(--fs-md)}
+[data-other-action-todos] .action-card-main strong{font-size:17px;overflow-wrap:anywhere}
+[data-other-action-todos] .action-severity{margin:0;padding:3px 7px;border-radius:6px;line-height:1.5;letter-spacing:0;background:var(--info-bg);color:var(--info-text)}
+[data-other-action-todos] .severity-warning .action-severity{background:var(--warn-bg);color:var(--warn-text)}
+[data-other-action-todos] .severity-critical .action-severity{background:var(--danger-bg);color:var(--danger-text)}
+[data-other-action-todos] .action-card-side{gap:9px}
+[data-other-action-todos] .action-count{margin-right:5px;font-variant-numeric:tabular-nums}
+#app [data-other-action-todos] button[data-action-tab]{border-radius:10px;font-size:var(--fs-md)}
+#app [data-other-action-todos] .action-card-side button.secondary{background:var(--surface-tint);color:var(--primary-dark);border-color:transparent}
+[data-other-action-todos] .action-card-side button.primary{box-shadow:0 3px 7px #0956b81c}
+[data-skin=dark] [data-other-action-todos] .action-card-side button.primary{color:#081d36}
+#app .action-center-page .action-center-empty{min-height:130px;padding:20px 10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
 .workbench-empty-mark{width:48px;height:48px;display:grid;place-items:center;color:#257b69;background:#edf6f2;border:1px solid #d7e9e2;border-radius:50%;font-size:var(--fs-3xl);margin-bottom:5px}
-.registration-reuse{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0}.registration-reuse small{color:#65758b}
+
+/* 常用工作。图标沿用菜单中的 SVG。 */
+.workbench-shortcuts .shortcut-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+#app .workbench-shortcuts .shortcut-heading h2{margin:0;font-size:17px;letter-spacing:.02em}
+.workbench-shortcuts .shortcut-grid{display:grid;grid-template-columns:repeat(var(--shortcut-columns,3),minmax(0,1fr));gap:9px}
+#app .workbench-shortcut {
+  --icon-ink:var(--primary-dark);
+  display:flex;align-items:center;gap:8px;min-width:0;width:100%;min-height:56px;padding:8px 10px;
+  color:var(--text-label);background:var(--surface-soft);border:1px solid transparent;border-radius:10px;
+  text-align:left;font-size:var(--fs-md);font-weight:600;white-space:normal;overflow-wrap:anywhere;
+}
+#app .workbench-shortcut:is([data-workbench-tab=members],[data-workbench-tab=review]){--icon-ink:#097668}
+#app .workbench-shortcut:is([data-workbench-tab=home],[data-workbench-tab=entries]){--icon-ink:#6e50bd}
+#app .workbench-shortcut[data-workbench-tab=announcements]{--icon-ink:#ae520c}
+[data-skin=dark] #app .workbench-shortcut[data-workbench-tab]{--icon-ink:#97caff}
+.workbench-shortcut svg{width:34px;height:34px;flex:none;padding:7px;border-radius:10px;color:var(--icon-ink);background:color-mix(in srgb,var(--icon-ink) 11%,var(--panel))}
+.workbench-shortcut span:nth-child(2){flex:1}
+.workbench-shortcut span:last-child{color:var(--muted);font-size:18px}
+#app .workbench-shortcut:hover{border-color:var(--primary);background:var(--surface-tint)}
+#app .workbench-shortcut:active{background:var(--btn-secondary-bg)}
+#app .workbench-shortcuts [data-workbench-exports] button{width:100%;background:transparent;border:0;font-size:var(--fs-base);color:var(--primary-dark);padding:6px 2px;min-height:36px}
+
+@media (min-width:1200px) {
+  .workbench-columns:has([data-rotation-live]){grid-template-columns:minmax(0,1fr) 260px;--shortcut-columns:1}
+  .workbench-columns:has([data-rotation-live]) .shortcut-heading{flex-wrap:wrap}
+}
+@media (min-width:1240px) {
+  /* 轮岗保留原宽度，展开明细或审核区时给操作表单整行空间。 */
+  .workbench-columns:not(:has([data-rotation-live],.action-center-inline-detail:not([hidden]),[data-action-pane=review]:not([hidden]))) {
+    grid-template-columns:minmax(0,1fr) clamp(345px,32%,435px);gap:16px;--shortcut-columns:2;
+  }
+  #app .workbench-shortcut{min-height:70px;padding-inline:8px}
+  .workbench-shortcut span:last-child{display:none}
+  #app .action-center-page .action-center-empty{min-height:275px}
+}
+@media (max-width:760px) {
+  #app .action-center-page.section-gap,.workbench-columns{gap:12px}
+  .workbench-heading{padding:12px 14px}
+  .workbench-heading h1{font-size:21px}
+  .workbench-heading::before,.workbench-heading::after{left:31%;top:14%}
+  .workbench-updated{display:none}
+  #app #refreshActionCenter{padding-inline:12px;font-size:var(--fs-md)}
+  #app[data-view=actionCenter] .workbench-columns>.panel{padding:10px 14px}
+  .action-center-page .action-card-side{flex-wrap:wrap;gap:8px}
+  .action-center-page .action-card-side button{flex:1;min-width:100px;min-height:44px}
+  .action-center-page .action-count{flex:none}
+  [data-other-action-todos] .action-card{padding:13px 0;gap:10px;min-height:0}
+  [data-other-action-todos] .action-card-main{gap:4px 7px}
+  #app [data-other-action-todos] .action-card-main p{font-size:var(--fs-base)}
+  [data-other-action-todos] .action-card-main strong{font-size:var(--fs-lg)}
+  [data-other-action-todos] .action-card-side{gap:9px}
+  [data-other-action-todos] .action-card-side button{min-width:82px;padding-inline:6px}
+  [data-other-action-todos] .action-count{margin-right:0}
+  .workbench-shortcuts .shortcut-heading{margin-bottom:5px}
+  .workbench-shortcuts .shortcut-grid{--shortcut-columns:2;gap:8px}
+  #app .workbench-shortcuts .workbench-shortcut{padding:6px;gap:6px;min-height:48px;font-size:var(--fs-base)}
+  .workbench-shortcut svg{width:30px;height:30px;padding:6px;border-radius:9px}
+  .workbench-shortcut span:last-child{display:none}
+  #app .workbench-shortcuts [data-workbench-exports] button{min-height:44px}
+}
+@media (min-width:365px) and (max-width:760px) {
+  [data-other-action-todos] .action-card:not(:has([data-action-details])){grid-template-columns:minmax(0,1fr) auto}
+  [data-other-action-todos] .action-card-side:not(:has([data-action-details])){width:auto;display:grid;gap:4px;justify-items:center}
+}
+@media (max-width:359px) {
+  #app .workbench-shortcuts .workbench-shortcut{font-size:var(--fs-sm);gap:4px;padding:4px}
+  .workbench-shortcut svg{width:24px;height:24px;padding:4px}
+}
+
+/* 认可登记。仅调整认可表单，不影响同页的 POC 和扣分表单。 */
+/* 直接进入登记页时，隐藏的祝福区仍可能位于页眉和表单之间。 */
+#pageHeading:has(~ #app[data-view=register] #recognitionForm){display:none}
+#app[data-view=register] .panel:has(> #recognitionForm){
+  width:100%;max-width:1024px;margin-inline:auto;padding:clamp(16px,2vw,26px);
+  border-radius:18px;box-shadow:0 7px 24px #152a5209;
+}
+#app[data-view=register] .panel:has(> #recognitionForm)>h2{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+#app[data-view=register] .panel:has(> #recognitionForm)>h2::before{content:"";flex:none;width:5px;height:1em;border-radius:3px;background:var(--primary)}
+#app[data-view=register] .register-mode-switch{
+  width:fit-content;max-width:100%;gap:4px;padding:4px;margin:0 0 12px;
+  background:var(--surface-soft);border:1px solid var(--skin-border);border-radius:13px;
+}
+#app[data-view=register] .register-mode-switch>button{min-width:96px;min-height:44px;margin:0;padding:6px 12px;border-radius:9px;font-size:15px}
+#app[data-view=register] .register-mode-switch>button.primary{background:var(--panel);box-shadow:0 1px 5px #15355822;color:var(--primary-dark);font-weight:700}
+#app[data-view=register] .register-mode-switch>button.primary::after{content:none}
+#app[data-view=register] #recognitionForm{max-width:none;gap:14px;grid-template-columns:minmax(0,1fr)}
+#app[data-view=register] #recognitionForm :is(input,select,.recognizer-trigger){border-radius:10px}
+#app[data-view=register] #recognitionForm input:not([type=file]):not([readonly]):not([aria-invalid=true]):not(.error):focus{border-color:var(--primary)}
+#app[data-view=register] #recognitionForm .field-hint{font-size:12px;line-height:1.55;color:var(--text-secondary);overflow-wrap:anywhere}
+#app[data-view=register] #recognitionForm .evidence-picker{min-width:0;padding:12px 14px;border:1px dashed var(--skin-border);background:var(--surface-soft);border-radius:12px}
+#app[data-view=register] #recognitionForm .native-file-trigger{flex:auto;background:var(--panel);color:var(--primary-dark);border:1px solid var(--line);border-radius:10px}
+#app[data-view=register] #recognitionForm .form-sticky-actions button{border-radius:11px;box-shadow:0 3px 10px #0c50b81c}
+[data-skin=dark] #app[data-view=register] #recognitionForm .form-sticky-actions .primary{color:#081d36}
+[data-skin=dark] #app[data-view=register] #recognitionForm input::placeholder{color:var(--text-secondary);opacity:1}
+#app[data-view=register] #recognitionForm [data-batch-entries]{max-width:none;min-width:0}
+.registration-reuse{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0}
+.registration-reuse small{color:var(--text-secondary)}
+
+@media (min-width:1050px){
+  /* 单条登记的日期、类型和内容并排。批量登记的每条记录保留整行。 */
+  #app[data-view=register] #recognitionForm{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px;align-items:start}
+  #app[data-view=register] #recognitionForm>*{min-width:0;grid-column:1/-1}
+  #app[data-view=register] #recognitionForm>.grid.two,
+  #app[data-view=register] #recognitionForm>label:has(:is([name=content],#attractionSelect,#recognizerSelect)){grid-column:auto}
+  #app[data-view=register] #recognitionForm .native-file-actions{max-width:350px}
+}
+@media (min-width:1050px) and (max-height:820px){
+  #app[data-view=register] .panel:has(> #recognitionForm){padding-block:14px}
+  #app[data-view=register] .panel:has(> #recognitionForm)>h2{margin-bottom:8px}
+  #app[data-view=register] .register-mode-switch{margin-bottom:6px}
+  #app[data-view=register] #recognitionForm{row-gap:11px}
+  #app[data-view=register] #recognitionForm .evidence-picker{padding-block:8px}
+}
+@media (max-width:760px){
+  #app[data-view=register] .register-mode-switch{width:100%;margin-bottom:8px}
+  #app[data-view=register] .register-mode-switch>button{flex:1}
+  #app[data-view=register] #recognitionForm{gap:12px}
+  #app[data-view=register] #recognitionForm label{gap:5px}
+  #app[data-view=register] #recognitionForm .evidence-picker{padding:10px}
+  #app[data-view=register] #recognitionForm .form-sticky-actions{box-shadow:0 -6px 14px #142c5808;border-top-color:var(--line)}
+}
+@media (max-width:360px) and (max-height:680px){
+  /* 登记是首页且祝福卡在上方时，缩短标题区，给底部提交按钮留出空间。 */
+  #themeStory:not([hidden])+#app[data-view=register] .panel:has(> #recognitionForm){padding-top:9px}
+  #themeStory:not([hidden])+#app[data-view=register] .panel:has(> #recognitionForm)>h2{font-size:18px;line-height:1.25;margin-bottom:6px}
+  #themeStory:not([hidden])+#app[data-view=register] .panel:has(> #recognitionForm)>p{font-size:12px;line-height:1.5;margin:0 0 6px}
+}
+
 .review-focus-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #e6ecf3;margin-bottom:18px}
 .review-focus-toolbar span{flex:1;color:#607086;font-size:var(--fs-md)}
 .review-page>.record-line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -40,68 +204,79 @@
 .export-retry-actions{display:flex;justify-content:flex-end}
 .export-retry-actions button{min-height:44px}
 .export-retry-actions button[aria-disabled="true"]{opacity:.65;cursor:wait}
-@media (min-width: 1200px) {
-  /* Keep the original available width for integrated rotation tasks. */
-  #app[data-workspace-ui] .workbench-columns:has([data-rotation-live]){grid-template-columns:minmax(0,1fr) 260px}
-  .workbench-columns:has([data-rotation-live]) .shortcut-grid{grid-template-columns:minmax(0,1fr)}
-  .workbench-columns:has([data-rotation-live]) .shortcut-heading{flex-wrap:wrap}
-}
-@media (max-width: 760px) {.workbench-heading{gap:10px;padding:4px 0}.workbench-updated{display:none}.workbench-columns{gap:14px}#app .action-center-page .action-card{gap:12px;padding:16px 0}#app .action-center-page .action-card.is-priority{padding:16px}#app .action-center-page .action-card-side{flex-direction:row;align-items:center;justify-content:space-between;width:100%}#app .action-center-page .action-card{flex-wrap:wrap}.export-task-tray{right:12px;bottom:calc(86px + env(safe-area-inset-bottom))}.review-focused .work-card{padding:16px}.workbench-shortcut{font-size:var(--fs-md)}.review-focused .review-actions>button{flex:1}}
+@media (max-width: 760px) {.export-task-tray{right:12px;bottom:calc(86px + env(safe-area-inset-bottom))}.review-focused .work-card{padding:16px}.review-focused .review-actions>button{flex:1}}
 @media (prefers-reduced-motion: no-preference) {.workbench-shortcut,.export-task-toggle,.review-actions button{transition:background-color var(--motion-base),color var(--motion-base)}.workbench-shortcut:active,.review-actions button:active{transform:translateY(1px)}}
 @media (max-width: 760px) {.export-task-list{right:12px;bottom:calc(140px + env(safe-area-inset-bottom))}.review-focused .review-actions>button{white-space:normal;font-size:var(--fs-md);line-height:1.4}}
 
-/* Compact workbench, preserving the existing menu, severity and action order. */
-#app[data-workspace-ui] .workbench-heading{padding:2px 0;gap:12px}
-#app[data-workspace-ui] .workbench-heading strong{color:var(--primary-dark);font-size:var(--fs-lg)}
-#app[data-workspace-ui] .workbench-heading p{font-size:var(--fs-base)}
-#app[data-workspace-ui] .action-center-panel,#app[data-workspace-ui] .workbench-shortcuts{padding:16px}
-#app[data-workspace-ui] .action-center-page .action-card,
-#app[data-workspace-ui] .action-center-page .action-card.is-priority{padding:13px 0;gap:12px;margin:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent}
-#app[data-workspace-ui] .action-center-page .action-card.is-priority .action-card-main strong{color:var(--text-strong)}
-#app[data-workspace-ui] .action-center-page .action-card-main strong{font-size:var(--fs-md)}
-#app[data-workspace-ui] .action-center-page .action-card-main p{font-size:var(--fs-base);margin:3px 0 0;color:var(--text-secondary)}
-#app[data-workspace-ui] .action-center-page .action-severity{margin-bottom:2px;color:var(--text-secondary)}
-#app[data-workspace-ui] .action-center-page .action-card.severity-critical .action-severity{color:var(--danger-text)}
-#app[data-workspace-ui] .action-center-page .action-card.severity-warning .action-severity{color:var(--warn-text)}
-#app[data-workspace-ui] .action-center-page .action-count b{font-size:var(--fs-3xl)}
-#app[data-workspace-ui] .workbench-shortcut{min-height:52px;padding:10px 14px;gap:10px;color:var(--text-label);background:var(--surface-soft);border:1px solid var(--line);border-radius:10px;white-space:normal}
-#app[data-workspace-ui] .workbench-shortcut svg{color:var(--primary-dark)}
-#app[data-workspace-ui] .workbench-shortcut span:last-child{color:var(--muted);font-size:18px}
-#app[data-workspace-ui] .workbench-shortcut:hover{border-color:var(--primary);background:var(--surface-tint)}
-#app[data-workspace-ui] .workbench-shortcuts [data-workbench-exports]{margin:0}
-#app[data-workspace-ui] .workbench-shortcuts [data-workbench-exports] button{background:transparent;border:0;font-size:var(--fs-base);color:var(--primary-dark);padding:6px 2px;min-height:36px}
-#app[data-view="actionCenter"] .action-center-panel:not(:has([data-rotation-live]))>.action-center-switch:not(:has([data-action-pane-tab="review"])){display:none}
-#app[data-view="actionCenter"] [data-other-action-todos]>.action-center-item:first-child .action-card{padding-top:4px}
-#app[data-view="actionCenter"] [data-other-action-todos]>.action-center-item:last-child .action-card{padding-bottom:4px;border:0}
-#app[data-view="actionCenter"] [data-other-action-todos] .action-card-main strong{font-size:var(--fs-lg)}
-#app[data-workspace-ui] .action-center-page .action-center-empty{min-height:130px;padding:20px 10px}
+/* 登记记录。上方的查询条件与结果区的本页查找分开显示。 */
+#app[data-view=entries] .entry-workspace{gap:12px}
+#app[data-view=entries] .panel:not(details):not(:has(> details)){border-radius:16px;padding:18px 20px;box-shadow:0 4px 18px #152c5908}
+#app[data-view=entries] .entry-heading h2{border-inline-start:5px solid var(--primary);padding-inline-start:10px;font-size:20px}
+#app[data-view=entries] .entry-filter{gap:10px}
+#app[data-view=entries] .entry-filter :is(input,select,button),
+#app[data-view=entries] .recognition-grid-toolbar input{border-radius:10px}
+#app[data-view=entries] .entry-filter :is(input,select):focus{border-color:var(--primary)}
+[data-skin=dark] #app[data-view=entries] .entry-filter .primary{color:#081d36}
+[data-skin=dark] #app[data-view=entries] :is(.entry-filter,.recognition-grid-toolbar) input::placeholder{color:var(--text-secondary);opacity:1}
 
-/* The native table remains an immediate fallback; only authorized page data enters the grid. */
+/* 只有本页全部是认可记录时才使用增强表格。原生表格继续作为后备。 */
 .recognition-grid{min-width:0;max-width:100%}
 .has-recognition-grid>[data-entry-native]{display:none}
 @media (min-width: 761px) {#entryResults .mobile-only.work-card-list{display:none}}
-.recognition-grid-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.recognition-grid-toolbar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:12px;background:var(--surface-soft);
+}
 .recognition-grid-toolbar label{display:flex;align-items:center;gap:8px;margin:0;flex:1;min-width:220px}
 .recognition-grid-toolbar input{min-width:0;flex:1}
-.recognition-page-summary{font-size:var(--fs-base);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.recognition-page-summary{font-size:var(--fs-base);font-weight:600;color:var(--primary-dark);font-variant-numeric:tabular-nums}
 .recognition-grid-toolbar~.field-hint{margin:8px 0}
-#app[data-workspace-ui] .recognition-grid .tabulator{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-md);color:var(--text);font-family:inherit;font-size:var(--fs-base);line-height:1.5;max-width:100%}
-#app[data-workspace-ui] .recognition-grid .tabulator-header{background:var(--surface-soft);color:var(--text-secondary);border-bottom:1px solid var(--line);font-weight:600}
+#app[data-workspace-ui] .recognition-grid .tabulator{background:var(--panel);border:1px solid var(--line);border-radius:12px;color:var(--text);font-family:inherit;font-size:var(--fs-base);line-height:1.5;max-width:100%}
+#app[data-workspace-ui] .recognition-grid .tabulator-header{background:var(--surface-tint);color:var(--text-label);border-bottom:1px solid var(--line);font-size:13px;font-weight:600}
 #app[data-workspace-ui] .recognition-grid .tabulator-col{background:transparent;border:0}
-#app[data-workspace-ui] .recognition-grid .tabulator-col-content{padding:9px 7px}
-#app[data-workspace-ui] .recognition-grid .tabulator-row{background:var(--panel);color:var(--text);border-bottom:1px solid var(--line)}
-#app[data-workspace-ui] .recognition-grid .tabulator-row:hover{background:var(--surface-soft)}
-#app[data-workspace-ui] .recognition-grid .tabulator-cell{padding:9px 7px;border:0;white-space:normal;overflow-wrap:anywhere}
-#app[data-workspace-ui] .recognition-grid .tabulator-cell small{color:var(--text-secondary)}
+#app[data-workspace-ui] .recognition-grid .tabulator-col-title{white-space:normal;overflow-wrap:anywhere;text-wrap:balance}
+#app[data-workspace-ui] .recognition-grid .tabulator-row{background:var(--panel);color:var(--text);border-bottom:1px solid var(--skin-border)}
+#app[data-workspace-ui] .recognition-grid .tabulator-row-even:where(:not(.tabulator-selected)){background:color-mix(in srgb,var(--stripe-color,var(--surface-soft)) 70%,var(--panel))}
+[data-skin=dark] .recognition-grid{--stripe-color:var(--surface-raised)}
+#app[data-workspace-ui] .recognition-grid .tabulator-row:hover{background:var(--skin-hover)}
+#app[data-workspace-ui] .recognition-grid :is(.tabulator-cell,.tabulator-col-content){padding:8px 12px;font-variant-numeric:tabular-nums}
+#app[data-workspace-ui] .recognition-grid .tabulator-cell{border:0;white-space:normal;overflow-wrap:anywhere}
+#app[data-workspace-ui] .recognition-grid .tabulator-cell[tabulator-field=employee_name]{font-size:14px;font-weight:650}
+#app[data-workspace-ui] .recognition-grid .tabulator-cell small{font-size:12px;font-weight:400;color:var(--text-secondary)}
 #app[data-workspace-ui] .recognition-grid .tabulator-tableholder{height:auto!important;max-height:none!important;background:var(--panel)}
 #app[data-workspace-ui] .recognition-grid .tabulator-table{background:var(--panel);color:var(--text)}
 #app[data-workspace-ui] .recognition-grid button.secondary{min-height:34px;padding:6px 9px;font-size:var(--fs-base)}
+#app[data-view=entries] .recognition-grid-toolbar button.secondary{min-height:38px;border-radius:9px}
+#app[data-view=entries] .recognition-grid-toolbar button[aria-pressed=true]{color:var(--primary-dark);background:var(--surface-tint);border-color:var(--primary)}
+#app[data-view=entries] .recognition-grid .tabulator-cell button[data-grid-detail]{
+  min-height:38px;padding-inline:14px;border-radius:9px;
+  color:var(--primary-dark);background:var(--surface-tint);border-color:transparent;
+}
 .recognition-inline-detail{padding:12px 15px;background:var(--surface-soft);white-space:normal;overflow-wrap:anywhere;border-top:1px solid var(--line)}
 #app[data-workspace-ui] .recognition-inline-detail p{margin:3px 0;line-height:1.6}
 .recognition-inline-detail button{width:auto}
-.recognition-card-detail{margin-top:8px}
-.recognition-card-detail summary{color:var(--primary);padding:8px 0;cursor:pointer}
-.recognition-card-detail p{overflow-wrap:anywhere}
+@media (min-width:761px) and (max-width:1024px){
+  #app[data-workspace-ui] .recognition-grid :is(.tabulator-col-content,.tabulator-cell){padding-inline:7px}
+}
+@media (max-width:760px){
+  #app[data-view=entries] .entry-workspace{gap:10px}
+  #app[data-view=entries] .panel:not(details):not(:has(> details)){padding:14px}
+  #app[data-view=entries] .entry-heading h2{font-size:17px;padding-inline-start:8px;border-inline-start-width:4px}
+  #app[data-view=entries] .entry-heading+p{font-size:12px;line-height:1.55;margin-block:8px}
+  #app[data-view=entries] .entry-filter{gap:8px 10px}
+  #app[data-view=entries] .entry-filter label{gap:4px}
+  #app[data-view=entries] .recognition-entry-card{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--surface-soft)}
+  #app[data-view=entries] .recognition-entry-card .work-card-head{justify-content:flex-start;gap:6px 10px}
+  #app[data-view=entries] .recognition-entry-card .work-card-head strong{font-size:16px}
+  #app[data-view=entries] .recognition-entry-card .work-card-head small{min-width:0;overflow-wrap:anywhere;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+  #app[data-view=entries] .recognition-entry-card .work-card-head .badge{margin-inline-start:auto}
+  #app[data-view=entries] .recognition-entry-card .work-card-actions:empty{display:none}
+  #app[data-view=entries] .recognition-entry-card:has(>.work-card-actions:empty){padding-bottom:4px}
+  .recognition-card-detail{margin-top:8px}
+  .recognition-card-detail summary{min-height:44px;display:list-item;padding:10px 0;cursor:pointer;border-top:1px solid var(--line);color:var(--primary-dark)}
+  .recognition-card-detail[open] summary{font-weight:600}
+  .recognition-card-detail p{overflow-wrap:anywhere}
+}
 
 .review-overdue-reminder{margin:0 0 12px;padding:10px 12px;border-left:3px solid var(--warn-accent);background:var(--warn-bg-soft);color:var(--text-strong);overflow-wrap:anywhere}
 [data-review-overdue-summary]:empty{display:none}
@@ -147,17 +322,6 @@
 #app[data-workspace-ui] .compact-trend-panel .table-wrap th{padding:9px 10px}
 #app[data-workspace-ui] .compact-trend-panel [data-trend-month]{white-space:nowrap;min-height:34px;padding:5px 9px;font-size:var(--fs-base)}
 @media (max-width: 760px) {
-  .workbench-heading h1{font-size:var(--fs-3xl)}
-  .workbench-shortcuts .shortcut-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  #app[data-workspace-ui] .workbench-shortcut{padding:8px;gap:6px;min-height:48px;font-size:var(--fs-base)}
-  #app[data-workspace-ui] .workbench-shortcut span:last-child{display:none}
-  #app[data-workspace-ui] .workbench-shortcut svg{width:17px;height:17px}
-  #app[data-workspace-ui] .workbench-shortcuts [data-workbench-exports] button{min-height:44px}
-  #app[data-workspace-ui] .action-center-page .action-card-side{gap:8px;flex-wrap:wrap}
-  #app[data-workspace-ui] .action-center-page .action-card-side button{flex:1;min-width:100px;min-height:44px}
-  #app[data-workspace-ui] .action-center-page .action-count{flex:none}
-  #app[data-workspace-ui] .recognition-entry-card{padding:12px}
-  .recognition-card-detail summary{min-height:44px;display:list-item;padding:10px 0}
   .trend-interactive-chart{height:245px}
   #app[data-workspace-ui] .compact-trend-panel .trend-cards{gap:8px 14px}
   #app[data-workspace-ui] .compact-trend-panel [data-trend-month]{min-height:44px}
@@ -210,26 +374,64 @@
 #themeStory:has(>[data-workbench-wish-toggle][aria-expanded="false"]):not([hidden]){padding:4px 16px;min-height:0;border-radius:12px}
 #themeStory:has(>[data-workbench-wish-toggle][aria-expanded="false"])::before{display:none}
 
+/* 工作台导航。轮岗专用菜单沿用原有布局。 */
+#tabs[data-grouped-nav] .nav-count-badge{box-shadow:none;border-width:1px}
+#tabs[data-grouped-nav] .nav-icon{stroke-width:1.75}
+#tabs button:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
 @media (min-width:761px){
+  .app-frame>#tabs[data-grouped-nav]{background:var(--panel);border-right-color:var(--skin-border)}
   #tabs[data-grouped-nav] .nav-scroll{gap:10px;scrollbar-width:thin}
-  #tabs[data-grouped-nav] .nav-group-label{font-size:var(--fs-sm);color:var(--text-secondary);letter-spacing:.04em;margin:3px 10px 4px}
-  #tabs[data-grouped-nav] .nav-group button{min-height:36px;font-weight:500}
-  #tabs[data-grouped-nav] .nav-group button.active{font-weight:700}
+  #tabs[data-grouped-nav] .tabs-desktop button{border-radius:10px;font-size:14px;font-weight:500;color:var(--text-label)}
+  #tabs[data-grouped-nav] .tabs-desktop button.active{color:var(--primary-dark);background:var(--surface-tint);font-weight:700;box-shadow:inset 3px 0 var(--primary)}
+  #tabs[data-grouped-nav] .tabs-desktop button:hover{color:var(--primary-dark);background:var(--skin-hover)}
+  #tabs[data-grouped-nav] .tabs-desktop button:not(.active) svg{color:var(--text-secondary)}
+  #tabs[data-grouped-nav] .nav-pin button:not(.active){background:var(--surface-soft)}
+}
+@media (min-width:1200px){
+  #tabs[data-grouped-nav] .nav-group-label{
+    display:flex;align-items:center;gap:10px;margin:3px 10px 4px;
+    font-size:var(--fs-sm);font-weight:600;color:var(--muted);letter-spacing:.06em;
+  }
+  #tabs[data-grouped-nav] .nav-group-label::after{content:"";height:1px;flex:1;background:var(--line);opacity:.6}
+  #tabs[data-grouped-nav] .nav-group.is-active .nav-group-label{color:var(--primary-dark)}
+  #tabs[data-grouped-nav] .nav-group button{min-height:36px}
+  #tabs[data-grouped-nav] .tabs-desktop .nav-pin button{font-weight:650;font-size:15px;min-height:43px}
+}
+@media (min-width:761px) and (max-width:1199px){
+  #tabs[data-grouped-nav] .tabs-desktop button{font-size:11px}
+  #tabs[data-grouped-nav] .tabs-desktop button.active{box-shadow:inset 0 -3px var(--primary)}
+  #tabs[data-grouped-nav] .nav-group+.nav-group{border-color:var(--skin-border)}
 }
 @media (max-width:760px){
-  #tabs[data-grouped-nav] .mobile-identity-card{padding:10px 12px;margin-bottom:10px}
+  .app-frame>#tabs[data-grouped-nav]{box-shadow:0 -4px 16px #1530610a}
+  #tabs[data-grouped-nav] .tabs-mobile>button{border-radius:12px;gap:4px;font-size:11px;font-weight:600;color:var(--text-secondary)}
+  #tabs[data-grouped-nav] .tabs-mobile>button svg{height:21px;width:21px}
+  #tabs[data-grouped-nav] .tabs-mobile>button.active{background:var(--surface-tint);box-shadow:none;color:var(--primary-dark)}
+  #tabs[data-grouped-nav] .tabs-mobile>button.active svg{stroke-width:2}
+  /* 五个入口并排时，给 99+ 留出空间。 */
+  #tabs[data-grouped-nav] .tabs-mobile .nav-count-badge{left:min(50% + 4px,100% - 27px);padding-inline:2px;white-space:nowrap}
+  #tabs[data-grouped-nav] .mobile-more-drawer-panel{border-radius:24px 24px 0 0}
+  #tabs[data-grouped-nav] .mobile-more-drawer-panel>header strong{font-size:18px}
+  #tabs[data-grouped-nav] [data-close-more]{background:var(--surface-tint);color:var(--primary-dark);font-size:14px;border-radius:12px}
+  #tabs[data-grouped-nav] .mobile-identity-card{
+    padding:14px 14px 12px;margin-bottom:10px;border-radius:16px;
+    background-color:var(--skin-top);
+    background-image:linear-gradient(110deg,var(--skin-top),color-mix(in srgb,var(--skin-top) 60%,var(--primary)));
+  }
+  [data-skin=blue] #tabs[data-grouped-nav] .mobile-identity-card{background-image:linear-gradient(110deg,var(--skin-top),#17497c)}
   #tabs[data-grouped-nav] .mobile-identity-card dl{gap:4px 10px}
   #tabs[data-grouped-nav] .mobile-identity-card dl>div:not([hidden]){display:flex;gap:6px;align-items:baseline}
-  #tabs[data-grouped-nav] .mobile-identity-card dt{flex:none}
-  #tabs[data-grouped-nav] .mobile-identity-card dd{margin:0;font-size:var(--fs-base)}
-  #tabs[data-grouped-nav] .mobile-identity-card button{min-height:44px;margin-top:8px}
+  #tabs[data-grouped-nav] .mobile-identity-card dt{flex:none;color:#cde6fa}
+  #tabs[data-grouped-nav] .mobile-identity-card dd{margin:0;font-size:var(--fs-base);color:white}
+  #tabs[data-grouped-nav] .mobile-identity-card button{min-height:44px;margin-top:8px;background:#ffffff14;border:1px solid #ffffff25;color:white;border-radius:10px}
   #tabs[data-grouped-nav] .drawer-group{min-width:0}
-  #tabs[data-grouped-nav] .drawer-group p{font-size:var(--fs-sm);font-weight:600;color:var(--text-secondary);margin:3px 0 6px}
+  #tabs[data-grouped-nav] .drawer-group p{font-size:12px;font-weight:600;color:var(--text-secondary);margin:3px 0 6px}
   #tabs[data-grouped-nav] .drawer-group>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-  #tabs[data-grouped-nav] .drawer-group button{min-width:0;min-height:46px;gap:7px;padding:7px 9px;font-size:var(--fs-base);line-height:1.35;font-weight:600}
+  #tabs[data-grouped-nav] .drawer-group button{min-width:0;min-height:46px;gap:7px;padding:7px 9px;font-size:var(--fs-base);line-height:1.35;font-weight:600;border-radius:10px;align-items:center}
   #tabs[data-grouped-nav] .drawer-group .nav-about{margin-top:0}
   #tabs[data-grouped-nav] .drawer-group button:not(.active){color:var(--text-label);background:var(--surface-soft)}
+  #tabs[data-grouped-nav] .drawer-group button.active{color:var(--primary-dark);background:var(--surface-tint);box-shadow:inset 3px 0 var(--primary)}
   #tabs[data-grouped-nav] .drawer-group button:not(.active) svg{color:var(--primary-dark)}
   #tabs[data-grouped-nav] .drawer-group .nav-label{overflow-wrap:anywhere}
-  #tabs[data-grouped-nav] .drawer-group svg{flex:none;width:17px;height:17px}
+  #tabs[data-grouped-nav] .drawer-group svg{flex:none;width:18px;height:18px}
 }

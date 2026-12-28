@@ -2,18 +2,19 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from time import perf_counter
 from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from sqlalchemy import tuple_, update
+from sqlalchemy import insert, or_, tuple_, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
-from app.v2_auth import V2User, current_user
+from sqlalchemy.orm import Session, SessionTransactionOrigin
+from app.activity_priority import signal_clock_release, queued_clock_retry, handoff_reserved_writer, clock_write_pending, rotation_action_pending, yield_before_background_write
+from app.v2_auth import V2User, current_user, revalidate_user
 from app.database.connection import get_db
 from app.v2_models import Attraction, CircleTransferRequest, DeductionFollowUp, DeductionRecord, Employee, EmployeeMonthOrganizationSnapshot, GovernanceCase, GroupMembership, MonthClosure, RecognitionRecord
 from app.backup_management import backup_todo_dismissed, claim_manual_backup, health_fingerprint, manual_backup_status, run_manual_backup
 from app.score_queries import month_score_employee_ids
 from app.month_closure import month_close_period_policy, month_close_work_queries, reserve_month_write
-from app.services.identity import roles_at
 from app.services.monthly_ranks import capture_month_ranks, prepare_rank_attendance
 from app.services.month_close_review import month_review
 from app.services.review_followup import PendingReview, REVIEW_REMINDER_AGE, pending_reviews_for_management, shared_review_label
@@ -22,12 +23,11 @@ from app.deduction_policy import lead_statement_filter
 from app.role_constants import FRONTLINE_CODES, GSM_CODES, LEADER_CODES
 from app.services.organization import (
     current_group_for_employee,
-    current_leader_for_employee,
-    group_leader_label,
-    group_leader_names,
+    active_group_leaders_bulk,
     managed_attraction_ids,
 )
-from app.services.identity import acting_duty_summary, base_role_at, role_at, scoring_category
+from app.services.identity import acting_duty_summaries, base_role_at, base_roles_at, roles_at, scoring_category
+from app.organization_queries import group_display_metadata_bulk
 from app.services.attendance import month_end
 from app.services.audit import write_audit
 from app.access_policy import MATERIAL_COLLABORATOR_CODES, scoped_hr_attraction_ids, visible_system_alerts
@@ -84,40 +84,58 @@ def capture_month_organization_snapshots(db: Session, month: str, attraction_id:
     employee_ids = month_score_employee_ids(db, month)
     if not employee_ids:
         return 0
-    employees = db.query(Employee).filter(Employee.id.in_(employee_ids)).all()
-    month_last_day = month_end(month)
-    captured = 0
+    snapshot = EmployeeMonthOrganizationSnapshot
+    # Only new snapshots in this scope. Keep the close transaction's existing
+    # writer through attendance, frozen organization, ranks and audit.
+    existing = db.query(snapshot.employee_id).filter(snapshot.score_month == month)
+    query = db.query(Employee.id, Employee.attraction_id).filter(Employee.id.in_(employee_ids), Employee.id.notin_(existing))
+    if attraction_id is not None:
+        query = query.filter(Employee.attraction_id == attraction_id)
+    employees = query.all()
+    if not employees:
+        return 0
+    ids = [employee.id for employee in employees]
+    roles = base_roles_at(db, ids, month_end(month))
+    duties = acting_duty_summaries(db, ids, month)
+    circles = {circle.id: circle.name for circle in db.query(Attraction).filter(
+        Attraction.id.in_({e.attraction_id for e in employees if e.attraction_id}))}
+
+    # Group and reviewer are current at close, unlike the month-end base role.
+    today = date.today().isoformat()
+    membership = GroupMembership
+    groups = {}
+    for employee_id, group_id in (db.query(membership.employee_id, membership.group_id)
+            .filter(membership.employee_id.in_(ids), membership.status == "active",
+                    membership.starts_on <= today, or_(membership.ends_on.is_(None), membership.ends_on >= today))
+            .order_by(membership.employee_id, membership.starts_on.desc(), membership.id.desc())):
+        groups.setdefault(employee_id, group_id)
+    group_ids = set(groups.values())
+    leaders = active_group_leaders_bulk(db, group_ids, today)
+    labels = group_display_metadata_bulk(db, group_ids, today)
+    rows = []
     for employee in employees:
-        if attraction_id is not None and employee.attraction_id != attraction_id:
-            continue
-        existing = db.query(EmployeeMonthOrganizationSnapshot.id).filter_by(employee_id=employee.id, score_month=month).first()
-        if existing:
-            continue
-        attraction = db.get(Attraction, employee.attraction_id) if employee.attraction_id else None
-        group = current_group_for_employee(db, employee.id)
-        leader = current_leader_for_employee(db, employee.id)
-        leader_label = group_leader_label(*group_leader_names(db, group.id)) if group else ""
-        base_role = base_role_at(db, employee.id, month_last_day)
-        duty_code, duty_days = acting_duty_summary(db, employee.id, month)
-        db.add(
-            EmployeeMonthOrganizationSnapshot(
-                employee_id=employee.id,
-                score_month=month,
-                attraction_id=employee.attraction_id,
-                attraction_name=attraction.name if attraction else "未设置景点圈",
-                group_id=group.id if group else None,
-                group_name=group.name if group else "未分组",
-                # The reviewer; leader_name keeps "主管 X · 代理主管 Y".
-                leader_employee_id=leader.id if leader else None,
-                leader_name=leader_label or "未设置负责人",
-                base_role_code=base_role.code if base_role else None,
-                scoring_category=scoring_category(base_role),
-                acting_duty_code=duty_code,
-                acting_days=duty_days,
-            )
-        )
-        captured += 1
-    return captured
+        key = employee.id
+        group_id = groups.get(key)
+        meta = labels.get(group_id, {})
+        leader = leaders.get(group_id)
+        reviewer = leader.leader_employee_id if leader else None
+        if reviewer == key:
+            reviewer = meta.get("formal_leader_id")
+        base_role = roles.get(key)
+        duty_code, duty_days = duties.get(key, (None, 0))
+        rows.append(dict(
+            employee_id=key, score_month=month,
+            attraction_id=employee.attraction_id,
+            attraction_name=circles.get(employee.attraction_id, "未设置景点圈"),
+            group_id=group_id, group_name=meta.get("name", "未分组"),
+            leader_employee_id=reviewer if reviewer != key else None,
+            leader_name=meta.get("label") or "未设置负责人",
+            base_role_code=base_role.code if base_role else None,
+            scoring_category=scoring_category(base_role),
+            acting_duty_code=duty_code, acting_days=duty_days,
+        ))
+    db.execute(insert(snapshot.__table__), rows)
+    return len(rows)
 
 
 def pending_follow_ups_for_user(db: Session, user: V2User):
@@ -594,6 +612,10 @@ def month_close_blockers(month: str, item_type: str, attraction_id: int | None =
             "attraction_id": attraction_id, "type": item_type}
 
 
+class _YieldMonthWriter(Exception):
+    """Only raised at explicit pre-commit checkpoints in the close request."""
+
+
 @router.post("/month-closes/{month}/close")
 def close_month(
     month: str,
@@ -611,7 +633,74 @@ def close_month(
     reason = str(payload.get("reason") or "").strip()
     if not reason:
         raise HTTPException(400, "关闭月结原因必填")
-    reserve_month_write(db)
+    # A slow close can monopolize SQLite even when rotation has its own pool.
+    # Only replay a clean standalone request, never a caller's transaction.
+    connection = db.connection()
+    standalone = (
+        connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction
+        and db.get_transaction().origin is SessionTransactionOrigin.AUTOBEGIN
+        and not db.in_nested_transaction() and not (db.new or db.dirty or db.deleted)
+        and bool(request.cookies.get("rc_v2_session"))
+    )
+    # A lastTick write can already be waiting when an actual handoff arrives.
+    # Keep separate bounded retries. A clock-only collision while waiting
+    # for BEGIN IMMEDIATE must not consume the next handoff or user action.
+    clock_retries = action_retries = 2 if standalone else 0
+
+    # Reserve one last handoff for a confirmation arriving at the lock or
+    # during attendance. Do not restart the final rank/snapshot pass.
+    early_handoff = standalone
+    queued_handoff = clock_handoff = standalone
+
+    def checkpoint(*, preparing=False):
+        if action_retries and rotation_action_pending():
+            raise _YieldMonthWriter("action")
+        if preparing and early_handoff and not action_retries and rotation_action_pending():
+            raise _YieldMonthWriter("early")
+        if clock_retries and clock_write_pending():
+            raise _YieldMonthWriter("clock")
+
+    if standalone:
+        db.rollback()
+        yield_before_background_write(month_close=True)
+    while True:
+        started = perf_counter()
+        reserve_month_write(db)
+        # At most one extra clean handoff across the entire close if a
+        # second reservation queued behind a bulk job and the tick is due.
+        if (clock_handoff or (queued_handoff and queued_clock_retry(started))) and handoff_reserved_writer(db):
+            if not clock_handoff:
+                queued_handoff = False
+            clock_handoff = False
+            yield_before_background_write(month_close=True)
+            continue
+        try:
+            if standalone:
+                if not action_retries:
+                    checkpoint(preparing=True)
+                user = revalidate_user(db, request)
+                attraction = ensure_month_close_scope(db, user, attraction_id)
+            return _close_reserved_month(db, request, user, month, attraction_id, attraction, reason, checkpoint)
+        except _YieldMonthWriter as pause:
+            db.rollback()
+            signal_clock_release()
+            # A bounded business retry can queue behind a different long
+            # writer. Offer one clean handoff per attempt, never re-arm
+            # on the handoff itself or restart a final calculation.
+            clock_handoff = standalone
+            if pause.args[0] == "action":
+                action_retries -= 1
+                clock_retries = 0
+            elif pause.args[0] == "early":
+                early_handoff = False
+            else:
+                clock_retries -= 1
+            yield_before_background_write(month_close=True, last_attempt=not action_retries,
+                                          retry=pause.args[0] == 'clock' and not clock_retries)
+
+
+def _close_reserved_month(db, request, user, month, attraction_id, attraction, reason, checkpoint):
+    checkpoint()
     effective = month_closure_scope(db, month, attraction_id)
     if effective:
         effective_attraction = db.get(Attraction, effective.attraction_id) if effective.attraction_id else None
@@ -669,9 +758,12 @@ def close_month(
             db.rollback()
             raise HTTPException(409, "该月份和景点圈刚刚已由其他管理员关闭月结") from exc
     scope_name = attraction.name if attraction else "全部景点圈"
-    prepare_rank_attendance(db, month, attraction_id)
+    checkpoint()
+    prepare_rank_attendance(db, month, attraction_id, lambda: checkpoint(preparing=True))
+    checkpoint(preparing=True)
     snapshot_count = capture_month_organization_snapshots(db, month, attraction_id)
-    rank_count = capture_month_ranks(db, row)
+    checkpoint()
+    rank_count = capture_month_ranks(db, row, checkpoint)
     write_audit(
         db,
         user.employee,
@@ -684,6 +776,7 @@ def close_month(
         ip_address=client_ip(request),
     )
     db.commit()
+    signal_clock_release()
     invalidate_data_caches()
     return {"ok": True, **month_closure_payload(db, month, attraction_id, user)}
 

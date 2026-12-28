@@ -181,8 +181,12 @@ def test_remove_login_after_three_days_keeps_employee_and_business_archive() -> 
         login(client, "SUPTEST01", "isolated-test-only")
         assert client.post(f"/api/reviews/{record_id}", json={"action": "restore"}).status_code == 404
         login(client, "TATEST01", "isolated-test-only")
-        assert client.post(f"/api/reviews/{record_id}", json={"action": "restore"}).status_code == 200
-        assert client.post(f"/api/reviews/{record_id}", json={"action": "confirm"}).status_code == 200
+        latest = client.get("/api/reviews", params={"view": "history", "record_id": record_id}).json()["items"][0]
+        restored = client.post(f"/api/reviews/{record_id}", json={"action": "restore", "expected_revision": latest["review_revision"]})
+        assert restored.status_code == 200
+        assert client.post(f"/api/reviews/{record_id}", json={"action": "confirm"}).status_code == 409
+        fresh = client.get("/api/reviews", params={"record_id": record_id}).json()["items"][0]
+        assert client.post(f"/api/reviews/{record_id}", json={"action": "confirm", "expected_revision": fresh["review_revision"]}).status_code == 200
 
 
 def test_delete_endpoint_enforces_the_full_three_day_wait() -> None:

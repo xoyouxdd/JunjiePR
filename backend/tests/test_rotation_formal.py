@@ -170,10 +170,15 @@ def test_unstarted_legacy_formal_draft_stays_read_only_until_regenerated(rule_ve
         assert not draft['can_edit'] and not draft['can_publish']
         reject = c.post(path, json={'action': 'publish', 'revision': draft['revision']})
         assert reject.status_code == 409 and '重新生成' in reject.json()['detail']
+        regenerate = {'action': 'draft_generate', 'revision': draft['revision']}
+        reject = c.post(path, json=regenerate)
+        assert reject.status_code == 409 and '覆盖' in reject.json()['detail']
         with SessionLocal() as db:
             db.info['rotation_formal'] = True
             assert S.day_row(db, aid, work_date).state_json == original
-        ok(c.post(path, json={'action': 'draft_generate', 'revision': draft['revision']}))
+        confirmed = {**regenerate, 'confirm_regenerate': True}
+        assert c.post(path, json=confirmed).status_code == 409
+        ok(c.post(path, json={**confirmed, 'roster_revision': draft['roster']['revision']}))
         current = ok(c.get(path))
         assert current['draft']['ruleVersion'] == 2 and not current['requires_current_rules']
         ok(c.post(path, json={'action': 'publish', 'revision': current['revision']}))

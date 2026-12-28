@@ -351,12 +351,16 @@ def test_circle_hr_delegates_group_reviews_to_a_formal_gsm() -> None:
         assert employee_id("CMTEST01") in {row["employee_id"] for row in member.get("/api/member-score-summary").json()["rows"]}
         assert member.post(f"/api/reviews/{pending}", json={"action": "confirm"}).status_code == 404
         assert gsm.post(f"/api/reviews/{pending}", json={"action": "confirm"}).status_code == 200
-        assert gsm.post(f"/api/reviews/{pending}", json={"action": "restore"}).status_code == 200
+        latest = gsm.get("/api/reviews", params={"view": "history", "record_id": pending}).json()["items"][0]
+        restored = gsm.post(f"/api/reviews/{pending}", json={"action": "restore", "expected_revision": latest["review_revision"]})
+        assert restored.status_code == 200
         assert set_leaders(hr, group_id, "TAGSMTEST01", None).status_code == 200
         assert gsm.get("/api/reviews").status_code == 403
         assert gsm.get("/api/member-score-summary").status_code == 403
         assert gsm.get("/api/supervisor-reviews").status_code == 200
-        assert member.post(f"/api/reviews/{pending}", json={"action": "confirm"}).status_code == 200
+        assert member.post(f"/api/reviews/{pending}", json={"action": "confirm"}).status_code == 409
+        fresh = member.get("/api/reviews", params={"record_id": pending}).json()["items"][0]
+        assert member.post(f"/api/reviews/{pending}", json={"action": "confirm", "expected_revision": fresh["review_revision"]}).status_code == 200
         with SessionLocal() as db:
             assert db.get(RecognitionRecord, pending).assigned_reviewer_id == formal_id
 

@@ -1,7 +1,6 @@
 """Formal rotation for a rest-room display authenticated as a screen device."""
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from time import monotonic
 
@@ -10,7 +9,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.database.connection import SessionLocal, get_db
+from app.database.connection import RotationSession as SessionLocal, get_db
 from app.http_utils import client_ip
 from app.rotation import service
 from app.rotation.access import (
@@ -47,13 +46,17 @@ def me(db: Session = Depends(get_db), actor: RotationActor = Depends(require_scr
 
 
 @router.get("/state")
-def state(request: Request, db: Session = Depends(get_db)):
-    actor = require_screen_device(request, db)
-    attraction_id = rotation_attraction_id(db)
-    device_id = actor.actor_id
-    payload = service.committed_display_payload(db, attraction_id, screen=True)
-    payload.update(formal=True, device_id=device_id, attraction_id=attraction_id)
-    return JSONResponse(payload)
+def state(request: Request):
+    # RotationRoute has already admitted this read to the screen lane.
+    # Open and close the dedicated session in this same worker, as for the
+    # stream checks, so queued screens do not wait for two extra dispatches.
+    with SessionLocal() as db:
+        actor = require_screen_device(request, db)
+        attraction_id = rotation_attraction_id(db)
+        device_id = actor.actor_id
+        payload = service.committed_display_payload(db, attraction_id, screen=True)
+        payload.update(formal=True, device_id=device_id, attraction_id=attraction_id)
+        return JSONResponse(payload)
 
 
 _ACTION_FIELDS = frozenset({
@@ -108,7 +111,7 @@ async def stream(request: Request):
     runtime = runtime_for(formal=True)
 
     async def events():
-        last, idle = None, 0.0
+        last, sent_at = None, monotonic()
         next_check = monotonic() + 15
         while not await request.is_disconnected():
             if monotonic() >= next_check:
@@ -120,13 +123,12 @@ async def stream(request: Request):
                 next_check = monotonic() + 15
             version = runtime.version
             if version != last:
-                last, idle = version, 0.0
+                last, sent_at = version, monotonic()
                 yield f"data: {version}\n\n"
-            elif idle >= 15:
-                idle = 0.0
+            elif monotonic() - sent_at >= 15:
+                sent_at = monotonic()
                 yield ": ping\n\n"
-            await asyncio.sleep(0.5)
-            idle += 0.5
+            await runtime.updates.wait(None, lambda: runtime.version != last, 0.5)
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

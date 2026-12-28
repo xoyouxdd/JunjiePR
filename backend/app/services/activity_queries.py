@@ -140,9 +140,20 @@ def listing(db, user, page, page_size, view, event_id=None):
         query = query.filter(select(1).select_from(ActivityAward).join(ActivityLot).where(
             ActivityLot.activity_id == Activity.id, ActivityAward.employee_id == user.id,
             ActivityAward.state.in_(['issued', 'disputed'])).exists())
-    total = query.count()
-    items = query.order_by(Activity.id.desc()).offset((page-1)*page_size).limit(page_size).all()
-    return {'can_create': service.creator(user), 'can_manage': db.query(scoped(db, user).filter(managed(user)).exists()).scalar(),
+    # scoped() selects one row per activity (filters use EXISTS). The route
+    # pins a read snapshot before calling us, including for an empty page.
+    total = query.with_entities(func.count(Activity.id)).scalar()
+    offset = (page - 1) * page_size
+    items = (query.order_by(Activity.id.desc()).offset(offset).limit(page_size).all()
+             if offset < total else [])
+    # All owner/helper rows are explicitly included by scoped(), even drafts.
+    # A filtered page, an individual event or a personal tab cannot establish
+    # the global management flag. Keep its independent scope check there.
+    if event_id is None and (view == 'manage' or (view == 'all' and not total)):
+        can_manage = bool(total)
+    else:
+        can_manage = db.query(scoped(db, user).filter(managed(user)).exists()).scalar()
+    return {'can_create': service.creator(user), 'can_manage': can_manage,
         'eligible': service.eligible(user), 'balance': service.balances(db, user.id),
         'pending_signatures': db.query(ActivityAward).filter(ActivityAward.employee_id == user.id,
             ActivityAward.state.in_(['issued','disputed'])).count(),

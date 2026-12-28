@@ -1,3 +1,4 @@
+import { uiText } from '../language.js';
 // Member home-month selection, score summary and recognition history.
 import { api } from './api.js';
 import { beginViewRequest, registerPageCleanup, unregisterPageCleanup } from './context.js';
@@ -71,7 +72,7 @@ function bindRankCeremony(host,{autoplay=true}={}){
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
   let dismissed=false,disposed=false,soundEnabled=false,playSequence=0;
   chime.volume=.45;
-  const stopSound=()=>{++playSequence;chime.pause();if(chime.readyState)chime.currentTime=0;if(audioStatus.textContent==='正在播放轻柔音效…')audioStatus.textContent='音效已停止';};
+  const stopSound=()=>{++playSequence;chime.pause();if(chime.readyState)chime.currentTime=0;if([uiText('正在播放轻柔音效…'),'正在播放轻柔音效…'].includes(audioStatus.textContent))audioStatus.textContent='音效已停止';};
   const playSound=()=>{
     if(disposed)return;
     stopSound();
@@ -245,7 +246,7 @@ async function renderHome(){
       <div class="personal-overview">
         <section class="member-home-panel personal-month-panel" data-season="${season}">
           <div class="personal-score-face">
-            <section class="personal-profile"><div class="personal-profile-main"><span class="personal-profile-avatar">${avatarMarkup(state.me.avatar_key,state.me.name)||'<span aria-hidden="true">'+esc((state.me.name||'我').slice(0,1))+'</span>'}</span><div><h2>${esc(state.me.name)}</h2><p>${esc(state.me.role_label||state.me.role_name)}<span>·</span>${esc(state.me.attraction_name||'未分配')}</p></div></div><details class="personal-profile-details"><summary>个人资料</summary><div class="personal-profile-meta"><span>工号 ${esc(state.me.employee_no||'')}</span>${state.me.group_name?`<span>${esc(state.me.group_name)}</span>`:''}${(state.me.led_groups||[]).length?`<span>带组 · ${state.me.led_groups.map(group=>esc(group.name)).join('、')}</span>`:''}${state.me.group_leader_label?`<span>${esc(state.me.group_leader_label)}</span>`:''}</div><details class="personal-avatar-settings"><summary>头像与装扮</summary><div id="homeAvatar"></div></details></details></section>
+            <section class="personal-profile"><div class="personal-profile-main"><span class="personal-profile-avatar">${avatarMarkup(state.me.avatar_key,state.me.name)||'<span aria-hidden="true">'+esc((state.me.name||'我').slice(0,1))+'</span>'}</span><div><h2>${esc(state.me.name)}</h2><p>${esc(state.me.role_label||state.me.role_name)}<span>·</span>${esc(state.me.attraction_name||'未分配')}</p></div></div><details class="personal-profile-details"><summary>个人资料</summary><div class="personal-profile-meta"><span>工号 ${esc(state.me.employee_no||'')}</span>${state.me.group_name?`<span translate="no">${esc(state.me.group_name)}</span>`:''}${(state.me.led_groups||[]).length?`<span>带组 · ${state.me.led_groups.map(group=>esc(group.name)).join('、')}</span>`:''}${state.me.group_leader_label?`<span>${esc(state.me.group_leader_label)}</span>`:''}</div><details class="personal-avatar-settings"><summary>头像与装扮</summary><div id="homeAvatar"></div></details></details></section>
             <div class="personal-month-summary">
               <div class="personal-score-main"><h2>${scoreTitle}</h2><strong>${fmt(frontline?recognitionScore:d.total_score)}<small>分</small></strong></div>
               <div class="personal-month-tools">${homeMonthControl(selectedMonth)}<span class="badge">${esc(monthStatus)}</span>${isHistoricalMonth?'<span class="badge home-read-only">仅可查看</span>':''}</div>

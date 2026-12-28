@@ -198,7 +198,7 @@ def ensure_month_attendance(
     db: Session,
     month: str,
     employee_ids: list[int] | set[int] | None = None,
-    *, persist: bool = True,
+    *, persist: bool = True, checkpoint=None,
 ) -> dict[int, AttendanceMonthlyScore]:
     """Create missing monthly attendance rows in batches and leave current rows untouched.
 
@@ -212,13 +212,18 @@ def ensure_month_attendance(
         if not ids:
             return {}
         employee_query = employee_query.filter(Employee.id.in_(ids))
-    employees = employee_query.all()
+    return _ensure_attendance_rows(db, month, employee_query.all(), persist=persist, checkpoint=checkpoint)
+
+
+def _ensure_attendance_rows(db, month, employees, *, persist, checkpoint, rank_roles=None):
+    # Only the month-close writer already has these employees and month-end
+    # roles from the same transaction. Other callers still need full rows.
     if not employees:
         return {}
-
     ids = [employee.id for employee in employees]
+    write_only = persist and rank_roles is not None
     existing_rows = (
-        db.query(AttendanceMonthlyScore)
+        db.query(AttendanceMonthlyScore.employee_id if write_only else AttendanceMonthlyScore)
         .filter(
             AttendanceMonthlyScore.attendance_month == month,
             AttendanceMonthlyScore.employee_id.in_(ids),
@@ -228,11 +233,13 @@ def ensure_month_attendance(
     records = {row.employee_id: row for row in existing_rows}
     missing = [employee for employee in employees if employee.id not in records]
     if not missing:
-        return records
+        return {} if write_only else records
 
     end_date = month_end(month)
     missing_ids = [employee.id for employee in missing]
-    end_roles = base_roles_at(db, missing_ids, end_date)
+    if checkpoint:
+        checkpoint()
+    end_roles = rank_roles if write_only else base_roles_at(db, missing_ids, end_date)
     rule = (
         db.query(AttendanceRule)
         .filter(AttendanceRule.active.is_(True), AttendanceRule.effective_date <= end_date)
@@ -263,7 +270,9 @@ def ensure_month_attendance(
     leaves_by_employee = defaultdict(list)
     for row in sick_rows:
         leaves_by_employee[row.employee_id].append(row)
-    for employee in missing:
+    for index, employee in enumerate(missing):
+        if checkpoint and index % 500 == 0:
+            checkpoint()
         end_role = end_roles.get(employee.id)
         if not attendance_scored_role(end_role, month):
             continue
@@ -305,6 +314,8 @@ def ensure_month_attendance(
         }) for values in pending_rows})
         return records
     if pending_rows:
+        if checkpoint:
+            checkpoint()
         db.execute(
             text(
                 """
@@ -321,6 +332,8 @@ def ensure_month_attendance(
             ),
             pending_rows,
         )
+        if write_only:
+            return {}
         created_rows = (
             db.query(AttendanceMonthlyScore)
             .filter(
@@ -330,4 +343,4 @@ def ensure_month_attendance(
             .all()
         )
         records.update({row.employee_id: row for row in created_rows})
-    return records
+    return {} if write_only else records

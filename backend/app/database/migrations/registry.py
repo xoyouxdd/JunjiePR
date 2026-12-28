@@ -21,6 +21,7 @@ from app.database.migrations.schema import (
     ensure_deduction_incident_date,
     ensure_deduction_employee_type_snapshot,
     ensure_scoring_policy_snapshots,
+    remove_redundant_delivery_indexes,
     ensure_score_exclusion_period_type,
     separate_sta_periods,
     ensure_about_system_credit_columns,
@@ -111,6 +112,7 @@ MIGRATION_RUNNERS: tuple[tuple[str, Callable[[Session], None]], ...] = (
     ('2026-12-score-exclusion-period-type', ensure_score_exclusion_period_type),
     ('2026-12-separate-sta-periods', separate_sta_periods),
     ('2026-12-reclassified-upgrade-claim-release', release_reclassified_upgrade_claims),
+    ('2026-12-announcement-delivery-indexes', remove_redundant_delivery_indexes),
 )
 SCHEMA_MIGRATION_STEPS = [(key, runner.__name__) for key, runner in MIGRATION_RUNNERS]
 

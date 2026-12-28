@@ -1,11 +1,12 @@
 """Versioned score configuration. Existing permissions and legacy defaults remain authoritative."""
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 import json
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import bindparam, func, select, text
 from app.v2_models import ScoringPolicy, RecognitionRecord, RecognitionType, DeductionType, DeductionLevel, RecognitionScoreRule
 from app.recognition_policy import SPECIAL_RECOGNITION_TYPES, MONTHLY_CATEGORY_CAP_CODES, MONTHLY_CATEGORY_CAP_EFFECTIVE_DATE
 
@@ -23,7 +24,33 @@ def resolve(db, kind, scope, code, on_date):
     return json.loads(row.policy_json) if row else None
 
 
-def category(db, kind, scope, code, on_date):
+@lru_cache(maxsize=1)
+def _effective_statement():
+    # Reuse only the SQL expression. The unique rule/date index covers
+    # the keys and lets each lookup seek to its last eligible version.
+    p = ScoringPolicy
+    day = bindparam("as_of_day")
+    keys = (select(p.kind, p.scope, p.code)
+            .where(p.effective_date <= day).distinct().subquery())
+    latest = (select(p.policy_json)
+              .where(p.kind == keys.c.kind, p.scope == keys.c.scope, p.code == keys.c.code,
+                     p.effective_date <= day)
+              .order_by(p.effective_date.desc()).limit(1).correlate(keys).scalar_subquery())
+    return select(keys.c.kind, keys.c.scope, keys.c.code, latest)
+
+
+def effective_lookup(db, day):
+    """Load one version per rule for this request's already validated date."""
+    rows = db.execute(_effective_statement(), {"as_of_day": day})
+    values = {(kind, scope, code): raw for kind, scope, code, raw in rows}
+
+    def lookup(kind, scope, code):
+        raw = values.get((kind, scope, code))
+        return json.loads(raw) if raw is not None else None
+    return lookup
+
+
+def category(db, kind, scope, code, on_date, *, lookup=None):
     from app.deduction_policy import RETIRED_CLOCK_CODES, REPEAT_CONTROLLED_DEDUCTION_CODES, DIRECT_HIDDEN_DEDUCTION_CODES, upgrade_type_codes
     if kind == 'recognition':
         special = SPECIAL_RECOGNITION_TYPES.get(code)
@@ -37,7 +64,7 @@ def category(db, kind, scope, code, on_date):
                     group=sorted(upgrade_type_codes(code)), direct=code not in DIRECT_HIDDEN_DEDUCTION_CODES,
                     manager=True, active=not code.startswith('CUSTOM_'), configured=False)
         scope = 'all'
-    value = resolve(db, kind, scope, code, on_date)
+    value = lookup(kind, scope, code) if lookup else resolve(db, kind, scope, code, on_date)
     if value:
         base.update(value, configured=True)
     if kind == "deduction" and code in RETIRED_CLOCK_CODES:
@@ -45,15 +72,16 @@ def category(db, kind, scope, code, on_date):
     return base
 
 
-def role_score(db, code, on_date, recipient_base_code):
-    value = resolve(db, 'role', 'supervisor' if recipient_base_code == 'SUPERVISOR' else 'frontline', code, on_date)
+def role_score(db, code, on_date, recipient_base_code, *, lookup=None):
+    scope = 'supervisor' if recipient_base_code == 'SUPERVISOR' else 'frontline'
+    value = lookup('role', scope, code) if lookup else resolve(db, 'role', scope, code, on_date)
     return Decimal(str(value['score'])) if value else None
 
 
-def level_score(db, level, on_date, snapshot=None):
+def level_score(db, level, on_date, snapshot=None, *, lookup=None):
     if snapshot and 'levels' in snapshot:
         return Decimal(str(snapshot['levels'][level.code]))
-    policy = resolve(db, 'level', 'all', level.code, on_date)
+    policy = lookup('level', 'all', level.code) if lookup else resolve(db, 'level', 'all', level.code, on_date)
     return Decimal(str(policy['score'])) if policy else Decimal(level.points)
 
 
@@ -239,13 +267,33 @@ def apply_credit(db, row, *, already_counted=False):
     return True
 
 
+def _revision_history(db):
+    # Keep the original json.dumps separators and quote policy_json as *text*,
+    # including its original whitespace. One ordered SQLite aggregate avoids a
+    # Python row and tuple per policy on each concurrent read. Never cache this
+    # across sessions: a writer must also see its own flushed, uncommitted edit.
+    if db.get_bind().dialect.name == 'sqlite':
+        history, invalid = db.execute(text("""
+            SELECT group_concat('[' || id || ', ' || version || ', ' ||
+                                json_quote(policy_json) || ']', ', '),
+                   max(typeof(version) != 'integer' OR typeof(policy_json) != 'text')
+            FROM (SELECT id, version, policy_json FROM scoring_policies ORDER BY id)
+        """)).one()
+        if not invalid:
+            return history or ''
+    rows = db.query(ScoringPolicy.id, ScoringPolicy.version, ScoringPolicy.policy_json)
+    return ', '.join(dump(tuple(row)) for row in rows.order_by(ScoringPolicy.id).yield_per(256))
+
+
 def revision(db):
-    items = [(r.id, r.version, r.policy_json) for r in db.query(ScoringPolicy).order_by(ScoringPolicy.id)]
+    history = _revision_history(db)
+    items = []
     items.extend((r.id, str(r.score), r.effective_date, r.active) for r in db.query(RecognitionScoreRule).order_by(RecognitionScoreRule.id))
     items.extend(('level', r.id, str(r.points), r.active) for r in db.query(DeductionLevel).order_by(DeductionLevel.id))
     for kind, model in (('recognition', RecognitionType), ('deduction', DeductionType)):
         items.extend((kind, r.id, r.code, r.name, r.active) for r in db.query(model).order_by(model.id))
-    return hashlib.sha256(dump(items).encode()).hexdigest()
+    suffix = dump(items)[1:-1]
+    return hashlib.sha256(('[' + ', '.join(filter(None, (history, suffix))) + ']').encode()).hexdigest()
 
 
 def number(value, minimum=0, integer=False):

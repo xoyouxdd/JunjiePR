@@ -172,6 +172,12 @@ def fmt(m):
     return '%02d:%02d' % ((m // 60) % 24, m % 60)
 
 
+def shift_end(start, end_time):
+    """用上班所在日期和下班钟点还原工作日分钟数，支持次日起班再跨夜。"""
+    end = (start // 1440) * 1440 + end_time
+    return end + 1440 if end <= start else end
+
+
 def _interval(match):
     sh, sm, eh, em = map(int, match.groups())
     start, end = 60 * sh + sm, 60 * eh + em

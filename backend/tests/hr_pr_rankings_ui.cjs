@@ -105,7 +105,10 @@ for(const width of [320,390,1280]){
   assert.equal(await page.locator('#prSubfilters [name=subtype_id]').inputValue(),'1');
   await page.locator('[data-pr-sort=count]').click();
   assert.equal(await page.locator('#prSubfilters [name=subtype_id]').inputValue(),'1');
-  await page.locator('#prFilter [name=keyword]').fill('本圈');await page.locator('#prFilter button.primary').click();
+  await page.locator('#prFilter [name=keyword]').fill('本圈');
+  assert(await page.locator('#prExport').isDisabled());
+  assert.equal(await page.locator('#prExport').textContent(),'请先查询再导出');
+  await page.locator('#prFilter button.primary').click();
   const qs=await submitExport();
   assert.equal(qs.get('attraction_id'),String(circleId));assert.equal(qs.get('population'),'frontline');assert.equal(qs.get('subtype_id'),'1');assert.equal(qs.get('keyword'),'本圈');assert.equal(qs.get('sort_by'),'count');
   const ownRequests=requests.slice(offset);assert(ownRequests.length>0&&ownRequests.every(url=>url.searchParams.get('attraction_id')===String(circleId)));

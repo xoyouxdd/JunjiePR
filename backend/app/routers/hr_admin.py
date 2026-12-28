@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 from app.v2_auth import V2User, current_user, require_permissions
-from app.database.connection import get_db
+from app.database.connection import get_db, read_transaction
+from app.services import scoring_policies
+from app.services.score_config_transactions import begin_edit, commit_edit
 from app.v2_models import Attraction, AuditLog, CircleTransferRequest, RecognitionRecord, RecognitionScoreRule, Role, StoredFile, SystemAlert
 from app.role_constants import RECOGNIZER_CODES
 from app.services.role_lifecycle import process_role_expirations
@@ -50,17 +52,25 @@ def hr_alerts(db: Session = Depends(get_db), user: V2User = Depends(require_perm
 
 
 @router.get("/hr/score-rules")
-def hr_score_rules(db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
+def hr_score_rules(response: Response, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
+    with read_transaction(db):
+        revision = scoring_policies.revision(db)
+        response.headers["ETag"] = f'"{revision}"'
+        response.headers["Cache-Control"] = "no-store"
+        return _role_rules(db, revision)
+
+
+def _role_rules(db, revision):
     result = []
     for role_code in RECOGNIZER_CODES:
         role = db.query(Role).filter(Role.code == role_code).one()
         rule = db.query(RecognitionScoreRule).filter_by(role_id=role.id, active=True).order_by(RecognitionScoreRule.effective_date.desc()).first()
-        result.append({"role_id": role.id, "role_code": role.code, "role_name": role.name, "score": float(rule.score) if rule else 0, "effective_date": rule.effective_date if rule else ""})
+        result.append({"role_id": role.id, "role_code": role.code, "role_name": role.name, "score": float(rule.score) if rule else 0, "effective_date": rule.effective_date if rule else "", "revision": revision})
     return sorted(result, key=lambda item: item["role_id"])
 
 
 @router.post("/hr/score-rules")
-def update_score_rule(payload: dict, request: Request, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
+def update_score_rule(payload: dict, request: Request, response: Response, db: Session = Depends(get_db), user: V2User = Depends(require_permissions("HR_MANAGE"))):
     if user.role.code != "SYSTEM_ADMIN" and not user.delegated("score_edit"):
         raise HTTPException(403, "认可角色分值是全局规则，仅最高管理员可调整")
     role = db.query(Role).filter(Role.code == str(payload.get("role_code") or "")).first()
@@ -74,7 +84,25 @@ def update_score_rule(payload: dict, request: Request, db: Session = Depends(get
         raise HTTPException(400, "分值必须是大于或等于0的有效数字")
     effective_date = str(payload.get("effective_date") or date.today().isoformat())
     parse_iso_date(effective_date, "生效日期")
+    # Older integrations can retain the original JSON shape. Never infer a
+    # version from the current DB or from another tab's most recent GET.
+    expected = payload.get("revision")
+    tags = request.headers.getlist("if-match")
+    if tags:
+        tag = tags[0].strip()
+        if len(tags) != 1 or len(tag) != 66 or tag[0] != '"' or tag[-1] != '"':
+            raise HTTPException(409, "请使用读取角色分值时返回的完整 ETag")
+        if "revision" in payload and expected != tag[1:-1]:
+            raise HTTPException(409, "角色分值版本不一致，请重新读取后核对")
+        expected = tag[1:-1]
+    if not expected:
+        raise HTTPException(409, "请先读取角色分值，保存时提交 revision 或通过 If-Match 传回 ETag")
+    user = begin_edit(db, request, expected)
     rule = db.query(RecognitionScoreRule).filter_by(role_id=role.id, effective_date=effective_date).first()
+    if rule and rule.active and rule.score == score:
+        db.rollback()
+        response.headers["ETag"] = f'"{expected}"'
+        return {"ok": True, "revision": expected}
     before = {"score": float(rule.score), "active": rule.active} if rule else None
     if rule:
         rule.score = score
@@ -83,8 +111,9 @@ def update_score_rule(payload: dict, request: Request, db: Session = Depends(get
         rule = RecognitionScoreRule(role_id=role.id, score=score, effective_date=effective_date, active=True)
         db.add(rule)
     write_audit(db, user.employee, "修改认可角色分值", "recognition_score_rule", role.id, before=before, after={"role": role.name, "score": float(score), "effective_date": effective_date}, ip_address=client_ip(request))
-    db.commit()
-    return {"ok": True}
+    saved = commit_edit(db)
+    response.headers["ETag"] = f'"{saved}"'
+    return {"ok": True, "revision": saved}
 
 
 @router.get("/admin/logs")

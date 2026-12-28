@@ -445,7 +445,10 @@ def review_as_leader(c,record_id,action='confirm'):
         record=db.get(RecognitionRecord,record_id)
         account=db.query(UserAccount).filter_by(employee_id=record.assigned_reviewer_id).one().login_account
     login(c,account)
-    return c.post(f'/api/reviews/{record_id}',json={'action':action,'note':'测试复核'})
+    view = 'history' if action == 'restore' else 'queue'
+    current = c.get('/api/reviews', params={'record_id':record_id, 'view':view}).json()['items'][0]
+    return c.post(f'/api/reviews/{record_id}', json={'action':action, 'note':'测试复核',
+                                                    'expected_revision':current['review_revision']})
 
 
 def test_batch_count_block_is_atomic_and_cannot_inject_scores(client):

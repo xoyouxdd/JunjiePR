@@ -50,11 +50,17 @@ async function main(){try{
     await page.locator('[data-f-pool=exception] [data-f-person="'+ids[0]+'"]').locator('../..').getByText(/07:16:00进异常池/).waitFor();
     assert.equal(await page.locator('[data-f-board="'+ids[0]+'"]').count(),0);
     await post({action:'break_time',pid:ids[1],remaining:5});await page.evaluate(()=>RT.load());assert.equal(await elapsed(ids[1]).count(),0);
-    // Midnight keeps elapsed minutes, not a negative clock subtraction.
+    // Keep the assessment window open through midnight, then close during a live handoff.
+    await post({action:'set_close',close:'00:30'});
     await post({action:'shift',pid:ids[2],start:'07:15',end:'01:30'});await clock({action:'set',date:'2026-10-04',time:'23:59'});
     await clock({action:'jump',minutes:0.5});await rest(ids[2]);
     await clock({action:'set',date:'2026-10-05',time:'00:00'});await clock({action:'jump',minutes:0.25});await page.evaluate(()=>RT.load());
     assert.equal(await elapsed(ids[2]).innerText(),'超时0分45秒');assert.equal(await page.evaluate(()=>RT.data.clock.date),'2026-10-04');
+    await post({action:'set_close',close:'00:00'});
+    await clock({action:'jump',minutes:2});await page.evaluate(()=>RT.load());
+    const closing=(await board()).persons.find(p=>p.pid===ids[2]);
+    assert(closing.canDepart);assert.equal(closing.task.deadlineAt,null);
+    assert.equal(await elapsed(ids[2]).count(),0);
     assert.deepEqual(errors,[]);await context.close();await browser.close();browser=null;
     console.log(engine+': red elapsed minutes/seconds, paused display, one-minute exception, rest edit, adjusted deadline, midnight and 320/390/1280px PASS');
   }

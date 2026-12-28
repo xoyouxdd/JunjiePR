@@ -23,6 +23,22 @@
       <div class="rt-rotation-totals" id="rtScreenTotals" hidden></div>
       <span class="rt-sync" id="rtSync" role="status">正在连接</span>
     </div>
+    <aside class="rt-screen-ticker" id="rtScreenTicker" aria-label="轮岗任务提醒" hidden>
+      <strong class="rt-ticker-label">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M4 9h4l10-5v16L8 15H4a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2ZM8 9v6m-3 0 2 6h3l-2-6m13-5v4"/>
+        </svg>任务提醒
+      </strong>
+      <div class="rt-ticker-window" aria-live="off" tabindex="0">
+        <div class="rt-ticker-track"></div>
+      </div>
+      <button type="button" class="ghost" aria-label="暂停滚动" title="暂停滚动">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+          <path class="rt-ticker-pause" d="M5 4h5v16H5zm9 0h5v16h-5z"/>
+          <path class="rt-ticker-play" d="M6 3v18l15-9z"/>
+        </svg>
+      </button>
+    </aside>
   </header>
   <main class="rt-main" id="rtApp"><section class="empty">正在加载…</section></main>
   <div id="rtModal"></div>
@@ -33,5 +49,6 @@
   <script src="../static/js/rotation-workflow.js?v=__STATIC_CACHE_VERSION__"></script>
   <script src="../static/js/rotation-forecast.js?v=__STATIC_CACHE_VERSION__"></script>
   <script src="../static/js/rotation-screen.js?v=__STATIC_CACHE_VERSION__"></script>
+  <script type="module" src="../static/js/language.js?v=__STATIC_CACHE_VERSION__"></script>
 </body>
 </html>

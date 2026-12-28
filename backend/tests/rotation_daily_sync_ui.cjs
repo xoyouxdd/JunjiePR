@@ -7,7 +7,7 @@ const root=path.resolve(__dirname,'../..'),future='2026-10-06',today='2026-10-04
 const planPath='/api/rotation-board/daily/'+future;
 async function ok(response){assert(response.ok(),await response.text());return response.json();}
 
-async function check(browser,base){
+async function check(browser,base,work){
   const errors=[];
   async function session(employee_no){
     const context=await browser.newContext({viewport:{width:1580,height:930}});
@@ -35,6 +35,72 @@ async function check(browser,base){
   const currentVersion=async()=> (await ok(await a.request.get(base+'/api/rotation-board/board'))).version;
   const synced=(page,rev)=>page.waitForFunction(v=>daily.data?.revision===v&&!daily.loading&&!daily.busy,rev,{timeout:10000});
   const views=[first,second];
+  // Regeneration is destructive. Cancel must send nothing, and a second
+  // manager's change while the dialog is open must invalidate the request.
+  const regenerate=async()=>{
+    const button=first.locator('[data-d=generate]');
+    if(!await button.isVisible())await first.locator('.rt-daily-settings > summary').click();
+    await button.click();
+    const dialog=first.locator('#rtModal .rt-overlay');
+    await dialog.waitFor();
+    const warning=await dialog.innerText();
+    assert(warning.includes(future)&&warning.includes('手动调整')&&warning.includes('覆盖'));
+    return dialog;
+  };
+  const generations=[];
+  first.on('request',r=>{
+    if(r.method()==='POST'&&r.url().endsWith(planPath)&&r.postDataJSON().action==='draft_generate')generations.push(r.postDataJSON());
+  });
+  const saved=await read();
+  await ok(await save(b,saved.revision,'20:05'));
+  const edited=await read();
+  await synced(first,edited.revision);
+  // An old tab without the dialog must not replace the plan, even at the current revision.
+  assert.equal((await a.request.post(base+planPath,{data:{action:'draft_generate',revision:edited.revision}})).status(),409);
+  assert.equal((await a.request.post(base+planPath,{data:{action:'draft_generate',revision:0}})).status(),409);
+  await first.setViewportSize({width:390,height:844});
+  const dialog=await regenerate();
+  assert(await dialog.locator('[data-ok]').isVisible());
+  assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await dialog.locator('[data-close]').click();
+  assert.equal(generations.length,0);
+  assert.deepEqual((await read()).draft,edited.draft);
+  await first.setViewportSize({width:1580,height:930});
+  await regenerate();
+  await ok(await save(b,edited.revision,'20:06'));
+  const concurrent=await read();
+  const staleGeneration=first.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith(planPath));
+  await dialog.locator('[data-ok]').click();
+  assert.equal((await staleGeneration).status(),409);
+  await synced(first,concurrent.revision);
+  assert.deepEqual((await read()).draft,concurrent.draft);
+  await regenerate();
+  // Even an identical workbook uploaded again has a new roster identity.
+  const upload=fields=>b.request.post(base+'/api/rotation-board/roster/upload',{multipart:{
+    file:{name:'回归班表.xlsx',mimeType:'application/octet-stream',buffer:fs.readFileSync(path.join(work,'reupload.xlsx'))},
+    scope:'day',date:future,...fields,
+  }}).then(ok);
+  const preview=await upload({preview:'true'});
+  await upload({expected_digest:preview.digest,confirm_exceptions:'true'});
+  const changed=await read();
+  assert.equal(changed.revision,concurrent.revision);
+  assert.notEqual(changed.roster.revision,concurrent.roster.revision);
+  const staleRoster=first.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith(planPath));
+  await dialog.locator('[data-ok]').click();
+  assert.equal((await staleRoster).status(),409);
+  await first.waitForFunction(v=>daily.data.roster.revision===v&&!daily.loading&&!daily.busy,changed.roster.revision);
+  assert.deepEqual((await read()).draft,concurrent.draft);
+  await regenerate();
+  const confirmed=first.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith(planPath));
+  await dialog.locator('[data-ok]').click();
+  await ok(await confirmed);
+  const fresh=await read();
+  assert(fresh.revision>concurrent.revision);
+  assert.deepEqual(generations.map(p=>p.revision),[edited.revision,concurrent.revision,changed.revision]);
+  assert.deepEqual(generations.map(p=>p.roster_revision),[edited,concurrent,changed].map(d=>d.roster.revision));
+  assert(generations.every(p=>p.confirm_regenerate===true));
+  await Promise.all(views.map(page=>synced(page,fresh.revision)));
+  if(await first.locator('.rt-daily-settings').evaluate(el=>el.open))await first.locator('.rt-daily-settings > summary').click();
   // Both runs have one close-time edit. A focused old input must not write
   // into the replacement even when the old per-row counters would coincide.
   const initial=await read();
@@ -346,7 +412,7 @@ async function check(browser,base){
   const port=socket.address().port;await new Promise(r=>socket.close(r));
   const base='http://127.0.0.1:'+port,work=fs.mkdtempSync(path.join(os.tmpdir(),'daily-sync-'));
   const server=spawn(path.join(root,'backend/.venv/Scripts/python.exe'),[path.join(__dirname,'rotation_daily_fixture.py'),work,String(port)],
-    {cwd:path.join(root,'backend'),windowsHide:true,env:{...process.env,ROTATION_FORECAST_FIXTURE:'1',ROTATION_ROLE_FIXTURE:'1'}});
+    {cwd:path.join(root,'backend'),windowsHide:true,env:{...process.env,ROTATION_FORECAST_FIXTURE:'1',ROTATION_ROLE_FIXTURE:'1',ROTATION_REUPLOAD_FIXTURE:'1'}});
   let log='';server.stdout.on('data',d=>log+=d);server.stderr.on('data',d=>log+=d);
   try{
     for(let i=0;;i++){
@@ -355,7 +421,7 @@ async function check(browser,base){
     }
     const engine=process.env.ROTATION_DAILY_ENGINE||'edge';
     const browser=await (engine==='webkit'?webkit:engine==='firefox'?firefox:chromium).launch(engine==='edge'?{channel:'msedge',headless:true}:{headless:true});
-    try{await check(browser,base);}finally{await browser.close();}
+    try{await check(browser,base,work);}finally{await browser.close();}
     console.log(engine+': live delivery, quiet draft sync, two managers, conflict, delayed read, retry and opening passed');
   }finally{server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -118,6 +118,7 @@ def pr_ranking_payload(
         raise HTTPException(400, "排名人群无效")
     start = parse_iso_date(start_value, "开始日期")
     end = parse_iso_date(end_value, "结束日期")
+    start_value, end_value = start.isoformat(), end.isoformat()
     if start > end:
         raise HTTPException(400, "开始日期不能晚于结束日期")
     if end > date.today():

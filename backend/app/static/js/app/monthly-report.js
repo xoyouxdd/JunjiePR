@@ -3,14 +3,13 @@ import { beginViewRequest, registerPageCleanup } from './context.js';
 import { queueExport } from './export-tasks.js';
 import { esc, monthNow } from './format.js';
 import { readReportDraft, readReportRecovery, removeReportDraft, saveReportDraft, saveReportRecovery, watchReportRecovery } from './hr-report-drafts.js';
-import { app, has, state } from './state.js';
+import { app, canMakeHrReport, state } from './state.js';
 import { clearFormEdits } from './submission.js';
 import { toast } from './toast.js';
 
 const endpoint = '/api/hr-monthly-reports';
 const byteLimit = 5 * 1024 * 1024;
 const allowedPhotos = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const reportRoles = new Set(['GSM', 'AM', 'OM', 'SYSTEM_ADMIN', 'ADMIN']);
 const dateWindow = [3, 6, 9, 12];
 const metric = (value, suffix = '') => value == null ? '—' : `${value}${suffix}`;
 const fingerprints = new WeakMap();
@@ -29,8 +28,12 @@ async function photoFingerprint(file) {
 
 function table(headers, rows) {
   if (!rows.length) return '<p class="field-hint">暂无数据</p>';
+  const literal = headers.map(h => ['员工','工号','小组','签卡人','提名依据','景点圈'].includes(h));
   return `<div class="table-wrap"><table><thead><tr>${headers.map(h => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${
-    rows.map(row => `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')
+    rows.map(row => `<tr>${row.map((cell,i) => {
+      const generated = (headers[i]==='景点圈' && cell==='范围合计') || (headers[i]==='提名依据' && cell==='排名推荐，由制作者确认');
+      return `<td${literal[i] && !generated ? ' translate="no"' : ''}>${esc(cell)}</td>`;
+    }).join('')}</tr>`).join('')
   }</tbody></table></div>`;
 }
 
@@ -66,7 +69,7 @@ function rankingContent(rankings) {
   const fields = row => [row.rank,row.employee_name,row.employee_no,row.recognition_score,row.deduction_score,row.attendance_score,row.total_score];
   return rankings.filter(r => r.rows.length).map(r => reportDetails(`${r.attraction_name} · ${r.category} PR排名（${r.rows.length}人）`,
     `<div class="hr-rank-desktop">${table(['排名','员工','工号','加分','实际扣分','全勤','综合分'],r.rows.map(fields))}</div>
-     <div class="hr-rank-mobile">${r.rows.map(e => `<details><summary><span>${esc(e.rank)}</span><strong>${esc(e.employee_name)}</strong><b>${esc(e.total_score)} 分</b></summary>
+     <div class="hr-rank-mobile">${r.rows.map(e => `<details><summary><span>${esc(e.rank)}</span><strong translate="no">${esc(e.employee_name)}</strong><b>${esc(e.total_score)} 分</b></summary>
        <dl><div><dt>工号</dt><dd>${esc(e.employee_no)}</dd></div><div><dt>加分</dt><dd>${esc(e.recognition_score)}</dd></div><div><dt>实际扣分</dt><dd>${esc(e.deduction_score)}</dd></div><div><dt>全勤</dt><dd>${esc(e.attendance_score)}</dd></div></dl></details>`).join('')}</div>`
   )).join('');
 }
@@ -82,7 +85,7 @@ function nominationContent(data, selected, showMore) {
     const chosen = selected.has(id);
     const additional = !recommended.has(id);
     return `<div class="hr-nomination"><label><input type="checkbox" data-report-excellent="${esc(id)}" ${chosen?'checked':''}>
-      <span><strong>${esc(row.employee_name)}</strong> · ${esc(row.employee_no)} · ${esc(row.attraction_name)} · ${esc(row.category)} · ${esc(row.total_score)} 分</span></label>
+      <span><strong translate="no">${esc(row.employee_name)}</strong> · <span translate="no">${esc(row.employee_no)} · ${esc(row.attraction_name)}</span> · ${esc(row.category)} · ${esc(row.total_score)} 分</span></label>
       <label data-reason-label="${esc(id)}" ${chosen?'':'hidden'}>${additional?'补充提名依据（必填）':'提名依据（选填）'}
         <input data-report-reason="${esc(id)}" maxlength="120" ${additional?'data-required-reason':''} value="${esc(selected.get(id)||'')}"></label></div>`;
   }).join('');
@@ -137,15 +140,19 @@ function reportView(options) {
   <section class="panel" data-hr-detail><details id="hrReportData"><summary>核对源数据</summary><div id="hrReportPreview" aria-live="polite"></div></details></section></div>`;
 }
 
-function pageContent(page, files, imageUrls) {
+function pageContent(page, files, imageUrls, config) {
   if (page.layout?.startsWith('brief-')) {
+    const manual = page.layout === 'brief-actions' && config.meeting_notes?.trim();
     const hero = page.value ? `<div class="hr-brief-hero"><strong>${esc(page.value)}</strong><p>${esc(page.caption)}</p></div>` : '';
     return `<article class="hr-slide hr-brief-slide" data-layout="${esc(page.layout)}"><header><h4>${esc(page.title)}</h4>${page.subtitle?`<p>${esc(page.subtitle)}</p>`:''}</header>
-      ${page.scope?`<p class="hr-brief-scope">${esc(page.scope)}</p>`:''}
-      ${page.rows?`<div class="hr-brief-body">${hero}<div class="hr-brief-rows">${page.rows.map(row => `<div class="hr-brief-row">${row.map((cell,index) => index===1?`<strong>${esc(cell)}</strong>`:`<span>${esc(cell)}</span>`).join('')}</div>`).join('')}</div></div>`:''}
+      ${page.scope?`<p class="hr-brief-scope"${config.attraction_id ? ' translate="no"' : ''}>${esc(page.scope)}</p>`:''}
+      ${page.rows?`<div class="hr-brief-body">${hero}<div class="hr-brief-rows"${manual ? ' translate="no"' : ''}>${page.rows.map(row => `<div class="hr-brief-row">${row.map((cell,index) => index===1?`<strong>${esc(cell)}</strong>`:`<span>${esc(cell)}</span>`).join('')}</div>`).join('')}</div></div>`:''}
       ${page.context?`<p class="hr-slide-context">${esc(page.context)}</p>`:''}</article>`;
   }
   const texts = Object.entries(page.text).filter(([key, value]) => value && key !== 'section');
+  const literalText = key => key === 'body' || /^(?:excellent-(?:name|scope)|group-name)-/.test(key)
+    || (key === 'photo-side' && config.photo_caption?.trim())
+    || (['scope','closing-scope'].includes(key) && config.attraction_id);
   const photoUrls = page.photos.map(number => {
     if (!files[number]) return '';
     const url = URL.createObjectURL(files[number]);
@@ -157,10 +164,10 @@ function pageContent(page, files, imageUrls) {
     label, ...chart.series.map(([, values]) => metric(values[index], chart.percent ? '%' : ''))
   ])) : '';
   return `<article class="hr-slide" aria-label="${esc(page.title)}"><header><h4>${esc(page.title)}</h4>${page.subtitle?`<p>${esc(page.subtitle)}</p>`:''}</header>
-    ${texts.length?`<div class="hr-slide-copy">${texts.map(([,text]) => `<p>${esc(text)}</p>`).join('')}</div>`:''}
+    ${texts.length?`<div class="hr-slide-copy">${texts.map(([key,text]) => `<p${literalText(key) ? ' translate="no"' : ''}>${esc(text)}</p>`).join('')}</div>`:''}
     ${page.table?table(page.table.headers,page.table.rows):''}${chartTable}
     ${photoUrls.length?`<div class="hr-slide-photos">${photoUrls.map(url => `<img src="${esc(url)}" alt="所选活动照片">`).join('')}</div>`:''}
-    ${page.context?`<p class="hr-slide-context">${esc(page.context)}</p>`:''}</article>`;
+    ${page.context?`<p class="hr-slide-context"${page.layout.startsWith('photo') ? ' translate="no"' : ''}>${esc(page.context)}</p>`:''}</article>`;
 }
 
 async function photoError(file) {
@@ -175,16 +182,16 @@ async function photoError(file) {
   }
 }
 
-async function renderHrMonthlyReport() {
+async function renderHrMonthlyReport(firstRead) {
   const recovery = state.hrReportRecovery;
   state.hrReportRecovery = null;
-  if (!has('HR_MONTHLY_REPORT') || !reportRoles.has(state.me.role_code)) {
+  if (!canMakeHrReport()) {
     app.innerHTML = '<section class="panel"><div class="error">无HR月报制作权限</div></section>';
     return;
   }
   const request = beginViewRequest();
   const account = state.me.id;
-  const options = await api(`${endpoint}/options`);
+  const options = await (firstRead ?? api(`${endpoint}/options`));
   if (!request.write(reportView(options))) return;
   const get = id => document.getElementById(id);
   const form = get('hrReportFilter');
@@ -333,7 +340,7 @@ async function renderHrMonthlyReport() {
       <label><span>共 ${pages.length} 页</span><select id="hrReportSlide" aria-label="选择预览页">${pages.map((p,index) => `<option value="${index}" ${planPage===index?'selected':''}>${index+1}. ${esc(p.title)}</option>`).join('')}</select></label>
       <button type="button" class="secondary" data-slide-step="1" ${planPage===pages.length-1?'disabled':''}>下一页</button></div>
       ${skipped.length?`<details class="hr-skipped"><summary>已跳过 ${skipped.length} 个章节</summary><ul>${skipped.map(item => `<li>${esc(item.name)} · ${esc(item.reason)}</li>`).join('')}</ul></details>`:''}
-      <div class="hr-slide-frame" data-theme="${esc(draft.template)}">${pageContent(page,currentPlan.files,imageUrls)}</div>`;
+      <div class="hr-slide-frame" data-theme="${esc(draft.template)}">${pageContent(page,currentPlan.files,imageUrls,currentPlan.config)}</div>`;
     get('hrReportSlide').onchange = event => {
       planPage = Number(event.target.value);
       showPlan();

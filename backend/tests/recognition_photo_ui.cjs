@@ -61,6 +61,10 @@ const root=path.resolve(__dirname,'../..'),sleep=ms=>new Promise(r=>setTimeout(r
       // Later engines meet same-day duplicates: confirm the existing business dialog.
       const confirmed=async()=>{for(let n=0;n<50;n++){const button=page.getByRole('button',{name:'确认是独立表现，继续登记'});if(await button.isVisible())await button.click();if(await preview.isHidden())return;await sleep(100);}};
       await confirmed();const out=await (await response).json(),records=out.records||[out.record];assert.equal(records.length,account==='CMTEST01'?2:1);
+      if(!batch){
+        await page.locator('.performance-feedback-continue').waitFor();
+        assert.equal(await page.locator('#toast.show.error').count(),0,'Successful retry must clear the previous submission error');
+      }
       for(const row of records){assert(row.has_image);const receipts=await ctx.request.get(base+'/__fixture/receipt/'+row.id).then(r=>r.json());assert.equal(receipts.length,1);assert.equal(receipts[0].sha256,hash(blue));assert.notEqual(receipts[0].sha256,hash(red));assert.equal(receipts[0].name,'重新选择（最终）.png');}
       assert(await preview.isHidden());assert.deepEqual(errors,[]);console.log(engine+' '+account+': preview/delete/reselect, missing-file retry, exact backend bytes passed');await ctx.close();
     }

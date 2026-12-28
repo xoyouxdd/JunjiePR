@@ -19,7 +19,7 @@ async function main(){try{
     const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
     assert((await context.request.post(base+'/api/login',{data:{employee_no:'GSMTEST01',password:'daily-fixture-2026'}})).ok());
     assert((await context.request.post(base+'/__fixture/rotation-clock',{data:{action:'set',date:'2026-10-05',time:'03:30'}})).ok());
-    if(engine!=='edge'){assert((await context.request.post(base+'/__fixture/rotation-draft',{data:{date:'2026-10-06'}})).ok());const fresh=await context.request.get(base+'/api/rotation-board/daily/2026-10-06').then(r=>r.json());assert((await context.request.post(base+'/api/rotation-board/daily/2026-10-06',{data:{action:'draft_generate',revision:fresh.revision}})).ok());}
+    if(engine!=='edge'){assert((await context.request.post(base+'/__fixture/rotation-draft',{data:{date:'2026-10-06'}})).ok());const fresh=await context.request.get(base+'/api/rotation-board/daily/2026-10-06').then(r=>r.json());assert((await context.request.post(base+'/api/rotation-board/daily/2026-10-06',{data:{action:'draft_generate',revision:fresh.revision,confirm_regenerate:true,roster_revision:fresh.roster.revision}})).ok());}
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(base+'/rotation-board');await page.locator('[data-tab=draft]').click();
     await page.locator('[data-daily-date]').selectOption('2026-10-06');

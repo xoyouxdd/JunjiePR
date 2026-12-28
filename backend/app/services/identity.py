@@ -11,8 +11,8 @@ from decimal import Decimal
 from app.services.employment import employment_history, previously_employed_on
 
 from fastapi import HTTPException
-from sqlalchemy import case, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import bindparam, case, func, or_, select
+from sqlalchemy.orm import Session, joinedload
 
 from app.role_constants import (
     FRONTLINE_CODES, LEADER_CODES, RECOGNIZER_CODES, RECOGNIZER_CIRCLE_ORDER,
@@ -35,18 +35,30 @@ def scoring_category(role: Role | None) -> str | None:
     return SCORING_CATEGORY_BY_CODE.get(role.code) if role else None
 
 
-def duties_at(db: Session, employee_id: int, on_date: str | date | None = None) -> list[Role]:
-    value = _date_value(on_date)
-    rows = (
-        db.query(EmployeeActingDuty)
-        .filter(
-            EmployeeActingDuty.employee_id == employee_id,
-            EmployeeActingDuty.status != "cancelled",
-            EmployeeActingDuty.starts_on <= value,
-            or_(EmployeeActingDuty.ends_on.is_(None), EmployeeActingDuty.ends_on >= value),
-        )
-        .all()
+# Only the statement is reused. Every read still binds its own employee
+# and effective date and resolves the role in the caller's transaction.
+def _effective_roles(model):
+    day = bindparam("effective_day")
+    return (
+        select(model).options(joinedload(model.role))
+        .where(model.employee_id == bindparam("person_id"), model.status != "cancelled",
+               model.starts_on <= day, or_(model.ends_on.is_(None), model.ends_on >= day))
     )
+
+
+_DUTIES = _effective_roles(EmployeeActingDuty)
+_PRIMARY = _effective_roles(EmployeeRoleAssignment).order_by(
+    EmployeeRoleAssignment.starts_on.desc(), EmployeeRoleAssignment.id.desc()
+).limit(1)
+_PERMISSIONS = (
+    select(Permission.code)
+    .join(RolePermission, RolePermission.permission_id == Permission.id)
+    .where(RolePermission.role_id == bindparam("requested_role"))
+)
+
+
+def duties_at(db: Session, employee_id: int, on_date: str | date | None = None) -> list[Role]:
+    rows = db.scalars(_DUTIES, {"person_id": employee_id, "effective_day": _date_value(on_date)})
     return sorted({row.role for row in rows}, key=lambda role: (-role.rank, role.code))
 
 
@@ -139,16 +151,30 @@ def acting_period_notes(db: Session, employee_ids: list[int] | set[int], start: 
 
 def acting_duty_summary(db: Session, employee_id: int, month: str) -> tuple[str | None, int]:
     """The month's main duty code and its number of acting days."""
+    return acting_duty_summaries(db, [employee_id], month).get(employee_id, (None, 0))
+
+
+def acting_duty_summaries(db: Session, employee_ids: list[int], month: str) -> dict[int, tuple[str, int]]:
+    """Group in the same start/id order as acting_duty_periods, including ties."""
+    if not employee_ids:
+        return {}
     year, month_number = map(int, month.split("-"))
     first = f"{month}-01"
-    last = f"{year:04d}-{month_number:02d}-{monthrange(year, month_number)[1]:02d}"
-    days_by_code: dict[str, int] = {}
-    for code, _name, start, end in acting_duty_periods(db, employee_id, first, last):
-        days_by_code[code] = days_by_code.get(code, 0) + (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
-    if not days_by_code:
-        return None, 0
-    code = max(days_by_code, key=lambda key: days_by_code[key])
-    return code, min(sum(days_by_code.values()), int(last[-2:]))
+    days = monthrange(year, month_number)[1]
+    last = f"{year:04d}-{month_number:02d}-{days:02d}"
+    duty = EmployeeActingDuty
+    rows = (db.query(duty.employee_id, Role.code, duty.starts_on, duty.ends_on)
+            .join(Role, Role.id == duty.role_id)
+            .filter(duty.employee_id.in_(employee_ids), duty.status != "cancelled",
+                    duty.starts_on <= last, or_(duty.ends_on.is_(None), duty.ends_on >= first))
+            .order_by(duty.employee_id, duty.starts_on, duty.id))
+    totals: dict[int, dict[str, int]] = {}
+    for employee_id, code, start, end in rows:
+        by_code = totals.setdefault(employee_id, {})
+        span = date.fromisoformat(min(end or last, last)) - date.fromisoformat(max(start, first))
+        by_code[code] = by_code.get(code, 0) + span.days + 1
+    return {key: (max(counts, key=counts.get), min(sum(counts.values()), days))
+            for key, counts in totals.items()}
 
 
 def duty_code_at(db: Session, employee_id: int, on_date: str | date | None = None) -> str | None:
@@ -198,18 +224,7 @@ def identity_label(db: Session, employee_id: int, on_date: str | date | None = N
 def primary_role_assignment_at(
     db: Session, employee_id: int, on_date: str | date | None = None,
 ) -> EmployeeRoleAssignment | None:
-    value = _date_value(on_date)
-    return (
-        db.query(EmployeeRoleAssignment)
-        .filter(
-            EmployeeRoleAssignment.employee_id == employee_id,
-            EmployeeRoleAssignment.status != "cancelled",
-            EmployeeRoleAssignment.starts_on <= value,
-            or_(EmployeeRoleAssignment.ends_on.is_(None), EmployeeRoleAssignment.ends_on >= value),
-        )
-        .order_by(EmployeeRoleAssignment.starts_on.desc(), EmployeeRoleAssignment.id.desc())
-        .first()
-    )
+    return db.scalar(_PRIMARY, {"person_id": employee_id, "effective_day": _date_value(on_date)})
 
 
 def base_role_at(db: Session, employee_id: int, on_date: str | date | None = None) -> Role | None:
@@ -274,15 +289,7 @@ def base_roles_at(db: Session, employee_ids: list[int] | set[int], on_date: str 
 
 
 def role_permissions(db: Session, role_id: int) -> set[str]:
-    return {
-        code
-        for (code,) in (
-            db.query(Permission.code)
-            .join(RolePermission, RolePermission.permission_id == Permission.id)
-            .filter(RolePermission.role_id == role_id)
-            .all()
-        )
-    }
+    return set(db.scalars(_PERMISSIONS, {"requested_role": role_id}))
 
 
 def active_frontline_employees(db: Session) -> list[Employee]:
@@ -447,11 +454,14 @@ def recognition_score_for_role(db: Session, role_id: int, on_date: str, recipien
             .order_by(RecognitionScoreRule.effective_date.asc())
             .first()
         )
+    return recognition_rule_score(rule, db.get(Role, role_id).code, recipient_base_code)
+
+
+def recognition_rule_score(rule, role_code: str, recipient_base_code: str | None) -> Decimal:
     if not rule:
         raise HTTPException(400, "该认可人角色尚未配置分值")
     score = Decimal(str(rule.score)).quantize(SCORE_UNIT)
-    role = db.get(Role, role_id)
-    return recipient_recognition_score(score, role.code, recipient_base_code)
+    return recipient_recognition_score(score, role_code, recipient_base_code)
 
 
 def employee_active_on(employee: Employee, on_date: str) -> bool:

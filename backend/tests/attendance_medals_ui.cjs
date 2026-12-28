@@ -4,6 +4,7 @@ const {chromium,webkit}=require('./support/browser-runtime.cjs');
 const root=path.resolve(__dirname,'../app/static');
 const out=path.resolve(__dirname,'../../output/attendance-medals-local');fs.mkdirSync(out,{recursive:true});
 let unknownCode=false,classified=false,classifications=0;
+let holdMonth=null;
 let published=0,confirmed=0,imported=0,role='HR_CIRCLE',status='待确认发放',ready=true;
 const rows=[{employee_id:10,employee_no:'1700010',name:'张三 <b>员工</b>',status:'拟发放',reason:'符合资格',first_month:'2026-11',leaves:[]},
  {employee_id:11,employee_no:'1700011',name:'李四',status:'未获得',reason:'当月存在有效请假记录',first_month:'2026-11',leaves:[{date:'2027-01-02',leave_type:'事假',hours:'1'}]}];
@@ -35,6 +36,7 @@ const server=http.createServer(async(req,res)=>{
  if(route==='/api/attendance-medals/manage'&&url.searchParams.get('trial_view')==='true'){
   return res.end(JSON.stringify({circles:[{id:1,name:'热力追踪'}],items:[{attraction_id:1,status:month==='2026-11'?'已发放':'待月结',rows:month==='2026-11'?[{name:'试行获奖员工',employee_no:'1700010'}]:[]}]}));
  }
+ if(route==='/api/attendance-medals/manage'&&month===holdMonth?.month)await holdMonth.gate;
  if(route==='/api/attendance-medals/manage')return res.end(JSON.stringify({month,can_import:role==='SYSTEM_ADMIN',highest:role==='SYSTEM_ADMIN',revision:1,data_ready:ready,unassigned_count:0,
   batch:role==='SYSTEM_ADMIN'?{filename:'全员.xls',imported_by:'统一导入员',imported_at:'2027-02-01',leaves:1,issues:unknownCode?[{code_type:classified?'classification_changed':'unclassified',leave_type:'SL',reason:'请核实代码后重新替换导入'}]:[],ignored_codes:['正常工作','调休']}:null,
   wage_codes:classified?[{code:'SL',kind:'leave',revision:1}]:[],circles:[{id:1,name:'热力追踪'}],items:[{month,attraction_id:1,trial:month<'2027-01',revision:1,fingerprint:'v1',status:ready?status:'待数据就绪',can_publish:ready&&status!=='已发放',month_ended:true,rows,issues:unknownCode?[role==='SYSTEM_ADMIN'?{row:8,source_name:'敏感姓名',source_no:'1999999',reason:'需核实来源'}:{redacted:true,reason:'存在归属未明确的数据，请联系统一导入管理员处理'}]:[],changes:role==='SYSTEM_ADMIN'&&month<'2027-01'?trialChanges:[{name:'张三 <b>员工</b>',action:'补发',reason:'无请假'}],rule:'依据请假数据，不绑定加分'}]}));
@@ -80,13 +82,27 @@ const server=http.createServer(async(req,res)=>{
    await page.waitForFunction(()=>!document.querySelector('[data-medal-month]').disabled);assert.equal(classifications,1);
    role='HR_CIRCLE';await page.evaluate(()=>setRole('HR_CIRCLE'));await page.getByText('存在归属未明确的数据',{exact:false}).waitFor();
    assert(!((await page.locator('#app').textContent()).includes('敏感姓名')));assert(!((await page.locator('#app').textContent()).includes('undefined')));
-   await page.locator('[data-medal-month]').fill('2026-11');await page.locator('[data-medal-month]').dispatchEvent('change');await page.getByText('管理端试用月份：',{exact:false}).waitFor();
+   const picker=page.locator('[data-medal-month]');
+   await picker.fill('2026-11');await picker.blur();await page.getByText('管理端试用月份：',{exact:false}).waitFor();
    assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1));
    role='SYSTEM_ADMIN';unknownCode=false;ready=true;status='待调整';
    await page.evaluate(()=>setRole('SYSTEM_ADMIN'));
    for(const month of ['2026-11','2026-12']){
-    await page.locator('[data-medal-month]').fill(month);
-    await page.locator('[data-medal-month]').dispatchEvent('change');
+    const matchesMonth=request=>request.url().endsWith('/api/attendance-medals/manage?month='+month);
+    const requests=[];
+    const record=request=>{if(matchesMonth(request))requests.push(request);};
+    page.on('request',record);
+    let release;
+    if(month==='2026-12')holdMonth={month,gate:new Promise(resolve=>{release=resolve;})};
+    try{
+     const started=page.waitForRequest(matchesMonth);
+     await picker.fill(month);await picker.blur();await started;
+     if(holdMonth){
+      assert.equal(await page.locator('[data-medal-body] button,[data-medal-body] form').count(),0,'no previous-month actions during loading');
+     }
+    }finally{release?.();holdMonth=null;}
+    // Both trial months have the same rows. Wait for the requested month's preview.
+    await page.locator(`.medal-design-preview[data-medal-art-month="${month.slice(-2)}"]`).waitFor();
     for(const row of trialChanges){
      await page.getByText(`${row.name} · ${row.employee_no} · ${row.action} · ${row.reason}`,{exact:true}).waitFor({state:'attached'});
     }
@@ -95,6 +111,8 @@ const server=http.createServer(async(req,res)=>{
     await modal.locator('[data-modal-input]').fill('核对跨圈撤回');
     await modal.locator('[data-modal-confirm]').click();
     await modal.getByText(`热力追踪 · ${month}`,{exact:true}).waitFor();
+    page.off('request',record);
+    assert.equal(requests.length,1,'only one load before confirming the selected month');
     await modal.getByText('待撤回名单',{exact:true}).waitFor();
     await modal.getByText('待移入名单',{exact:true}).waitFor();
     await modal.getByText('待移出名单',{exact:true}).waitFor();

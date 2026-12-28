@@ -23,7 +23,8 @@ from app.video_models import LearningVideo, VideoCircle, VideoAudiencePolicy, Vi
 from app.services.video_access import (scope_ids, upload_scope_ids, can_upload, can_manage, require_manage, require_upload_targets, video_targets, senior,
                                        require_view, audit, NOTICE_TEXT, NOTICE_VERSION, audience_options, validate_audience,
                                        audience_circles, policy_data, recipient_condition, administrator, can_edit_audience, AUDIENCE_LABELS,
-                                       publisher_circle, publish_block_reason, can_delete)
+                                       publisher_circle, publish_block_reason, can_delete,
+                                       active_circles, policy_values, policy_block_reason)
 from app import video_media as media
 from app.video_worker import enqueue
 from app.services.video_playback_slots import PlaybackSlots
@@ -153,30 +154,60 @@ def engagement_summary(db, video_ids, employee_id):
 EMPTY_ENGAGEMENT = {"like_count": 0, "save_count": 0, "liked": False, "saved": False}
 
 
-def payload(db, row, user, engagement):
-    progress = db.query(VideoProgress).filter_by(video_id=row.id, employee_id=user.id).first()
-    cover_job = db.query(VideoJob).filter_by(key=f'cover:{row.id}').first()
-    owner = db.get(Employee, row.owner_id)
-    targets = video_targets(db, row)
-    circles = db.query(Attraction).filter(Attraction.id.in_(targets)).order_by(Attraction.id).all()
-    audience = policy_data(db,row)
-    reason=publish_block_reason(db,user,row) if can_manage(db,user,row) else ''
-    editor_local=publisher_circle(db,user,row) if can_edit_audience(db,user,row) else None
-    editor_circle=db.get(Attraction,editor_local) if editor_local else None
+class VideoPage:
+    """Only the already authorized rows, for a single response."""
+
+    def __init__(self, db, user, rows, active):
+        self.active = active
+        ids = [row.id for row in rows]
+        self.progress = {p.video_id: p for p in db.query(VideoProgress).filter(
+            VideoProgress.employee_id == user.id, VideoProgress.video_id.in_(ids))}
+        self.jobs = {j.key: j for j in db.query(VideoJob).filter(
+            VideoJob.key.in_([f'cover:{key}' for key in ids]))}
+        self.owners = {e.id: e for e in db.query(Employee).filter(
+            Employee.id.in_({row.owner_id for row in rows}))}
+        self.targets = {}
+        for link in db.query(VideoCircle).filter(VideoCircle.video_id.in_(ids)):
+            self.targets.setdefault(link.video_id, set()).add(link.attraction_id)
+        self.policies = {p.video_id: p for p in db.query(VideoAudiencePolicy).filter(
+            VideoAudiencePolicy.video_id.in_(ids))}
+        circles = {row.attraction_id for row in rows}
+        circles.update(p.local_attraction_id for p in self.policies.values())
+        circles.update(id for group in self.targets.values() for id in group)
+        circles.update(e.attraction_id for e in self.owners.values())
+        circles.add(user.employee.attraction_id)
+        self.circles = {c.id: c for c in db.query(Attraction).filter(Attraction.id.in_(circles))}
+
+
+def payload(db, row, user, engagement, page=None):
+    if page is None:
+        page = VideoPage(db, user, [row], active_circles(db))
+    progress = page.progress.get(row.id)
+    cover_job = page.jobs.get(f'cover:{row.id}')
+    owner = page.owners.get(row.owner_id)
+    targets = page.targets.get(row.id) or {row.attraction_id}
+    circles = [page.circles[key] for key in sorted(targets) if key in page.circles]
+    policy = page.policies.get(row.id)
+    audience = policy_values(row, policy, page.circles.get)
+    manage = can_manage(db, user, row, active=page.active)
+    edit = can_edit_audience(db, user, row, active=page.active)
+    local = publisher_circle(db, user, row, owners=page.owners) if manage or edit else None
+    reason = policy_block_reason(db, user, audience if policy else None, local, active=page.active) if manage else ''
+    editor_circle = page.circles.get(local)
     return {"id": row.id, "title": row.title, "cover_title": row.cover_title, "description": row.description,
             "attraction_id": row.attraction_id, "attraction_ids": sorted(targets),
             "attraction_name": '、'.join(c.name for c in circles),
             "target_circles": [{"id": c.id, "name": c.name} for c in circles],
             "audience": audience, "audience_label": '、'.join(AUDIENCE_LABELS[c]+('（'+audience['local_circle_name']+'）' if c.startswith('local_') else '') for c in audience['codes']),
-            "audience_editor": {"audience_options":audience_options(db,user,editor_local),"local_circle_name":editor_circle.name if editor_circle else ''} if can_edit_audience(db,user,row) else None,
-            "can_edit_audience": can_edit_audience(db,user,row),
+            "audience_editor": {"audience_options":audience_options(db,user,local,active=page.active),"local_circle_name":editor_circle.name if editor_circle else ''} if edit else None,
+            "can_edit_audience": edit,
             "owner_name": owner.name if owner else "", "version": row.version, "status": row.status, "replaces_id": row.replaces_id,
             "original_bytes": row.original_bytes, "duration": row.duration, "profiles": json.loads(row.profiles),
             "error": row.error, "position": progress.position if progress else 0,
             "engagement": engagement,
-            "can_publish": can_manage(db, user, row) and not reason, "publish_block_reason":reason,
-            "can_replace": can_manage(db,user,row) and row.status=='published', "can_delete":can_delete(user,row),
-            "cover_second": row.cover_second, "can_manage": can_manage(db, user, row),
+            "can_publish": manage and not reason, "publish_block_reason":reason,
+            "can_replace": manage and row.status=='published', "can_delete":can_delete(user,row),
+            "cover_second": row.cover_second, "can_manage": manage,
             "cover_status": cover_job.status if cover_job else 'ready', "cover_error": cover_job.error if cover_job else '',
             "cover_url": f"/api/video-learning/videos/{row.id}/cover" if (media.video_dir(row.id)/"cover.jpg").is_file() else "",
             "published_at": row.published_at.isoformat() if row.published_at else "",
@@ -184,24 +215,32 @@ def payload(db, row, user, engagement):
 
 
 @router.get("/options")
-def options(db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    ids = scope_ids(db, user)
-    upload_ids = upload_scope_ids(db, user)
+def options(db: Session = Depends(get_db), user: V2User = Depends(current_user), initial: bool = False):
+    active = active_circles(db)
+    ids = scope_ids(db, user, active=active)
+    upload_ids = upload_scope_ids(db, user, active=active)
     local_circle = db.get(Attraction,user.employee.attraction_id) if user.employee.attraction_id else None
-    return {"circles": [{"id": r.id, "name": r.name} for r in db.query(Attraction).filter(Attraction.id.in_(ids)).order_by(Attraction.id)],
+    result = {"circles": [{"id": r.id, "name": r.name} for r in db.query(Attraction).filter(Attraction.id.in_(ids)).order_by(Attraction.id)],
             "upload_circles": [{"id": r.id, "name": r.name} for r in db.query(Attraction).filter(Attraction.id.in_(upload_ids)).order_by(Attraction.id)],
             "can_upload": bool(upload_ids), "can_manage_history":db.query(LearningVideo.id).filter(LearningVideo.owner_id==user.id,LearningVideo.status!='deleted').first() is not None, "can_select_multiple": senior(user), "tools_ready": media.tools_ready(),
-            "audience_options": audience_options(db,user),
+            "audience_options": audience_options(db,user,active=active),
             "local_circle_name": local_circle.name if local_circle else '',
             "engagement_enabled": True,
             "notice_version": NOTICE_VERSION, "notice": NOTICE_TEXT,
             "max_bytes": media.MAX_BYTES, "max_seconds": media.MAX_SECONDS, "chunk_bytes": media.CHUNK_BYTES}
+    if initial:
+        result["initial_page"] = _library(db, user, active)
+    return result
 
 
 @router.get("/videos")
 def listing(attraction_id: int | None = None, keyword: str = "", mine: bool = False, continued: bool = False,
             saved: bool = False, offset: int = 0, db: Session = Depends(get_db), user: V2User = Depends(current_user)):
-    ids = scope_ids(db, user)
+    return _library(db, user, active_circles(db), attraction_id, keyword, mine, continued, saved, offset)
+
+
+def _library(db, user, active, attraction_id=None, keyword="", mine=False, continued=False, saved=False, offset=0):
+    ids = scope_ids(db, user, active=active)
     if attraction_id is not None:
         if attraction_id not in ids:
             raise HTTPException(403, "没有查看该景点的权限")
@@ -219,7 +258,7 @@ def listing(attraction_id: int | None = None, keyword: str = "", mine: bool = Fa
     else:
         query = query.filter(LearningVideo.status == "published")
         if not administrator(user):
-            query = query.filter(or_(recipient_condition(db,user), (LearningVideo.owner_id == user.id) if can_upload(db,user) else False))
+            query = query.filter(or_(recipient_condition(db,user,active=active), (LearningVideo.owner_id == user.id) if can_upload(db,user,active=active) else False))
     if keyword.strip():
         query = query.filter(LearningVideo.title.contains(keyword.strip()[:120], autoescape=True))
     if saved:
@@ -233,7 +272,8 @@ def listing(attraction_id: int | None = None, keyword: str = "", mine: bool = Fa
     total = query.count(); offset = max(0, offset)
     rows = query.offset(offset).limit(24).all()
     summaries = engagement_summary(db, [row.id for row in rows if row.status == "published"], user.id)
-    return {"items": [payload(db, row, user, summaries.get(row.id, EMPTY_ENGAGEMENT)) for row in rows],
+    page = VideoPage(db, user, rows, active) if rows else None
+    return {"items": [payload(db, row, user, summaries.get(row.id, EMPTY_ENGAGEMENT), page) for row in rows],
             "total": total, "next_offset": offset+len(rows) if offset+len(rows)<total else None,
             "engagement_enabled": True}
 

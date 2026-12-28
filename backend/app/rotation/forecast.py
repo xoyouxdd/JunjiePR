@@ -59,6 +59,8 @@ from app.rotation.policies import (
     LEGACY_BOARDING_TIMEOUT_MINUTES,
     SEVEN_SHIFT,
     RELIEF_SHIFT,
+    after_park_close,
+    park_close_minute,
     MORNING_REST_END,
     EARLY_PENDING_SHIFTS,
     PRIORITY,
@@ -140,7 +142,7 @@ def available_for_opening_batch(eng, person, now):
     return checked_in(person) and (absence is None or absence['start'] > RELIEF_SHIFT)
 
 
-def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=None):
+def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=None, skip_targets=()):
     """Choose unseated 07:15 staff for targets expected to need relief."""
     from app.rotation import daily as D
     from app.rotation.engine import _m
@@ -148,6 +150,8 @@ def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=Non
     if planned:
         targets = []
         for key, pid in D.push7_target_slots(eng.d).items():
+            if pid in skip_targets:
+                continue
             line, _, post = eng.plan_post(key)
             if (not line.get('standby') and not post.get('draftClosed') and not post.get('draftHold')
                     and _m(post.get('openAt'), 0) <= 420 and _m(post.get('closeAt'), 1440) > 435):
@@ -167,6 +171,7 @@ def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=Non
     people = eng.P.values() if booked is None else booked
     candidates = {p['pid']: p for p in people
                   if p['start'] == RELIEF_SHIFT and p['role'] == 'rotation'
+                  and not (planned and p.get('plannedOther'))
                   and (p.get('state', 'notyet' if planned else None) == 'notyet'
                        or booked is not None and now < RELIEF_SHIFT and morning_rest(p))
                   and (booked is None or available_for_opening_batch(eng, p, now))
@@ -195,7 +200,7 @@ def opening_push7_candidates(eng, *, planned=False, now=RELIEF_SHIFT, booked=Non
     return bindings
 
 
-def shift_previews(eng, now):
+def shift_previews(eng, now, *, only_pid=None):
     """Run the same planner on provisional candidates without changing live tasks."""
     from app.rotation.engine import Engine
 
@@ -225,9 +230,12 @@ def shift_previews(eng, now):
         if p.get('initialPool') == 'rest' and pid not in opening_relief:
             delay = p.get('initialPoolRemaining', 15)
         expected_ready[pid] = start + delay
-    if not expected_ready:
+    if not expected_ready or (only_pid is not None and only_pid not in expected_ready):
         return previews
-    projected = Engine({**eng.d, 'persons': deepcopy(eng.P), 'lines': deepcopy(eng.d['lines'])}, eng.S, eng.h)
+    # The planner replaces assignments and edits top-level person fields.
+    # Keep all candidates in the simulation even for a single phone.
+    projected = Engine({**eng.d, 'persons': {pid: p.copy() for pid, p in eng.P.items()},
+                        'lines': deepcopy(eng.d['lines'])}, eng.S, eng.h)
     for pid in previews:
         _, _, post = projected.plan_post(seats[pid])
         post['occ'] = pid  # The normal occupancy reader ignores the seat until shift start.
@@ -236,10 +244,10 @@ def shift_previews(eng, now):
         if pid in opening_relief:
             projected.P[pid]['openingReliefTarget'] = opening_relief[pid]
     plan(projected, now, preview_shift=True)
-    for pid in expected_ready:
+    for pid in expected_ready if only_pid is None else (only_pid,):
         person = projected.P[pid]
-        task = task_view(projected, person, now)
         if person.get('assign'):
+            task = task_view(projected, person, now, route_only=True)
             previews[pid] = {**person['assign'], 'entryPost': task['entryPost'] if task else None,
                              'routes': task['routes'] if task else []}
     return previews
@@ -298,12 +306,18 @@ def plan(eng, now, *, only_pid=None, preview_shift=False, protected=()):
         people = [p for p in people if p['pid'] == only_pid]
     if not people:
         return any(value is not None for value in before.values())
-    seats = {line['id']: deepcopy(line) for line in eng.d['lines']}
+    # A projection only mutates the lines it actually selects. Detach
+    # those lines once, before the first simulated move, including claims.
+    seats = {line['id']: line for line in eng.d['lines']}
+    detached = set()
     starts = {pid: p['start'] if p['state'] == 'notyet' else standing_since(p, math.inf)
               for pid, p in eng.P.items()}
     max_posts = max((len(line['posts']) for line in seats.values()), default=0)
     waiting = sorted(people, key=lambda p: p['pid'] not in claimed_lines)
     history = None
+    # One preview only. Peers reaching the same unchanged line at the same
+    # time see the same demand unless one owns a protected handoff.
+    line_demands = {} if preview_shift and len(waiting) > 1 else None
     while waiting:
         p = waiting[0]
         at = max(now, readiness(p))
@@ -312,8 +326,10 @@ def plan(eng, now, *, only_pid=None, preview_shift=False, protected=()):
             purpose = {'kind': 'push7', 'target': p['openingReliefTarget']}
             option_at = at
         else:
+            owner = p['pid'] in seven_owners.values() or p['pid'] in timed_owners.values()
             choice = select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners,
-                                   now=now, preview_shift=preview_shift, protected=protected, timed_owners=timed_owners)
+                                   now=now, preview_shift=preview_shift, protected=protected, timed_owners=timed_owners,
+                                   line_demands=None if owner else line_demands)
             if choice is None:
                 waiting.pop(0)
                 continue
@@ -332,6 +348,13 @@ def plan(eng, now, *, only_pid=None, preview_shift=False, protected=()):
         p['assign'] = assignment_for(p, line, purpose, at, now)
         if purpose.get('target'):
             reserved.add(purpose['target'])
+        if line_demands:
+            # The projected move changes only this line. Other entries
+            # check their own occupants against any new reservations.
+            line_demands.pop(line['id'], None)
+        if line['id'] not in detached:
+            seats[line['id']] = deepcopy(seats[line['id']])
+            detached.add(line['id'])
         projected = seats[line['id']]
         moves = route(eng, p['assign'], at, line=projected)
         project_change(prepare_change(projected, p['assign'], moves, at), starts)
@@ -436,12 +459,13 @@ def can_depart(eng, p, now, *, has_task=None):
     a = p.get('assign')
     if eng.d['status'] != 'live' or not a or 'kind' not in a or not eligible(eng, p, now):
         return False
-    if not boarding_time_reached(p, a, now) or now >= deadline(eng, p, now, a.get('notBefore', 0)):
+    if not boarding_time_reached(p, a, now) or (
+            not after_park_close(eng, now) and now >= deadline(eng, p, now, a.get('notBefore', 0))):
         return False
     return has_task if has_task is not None else bool(_task_route(eng, a, max(now, readiness(p), a.get('notBefore', 0))))
 
 
-def task_view(eng, p, now):
+def task_view(eng, p, now, *, route_only=False):
     a = p.get('assign')
     if not a or 'kind' not in a:
         return None
@@ -450,6 +474,11 @@ def task_view(eng, p, now):
     if not moves:
         return None
     line = eng.line(a['line'])
+    entry_post = next(post['name'] for post in line['posts'] if post['key'] == moves[0]['to'])
+    if route_only:
+        # Shift previews only expose the entry and route. Leave the complete
+        # before/after comparison and action details to actual tasks.
+        return {'entryPost': entry_post, 'routes': route_view(eng, moves)}
     before = post_comparison(eng, line, now)
     after = deepcopy(before)
     for move in moves:
@@ -467,9 +496,9 @@ def task_view(eng, p, now):
     handoff = task_handoff(eng, line, before, after, moves, at, a['kind'])
     participating = handoff_indexes(eng, line, indexes(line, at), at, a.get('target'))
     return {'id': p['pid'], 'revision': p.get('confirmationSequence', 0), 'batch': str(math.floor(readiness(p))),
-            'batchSize': a.get('batchSize', 1), 'line': a['line'], 'entryPost': next(x['name'] for x in before if x['key'] == moves[0]['to']),
+            'batchSize': a.get('batchSize', 1), 'line': a['line'], 'entryPost': entry_post,
             'sortAt': float(sort_time(line)), 'participatingPosts': len(participating), 'reason': a['why'],
-            'allowedAt': a.get('allowedAt', readiness(p)), 'deadlineAt': deadline(eng, p, now, a.get('notBefore', 0)),
+            'allowedAt': a.get('allowedAt', readiness(p)), 'deadlineAt': None if after_park_close(eng, now) else deadline(eng, p, now, a.get('notBefore', 0)),
             'timeoutWindowMinutes': BOARDING_TIMEOUT_MINUTES, 'status': 'forecast',
             'kind': a['kind'], 'mode': a['mode'], 'routes': route_view(eng, moves), 'beforePosts': before, 'afterPosts': after,
             'departures': [{'pid': move['pid'], 'outcome': exit_outcome(eng, eng.P[move['pid']], move, at)}
@@ -500,8 +529,11 @@ def remove(eng, p, now):
 
 
 def restore(p, now):
-    if now < p['start'] or now >= p['end'] or p.get('state') in ('sick', 'done', 'excluded'):
+    if now < p['start'] or now >= p['end']:
         p.update(manualRestored=True, manualRestoredAt=now)
+    else:
+        p['manualRestored'] = False
+        p.pop('manualRestoredAt', None)
     p['manualPaused'] = False
     p['role'] = 'rotation'
     p.pop('plannedOther', None)
@@ -662,7 +694,8 @@ def execute_moves(eng, p, assignment, moves, now, actor, manual=False, source_ke
     line = eng.line(assignment['line'])
     change = prepare_change(line, assignment, moves, now if task_at is None else task_at)
     observation = observe_route(eng, p, assignment, now,
-                                'manual' if manual else 'batch' if base is not None else 'confirmed',
+                                'manual' if manual else 'batch' if base is not None else
+                                'closing' if after_park_close(eng, now) else 'confirmed',
                                 line=line, participating=len(change.participants))
     base = now if base is None else base
     # A preceding move may have a future start. Preserve nonnegative segments.
@@ -781,12 +814,15 @@ def expire_closed_line_opening(line, post, now):
         post.pop('resumeOpen', None)
 
 
-def resume_line_post(post):
+def resume_line_post(post, now=None):
+    from app.rotation.engine import _m
+
     reopen = post.pop('resumeOpen', False)
     scheduled = post.pop('resumeScheduled', False)
     if reopen or scheduled:
-        if post.get('closedAuto'):
-            post['closeAt'] = None
+        if post.get('closedAuto') and post.get('closeAt') and now is not None and now >= _m(post['closeAt']):
+            post.update(open=False, openRequest=False, draftClosed=True, manual=True, closedAuto=True)
+            return
         post.update(draftClosed=False, manual=False, closedAuto=False, open=bool(reopen))
         if scheduled:
             post['openRequest'] = True
@@ -1157,6 +1193,19 @@ def repair_opening_plan(eng, now):
     return True
 
 
+def _tick_signature(state, now):
+    """Compare the fields a time step can change, including new openings."""
+    current = state.copy()
+    # Once captured, the opening is a frozen, independent copy. Its first
+    # creation must still register as a change. The legacy plan repair can
+    # modify the initial draft only before the seven o'clock boundary.
+    if current.get('dailyOpening'):
+        current['dailyOpening'] = True
+    if now >= SEVEN_SHIFT:
+        current.pop('initialDraft', None)
+    return json.dumps(current, sort_keys=True, ensure_ascii=False)
+
+
 def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_target=None):
     from app.rotation.engine import _m
     initialized = initialize(eng)
@@ -1165,7 +1214,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
     if eng.should_end(now):
         eng.end_day(now)
         return True
-    before = json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
+    before = _tick_signature(eng.d, now) if not initialized else None
     repair_opening_plan(eng, now)
     if not eng.d.get('dailyOpening') and eng.P:
         first = min(p['start'] for p in eng.P.values())
@@ -1202,10 +1251,10 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
     if now >= RELIEF_SHIFT and any(p['start'] == RELIEF_SHIFT and p['state'] == 'notyet' for p in people):
         people.sort(key=lambda p: p['start'])
     for p in people:
-        # A pre-shift placement only overrides the clock until the shift starts.
-        # Older saved flags have no timestamp and expire at the same boundary.
+        # Only a deliberate placement after shift end may override that boundary.
+        # Retire legacy flags from in-shift sick returns as well as early placements.
         if (p.get('manualRestored') and now >= p['start']
-                and p.get('manualRestoredAt', -1) < p['start']):
+                and p.get('manualRestoredAt', -1) < p['end']):
             p['manualRestored'] = False
             p.pop('manualRestoredAt', None)
         if (p.get('opDuty') == 'TR' and p['state'] in ('notyet', 'op', 'pending')
@@ -1284,25 +1333,43 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
     if advance_batches:
         run_due_batch(eng, now, execute_batch, batch_target=batch_target)
     plan(eng, now)
-    available = any(indexes(L, now) for L in eng.d['lines'])
+    if after_park_close(eng, now):
+        eng.d['boardingAssessmentClosed'] = True
+    else:
+        eng.d.pop('boardingAssessmentClosed', None)
+    available = not eng.d.get('boardingAssessmentClosed') and any(indexes(L, now) for L in eng.d['lines'])
     paused_at = eng.d.get('forecastPausedAt')
     if not available and paused_at is None:
         eng.d['forecastPausedAt'] = now
-    elif available and paused_at is not None:
-        for p in eng.P.values():
-            if p['state'] in ('rest', 'meal', 'ready') and not (
-                    awaiting_shift_entry(p) and p.get('timeoutAt') is None):
-                save_boarding_deadline(p, deadline(eng, p, now))
-        eng.d.pop('forecastPausedAt', None)
+    # Freeze only the part of the boarding window that has no executable route.
+    # A line change by itself never grants another minute. Older snapshots may
+    # have only the shared pause marker, so carry it into each waiting window.
+    actionable = []
+    for p in eng.P.values():
+        if p['state'] not in ('rest', 'meal', 'ready') or now + EPS < readiness(p):
+            p.pop('boardingPausedAt', None)
+            continue
+        assignment = p.get('assign')
+        offered = (available and assignment and eligible(eng, p, now)
+                   and boarding_time_reached(p, assignment, now)
+                   and _task_route(eng, assignment, now))
+        first_entry = awaiting_shift_entry(p) and p.get('timeoutAt') is None
+        if not offered:
+            if not first_entry:
+                p.setdefault('boardingPausedAt', now if paused_at is None else paused_at)
+            continue
+        if first_entry:
+            save_boarding_deadline(p, now + BOARDING_TIMEOUT_MINUTES)
+        elif paused_at is not None or 'boardingPausedAt' in p:
+            save_boarding_deadline(p, deadline(eng, p, now))
+        actionable.append(p)
     if available:
+        eng.d.pop('forecastPausedAt', None)
         timed_out = False
-        for p in eng.P.values():
-            assignment = p.get('assign')
-            if awaiting_shift_entry(p) and p.get('timeoutAt') is None:
-                if assignment and now + EPS >= assignment.get('notBefore', 0):
-                    save_boarding_deadline(p, now + BOARDING_TIMEOUT_MINUTES)
+        for p in actionable:
+            assignment = p['assign']
             expires = deadline(eng, p, now)
-            if assignment and now + EPS >= assignment.get('notBefore', 0) and now + EPS >= expires:
+            if now + EPS >= expires:
                 from app.rotation.observations import observe_route
                 observation = observe_route(eng, p, assignment, now, 'timeout')
                 # Preserve the entry post as it stood at timeout; later line edits may rename or remove it.
@@ -1327,7 +1394,7 @@ def tick(eng, now, *, advance_batches=False, execute_batch=run_batch, batch_targ
                           {**p['exception'], 'observation': observation})
         if timed_out:
             plan(eng, now)
-    return initialized or before != json.dumps(eng.d, sort_keys=True, ensure_ascii=False)
+    return initialized or before != _tick_signature(eng.d, now)
 
 
 def closure_exit_outcome(eng, move, now):

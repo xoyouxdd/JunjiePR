@@ -129,3 +129,24 @@ def test_counts_and_rows_share_a_snapshot_during_concurrent_claim(client):
     assert result['counts']['ready']==result['total']==len(result['items'])==3
     latest=client.get(base+'/records').json()
     assert latest['total']==2 and latest['counts']['claimed']==1
+
+
+def test_empty_activity_page_keeps_global_owner_scope_and_private_drafts(client):
+    draft = create(client, publish=False)
+    for url in ("?page=100000&view=manage", "?page=100000", "?view=sign", "?view=mine",
+                "?view=manage&event_id=2147483647", "?event_id=2147483647"):
+        result = client.get("/api/activities" + url)
+        assert result.status_code == 200
+        data = result.json()
+        assert data["can_manage"] is True
+        if "100000" in url or "2147483647" in url:
+            assert data["items"] == []
+        if "100000" in url:
+            assert data["total"] >= 1
+    login(client, "CMTEST02")
+    mine = client.get("/api/activities?view=manage").json()
+    assert mine["can_manage"] == bool(mine["total"])
+    assert draft["id"] not in {item["id"] for item in mine["items"]}
+    other = client.get(f"/api/activities?event_id={draft['id']}").json()
+    assert other["total"] == 0 and other["items"] == []
+    assert other["can_manage"] == mine["can_manage"]

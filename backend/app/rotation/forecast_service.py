@@ -1,30 +1,62 @@
 """Persistence/API adapter for the live forecast core; never deletes history."""
 from copy import deepcopy
+from functools import lru_cache
 import math
 from uuid import uuid4
 
-from sqlalchemy import insert
+from sqlalchemy import bindparam, insert, select
 
-from app.rotation import forecast as F
+from app.rotation import forecast as F, screen_messages
 from app.rotation.engine import ActionError, Engine
 from app.rotation.namespace import tables_for
 from app.rotation.roster import SICK_LEAVE_RE
 
+
+@lru_cache(maxsize=2)
+def _earlier_live_days(day_model):
+    # Reuse only the SQL expression. Each call still reads its own session,
+    # including any overnight changes since the previous clock sample.
+    return select(day_model).where(
+        day_model.attraction_id == bindparam("circle"),
+        day_model.status == "live", day_model.work_date < bindparam("today"),
+    ).order_by(day_model.work_date)
+
+
 def work_clock(cfg, day, minute):
     """Keep a still-live overnight workday addressable without editing its clock."""
-    from datetime import date
+    from datetime import date, timedelta
+    from app.rotation.service import scheduled_rotation_end
     from sqlalchemy.orm import object_session
     from app.rotation.namespace import tables_for
     db = object_session(cfg)
     if db is not None:
+        # Simulated jumps may keep the original date and count minutes past
+        # midnight. Follow the next roster after closing, without losing the
+        # final display of a stand-alone simulation with no next roster.
+        if minute >= 1440:
+            from app.rotation.service import roster_upload_for
+            offset, local = divmod(minute, 1440)
+            calendar_day = (date.fromisoformat(day) + timedelta(days=int(offset))).isoformat()
+            if roster_upload_for(db, cfg.attraction_id, calendar_day):
+                day, minute = calendar_day, local
         Day = tables_for(db).RotationDay
-        rows = db.query(Day).filter(Day.attraction_id == cfg.attraction_id, Day.status == 'live',
-                                    Day.work_date < day).order_by(Day.work_date).all()
+        snapshot = db.info.get('rotation_read_snapshot')
+        key = ('earlier', Day, cfg.attraction_id, day)
+        rows = snapshot.get(key) if snapshot is not None else None
+        if rows is None:
+            rows = db.scalars(_earlier_live_days(Day), {"circle": cfg.attraction_id, "today": day}).all()
+            if snapshot is not None:
+                snapshot[key] = rows
         import json
         for row in rows:
             state = json.loads(row.state_json)
-            if state.get('ruleVersion') == 2 and max((p['end'] for p in state['persons'].values()), default=0) > 1440:
-                return row.work_date, (date.fromisoformat(day) - date.fromisoformat(row.work_date)).days * 1440 + minute
+            end = scheduled_rotation_end(db, cfg, cfg.attraction_id, row.work_date, state)
+            if end <= 1440:
+                continue
+            elapsed = (date.fromisoformat(day) - date.fromisoformat(row.work_date)).days * 1440 + minute
+            # 当前规则由写事务收班。旧快照只读，末班结束后不再占用工作日。
+            if state.get('ruleVersion') == 2 or elapsed < end:
+                return row.work_date, elapsed
     return day, minute
 
 
@@ -51,6 +83,11 @@ def apply_batch(eng, now, start, booked):
     db = hooks.db
     tables = tables_for(db)
     if records.events or records.segments:
+        # Core inserts bypass the ORM before_flush hook on a clean session.
+        # A formal ticker must claim the same priority through commit/rollback.
+        claim_action = db.info.get("rotation_batch_priority")
+        if claim_action is not None:
+            claim_action()
         # Preserve the order of already queued records, such as a due closure.
         db.flush()
         connection = db.connection()
@@ -81,7 +118,10 @@ def advance(db, cfg, row, state, target):
             D.capture_snapshot(db, row.attraction_id, state, S.settings_of(cfg), t)
         if state['status'] == 'ended' or t >= target:
             break
-        boundaries = [rotation_end(state)]
+        boundaries = [rotation_end(state), F.RELIEF_SHIFT]
+        close = F.park_close_minute(eng)
+        if close is not None:
+            boundaries.append(close)
         for p in eng.P.values():
             boundaries.extend([p['start'], p['end'] - 30, p['end'] - 25, p['end']])
             if F.attendance_candidate(p):
@@ -91,7 +131,9 @@ def advance(db, cfg, row, state, target):
                 boundaries.append(F.batch_dispatch_at(F.MORNING_REST_END))
             assignment = p.get('assign')
             if assignment and eng.d.get('forecastPausedAt') is None:
-                boundaries.append(F.deadline(eng, p, t, assignment.get('notBefore', 0)))
+                boundaries.append(assignment.get('notBefore', 0))
+                if 'boardingPausedAt' not in p:
+                    boundaries.append(F.deadline(eng, p, t, assignment.get('notBefore', 0)))
             if p.get('readyAt') is not None:
                 boundaries.append(p['readyAt'])
                 if p['state'] == 'meal':
@@ -232,8 +274,9 @@ def manual_away(body, actor):
         reason = ''
     if not isinstance(reason, str) or len(reason) > 500:
         raise ActionError('出圈原因须为500字以内的文字')
-    return {'reason': '出圈', 'until': None,
-            'manual': {'actorName': getattr(actor, 'name', None) or str(actor), 'reason': reason.strip()}}
+    manual = {'actorName': getattr(actor, 'name', None) or str(actor), 'reason': reason.strip()}
+    screen_messages.stamp(manual, actor)
+    return {'reason': '出圈', 'until': None, 'manual': manual}
 
 
 def pending_away_request(p):
@@ -305,12 +348,12 @@ def clock_value(value):
 
 
 def shift_values(body):
+    from app.rotation.roster import shift_end
     offset = body.get('start_day_offset', 0)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset not in (0, 1):
         raise ActionError('班次开始日期不正确')
     start = clock_value(body.get('start')) + offset * 1440
-    end = clock_value(body.get('end')) + offset * 1440
-    return start, end + 1440 if end <= start else end
+    return start, shift_end(start, clock_value(body.get('end')))
 
 
 def scheduled_value(body, key):
@@ -323,7 +366,7 @@ def scheduled_value(body, key):
     return at, text
 
 
-def person_view(eng, p, now, *, include_meal_options=True, personal=False):
+def person_view(eng, p, now, *, include_meal_options=True, personal=False, reserve=None, single_preview=False):
     from app.rotation import service as S
     L, i = eng.find_post(p['pid']) if p['state'] == 'onpost' else (None, None)
     task = F.task_view(eng, p, now) if eng.d['status'] == 'live' else None
@@ -352,13 +395,22 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False):
     upcoming = eng.d['status'] == 'live' and F.preparing_shift_start(p, now)
     morning_rest = F.morning_rest(p) and now < F.MORNING_REST_END
     preview = None
-    if upcoming:
+    if upcoming and single_preview:
+        # Do not wait on a display under construction. Only take the
+        # current employee's forecast and copy it into their private view.
+        projection = getattr(eng, '_read_projection', {})
+        previews = projection.get('shift_previews') if 'live' in projection else None
+        if previews is None:
+            previews = F.shift_previews(eng, now, only_pid=p['pid'])
+        preview = previews.get(p['pid'])
+    elif upcoming:
         projection = getattr(eng, '_read_projection', {})
         if 'shift_previews' not in projection:
             projection['shift_previews'] = F.shift_previews(eng, now)
         preview = projection['shift_previews'].get(p['pid'])
-    person = deepcopy(p)
+    person = S._copy_view(p)
     person.pop('requestedAway', None)
+    person.pop('initialAway', None)
     person.pop('requestedSickId', None)
     if not personal and eng.d['status'] == 'live' and (request := pending_away_request(p)):
         person['pendingAwayRequest'] = request
@@ -371,7 +423,7 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False):
     batch = p.get('batchResult')
     batch_view = None
     if batch:
-        batch_view = personal_batch_result_view(eng, batch) if personal else batch_result_view(deepcopy(batch))
+        batch_view = personal_batch_result_view(eng, batch) if personal else batch_result_view(S._copy_view(batch))
     return {**person, 'flags': flags, 'task': task, 'taskTimeout': None, 'timeoutCase': None, 'timeoutPending': None,
             'batchResult': batch_view,
             'batchPresentation': batch_presentation(eng, p, now),
@@ -380,7 +432,7 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False):
             'postHold': L['posts'][i].get('hold') if L else None,
             'canDepart': can, 'canArrive': p['state'] in F.WAITING_TO_REST,
             'departureRoutes': task['routes'] if task else [], 'departureBlocked': None,
-            'previewAssign': deepcopy(preview), 'upcomingShift': upcoming,
+            'previewAssign': S._copy_view(preview), 'upcomingShift': upcoming,
             'awaitingShiftEntry': eng.d['status'] == 'live' and F.awaiting_shift_entry(p),
             'canBatchCheckIn': check_in,
             'canCorrectCheckIn': correct_check_in,
@@ -394,7 +446,7 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False):
             'preparing': preparing,
             'continuousMinutes': max(0, now - p['continuousStart']) if p.get('continuousStart') is not None and L else 0,
             'mealEligible': eng.meal_eligible(p), 'canMarkUnclaimedMeal': eng.can_mark_unclaimed_meal(p),
-            'mealOptions': eng.meal_options(p, now) if include_meal_options else None,
+            'mealOptions': eng.meal_options(p, now, reserve=reserve) if include_meal_options else None,
             'confirmationTokens': {a: F.token(eng, p, a) for a in actions},
             'assign': S.assignment_view(eng, p, task) if p.get('assign') else None}
 
@@ -879,9 +931,9 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
             eng.act_line(L['id'], active, now, actor)
         elif active:
             for post in L['posts']:
-                F.resume_line_post(post)
+                F.resume_line_post(post, now)
             L['active'] = True
-        else:
+        elif L['active']:
             if any(post.get('hold') or post.get('mode101') for post in L['posts']):
                 raise ActionError('请先解除本线路的定岗')
             for i in range(len(L['posts'])):
@@ -894,11 +946,17 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
     elif act == 'add_person':
         add_person(db, eng, body, now, actor, add_identity)
     elif act == 'post_hold':
-        if 'expected_hold' in body:
-            _, _, post = eng.post(body['line'], body['i'])
-            if post.get('hold') != body['expected_hold']:
-                raise S.ConfirmationConflict('持续定岗已变化，请刷新看板')
-        eng.act_post_hold(body['line'], body['i'], pid, S.action_boolean(body, 'on'), str(body.get('reason') or ''), now, actor)
+        _, _, post = eng.post(body['line'], body['i'])
+        previous = post.get('hold')
+        if 'expected_hold' in body and previous != body['expected_hold']:
+            raise S.ConfirmationConflict('持续定岗已变化，请刷新看板')
+        on = S.action_boolean(body, 'on')
+        reason = body.get('reason') or ''
+        if not isinstance(reason, str) or len(reason.strip()) > 100:
+            raise ActionError('定岗说明须在100字以内')
+        eng.act_post_hold(body['line'], body['i'], pid, on, reason.strip(), now, actor)
+        if on and not previous and reason.strip():
+            screen_messages.stamp(post['hold'], actor)
     elif act == 'rename_post':
         L, _, post = F.locate_post(eng, body.get('post_key'))
         if not post:

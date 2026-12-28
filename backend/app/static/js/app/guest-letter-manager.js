@@ -478,9 +478,9 @@ export async function renderGuestLetterManage() {
   await show();
 }
 
-export async function renderGuestLetterManagers() {
+export async function renderGuestLetterManagers(firstRead) {
   const request = beginViewRequest();
-  const result = await api(`${base}/managers`);
+  const result = await (firstRead??api(`${base}/managers`));
   if (!request.write(`<div class="guest-workspace section-gap">
     <section class="panel guest-heading"><div><h2>礼仪 GSM 授权</h2><p>仅向负责礼仪的正式 GSM 授予游客来信发布和领奖台账权限。</p></div></section>
     <section class="panel guest-panel guest-stack" aria-label="礼仪 GSM 名单"><h3>已授权人员</h3><div data-guest-manager-list></div></section>

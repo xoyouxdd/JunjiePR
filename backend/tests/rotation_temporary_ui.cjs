@@ -28,8 +28,17 @@ let server,browser;
       await verifyDepartureReceipt(page,await submitted);
     }
     await page.getByRole('button',{name:'退出',exact:true}).click();await page.waitForURL('**/login');
+    // Wait for the manager's workbench to render before leaving it. An immediate
+    // navigation on the login redirect can abort its startup requests in WebKit.
+    const announcement=page.waitForResponse(r=>r.url()===base+'/api/changelog/announcement');
     await page.locator('[name=employee_no]').fill('9730020');await page.locator('[name=password]').fill('rotation-temp-fixture');await page.locator('[type=submit]').click();await page.waitForURL(base+'/');
-    await page.goto(base+'/rotation-board');
+    const response=await announcement;
+    assert.equal(response.status(),200);
+    const {read,release}=await response.json();
+    if(!read&&release?.items?.length)await page.locator('[data-announcement-close]').click();
+    await page.setViewportSize({width:1440,height:900});
+    await page.locator('.tabs-desktop [data-tab="rotationTest"]').click();
+    await page.waitForURL(base+'/rotation-board');
     let releaseRoster;const gate=new Promise(r=>releaseRoster=r);
     await page.route('**/api/rotation-board/roster?**',async route=>{const response=await route.fetch();await gate;await route.fulfill({response});});
     const rosterRead=page.waitForResponse(r=>r.url().includes('/api/rotation-board/roster?'));

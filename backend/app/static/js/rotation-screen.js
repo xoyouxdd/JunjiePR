@@ -164,22 +164,62 @@ function renderScreenCountdowns(n) {
   if (refresh) scheduleLoad();
 }
 
-function alignScreenLineHeadings(lines) {
-  if (getComputedStyle(lines).getPropertyValue('--screen-fallback-rows').trim() !== '1') return;
+// The server supplies only public dispatch messages. Use its wall clock so a
+// paused rotation clock cannot keep an expired message on a shared display.
+function initScreenTicker() {
+  const ticker = document.getElementById('rtScreenTicker');
+  if (!ticker) return;
+  const track = ticker.querySelector('.rt-ticker-track');
+  const toggle = ticker.querySelector('button');
+  function pause(paused) {
+    ticker.classList.toggle('is-paused', paused);
+    toggle.title = paused ? '继续滚动' : '暂停滚动';
+    toggle.setAttribute('aria-label', toggle.title);
+  }
+  toggle.addEventListener('click', () => pause(!ticker.classList.contains('is-paused')));
+  RT.renderScreenTicker = stale => {
+    const feed = RT.data?.screenTicker;
+    const now = RT.data?.clock?.server_ts + (Date.now() - RT.fetchedAt) / 1000;
+    const items = stale ? [] : (feed?.items || []).filter(item =>
+      item.text?.trim() && item.postedAt <= now && now < item.expiresAt);
+    if (!items.length) {
+      if (!ticker.hidden) {
+        ticker.hidden = true;
+        replaceScreenRegion(track, '');
+        pause(false);
+      }
+      return;
+    }
+    const html = items.map(item =>
+      `<li><span>${esc(item.label)}</span><strong>${esc(item.name)}</strong>${esc(item.text)}<small>${esc(item.author)} · ${esc(item.time)}</small></li>`
+    ).join('');
+    // Keep the track mounted across clock ticks and equal server snapshots.
+    replaceScreenRegion(track, `<ul>${html}</ul><ul aria-hidden="true">${html}</ul>`);
+    ticker.style.setProperty('--ticker-duration', `${feed.seconds}s`);
+    ticker.hidden = false;
+  };
+}
+initScreenTicker();
+
+function alignScreenRows(lines) {
+  // Subgrid aligns adjacent lines at the same index only. Measure again after
+  // badges, check-in controls or viewport changes so shorter rows can shrink too.
   const heading = '--screen-fallback-heading-height';
-  const postHeight = '--screen-fallback-post-height';
+  const postHeight = '--screen-row-height';
   lines.style.removeProperty(postHeight);
   lines.style.removeProperty(heading);
-  let headingHeight = 0;
-  for (const header of lines.querySelectorAll('.rt-line-head')) {
-    headingHeight = Math.max(headingHeight, header.getBoundingClientRect().height);
+  const tallest = selector => {
+    let height = 0;
+    for (const node of lines.querySelectorAll(selector)) {
+      height = Math.max(height, node.getBoundingClientRect().height);
+    }
+    return Math.ceil(height);
+  };
+  const rowHeight = tallest('.rt-post');
+  if (getComputedStyle(lines).getPropertyValue('--screen-fallback-rows').trim() === '1') {
+    lines.style.setProperty(heading, `${tallest('.rt-line-head')}px`);
   }
-  lines.style.setProperty(heading, `${Math.ceil(headingHeight)}px`);
-  const posts = [...lines.querySelectorAll('.rt-post')];
-  if (posts.length) {
-    const tallest = Math.max(...posts.map(post => post.getBoundingClientRect().height));
-    lines.style.setProperty(postHeight, `${Math.ceil(tallest)}px`);
-  }
+  if (rowHeight) lines.style.setProperty(postHeight, `${rowHeight}px`);
 }
 
 RT.render = () => {
@@ -200,16 +240,19 @@ RT.render = () => {
   const heading = $app.querySelector('.rt-screen-heading');
   heading.classList.toggle('rt-screen-prestart-heading',prestart);
   replaceScreenRegion(heading,`<h1>${prestart?'预排看板':'轮岗看板'}</h1>${rotationEndLabel(day)}`);
-  $app.querySelector('.rt-screen-prestart').hidden = !prestart;
+  const prestartBanner = $app.querySelector('.rt-screen-prestart');
+  const prestartChanged = prestartBanner.hidden === prestart;
+  prestartBanner.hidden = !prestart;
   const lines = $app.querySelector('.rt-lines');
-  const maxPosts = day.lines.reduce((count,line) => line.id==='E'?count:Math.max(count,line.posts.length),0);
+  const maxPosts = rotationMaxPosts(day.lines);
   lines.style.setProperty('--screen-line-rows',String(maxPosts + 1));
-  if (replaceScreenRegion(lines,day.lines.map(line => forecastLineCard(line,n,false,{expandScreenE})).join(''))) {
+  const linesChanged = replaceScreenRegion(lines,day.lines.map(line => forecastLineCard(line,n,false,{expandScreenE,maxPosts})).join(''));
+  if (linesChanged) {
     for (const badge of lines.querySelectorAll('.rt-screen-slot-marks .rt-badge')) {
       badge.style.setProperty('--screen-mark-length',String(Math.max(1,Array.from(badge.textContent.trim()).length)));
     }
-    alignScreenLineHeadings(lines);
   }
+  if (linesChanged || prestartChanged) alignScreenRows(lines);
   replaceScreenRegion($app.querySelector('.rt-screen-priority'),screenPriority.map(key => screenPool(key,sections.get(key),n)).join(''));
   replaceScreenRegion($app.querySelector('.rt-screen-secondary'),screenSecondary.map(key => screenPool(key,sections.get(key),n)).join(''));
   renderScreenCountdowns(n);
@@ -223,7 +266,7 @@ window.addEventListener('resize', () => {
   cancelAnimationFrame(resizeFrame);
   resizeFrame = requestAnimationFrame(() => {
     const lines = $app.querySelector('.rt-screen-live .rt-lines');
-    if (lines) alignScreenLineHeadings(lines);
+    if (lines) alignScreenRows(lines);
   });
 });
 

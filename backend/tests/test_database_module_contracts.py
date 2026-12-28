@@ -162,6 +162,41 @@ def test_code_imports_owning_modules_not_removed_facades() -> None:
         assert not (APP / relative).exists()
 
 
+def test_delivery_index_cleanup_is_transactional_and_only_matches_the_original_schema():
+    from app.database.migrations.schema import remove_redundant_delivery_indexes
+
+    engine = create_engine("sqlite://")
+    with Session(engine) as db:
+        def names():
+            return {row[1] for row in db.execute(text("pragma main.index_list('announcement_deliveries')"))}
+
+        db.execute(text("CREATE TABLE announcement_deliveries (version_id INTEGER, employee_id INTEGER, status TEXT)"))
+        db.execute(text("INSERT INTO announcement_deliveries VALUES (1,2,'pending')"))
+        for col in ("version_id", "status", "employee_id"):
+            db.execute(text(f"CREATE INDEX ix_announcement_deliveries_{col} ON announcement_deliveries ({col})"))
+        db.execute(text("CREATE INDEX custom_status ON announcement_deliveries(status)"))
+        db.commit()
+        original = names()
+        remove_redundant_delivery_indexes(db)
+        assert names() == original  # No unique coverage yet.
+        db.execute(text("CREATE UNIQUE INDEX recipients ON announcement_deliveries(version_id,employee_id)"))
+        db.commit()
+        remove_redundant_delivery_indexes(db)
+        expected = {"recipients", "custom_status", "ix_announcement_deliveries_employee_id"}
+        assert names() == expected
+        db.rollback()  # An interruption before recording the migration must undo both drops.
+        assert names() == original | {"recipients"}
+        db.execute(text("DROP INDEX ix_announcement_deliveries_status"))
+        db.execute(text("CREATE INDEX ix_announcement_deliveries_status ON announcement_deliveries(status DESC)"))
+        db.commit()
+        for _ in range(2):
+            remove_redundant_delivery_indexes(db)
+            db.commit()
+            assert names() == expected | {"ix_announcement_deliveries_status"}
+            assert db.execute(text("SELECT * FROM announcement_deliveries")).all() == [(1, 2, "pending")]
+    engine.dispose()
+
+
 def test_stable_migration_keys_order_and_explicit_callables() -> None:
     runners = registry.MIGRATION_RUNNERS
     keys = [key for key, _ in runners]

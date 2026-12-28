@@ -41,7 +41,7 @@ async function action4(a,id){
  editor(temp,true);get('景点').disabled=true;get('时间').disabled=true;status('引用原事件时间，原因请核实后再保存');return
  }
  if(a==='empty')check(main.querySelector('[data-empty]:checked'),'请勾选已核对的项目');
- if(a==='seat'&&!confirm('确认 '+id+' 本班内容已核对？不会自动填写审计结果。'))return;
+ if(a==='seat'&&!recapConfirm('确认 '+id+' 本班内容已核对？不会自动填写审计结果。'))return;
  await tx((x,d,u)=>{
  check(d.rev===seen.rev&&d.date===seen.date,'已有新版本，请刷新核对');
  if(a==='seat'){

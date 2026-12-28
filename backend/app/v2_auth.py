@@ -6,6 +6,7 @@ from threading import Lock
 from time import monotonic
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy import bindparam, select
 from sqlalchemy.orm import Session
 
 from app.v2_crypto import token_hash
@@ -112,14 +113,24 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> V2User:
     return authorize(request, session_user(db, raw_token, request.url.path))
 
 
+# Fetch the account on the same read as the session. The outer join keeps
+# invalid sessions and disabled/missing accounts distinguishable.
+_SESSION_ACCOUNT = (
+    select(UserSession, UserAccount)
+    .outerjoin(UserAccount, UserAccount.id == UserSession.account_id)
+    .where(UserSession.token_hash == bindparam("session_hash"))
+    .limit(1)
+)
+
+
 def session_user(db: Session, raw_token: str, path: str, *, maintain: bool = True) -> V2User:
     """Resolve a regular login without depending on a request or ASGI scope."""
     if not raw_token:
         raise HTTPException(401, "请先登录")
-    session = db.query(UserSession).filter(UserSession.token_hash == token_hash(raw_token)).first()
-    if not session or session.expires_at <= datetime.now():
+    result = db.execute(_SESSION_ACCOUNT, {"session_hash": token_hash(raw_token)}).first()
+    if result is None or result[0].expires_at <= datetime.now():
         raise HTTPException(401, "登录已过期，请重新登录")
-    account = db.get(UserAccount, session.account_id)
+    session, account = result
     if maintain and account and account.enabled:
         from app.services.employee_types import enforce_account_expiry
         if enforce_account_expiry(db, account.employee_id):

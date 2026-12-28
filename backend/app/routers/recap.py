@@ -5,6 +5,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import closing
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -188,8 +189,13 @@ def change(state, cmd, user, db):
         d["deferred14"]=list(tokens)
         d.setdefault("decisions14",[]).append(dict(who=who,time=now,count=len(tokens)))
         return
-    if op=="final" or (op=="receipt" and cmd["sent"]):
+    if op in ("final", "restore") or (op=="receipt" and cmd["sent"]):
         require(not pending.difference(d.get("deferred14",[])),"有现场草稿待处理，请刷新核对",409)
+    if op == "restore":
+        require(lead and key == state["date"])
+        require(set(filter(None, duty.values())) <= set(eligible(db)), "当值资格已变化，请调整排班", 409)
+        restore_final(d, cmd, seats, who, log, now)
+        return
     if op == "receipt":
         require(lead and d["finals"] and d["finals"][-1]["rev"] == d["rev"])
         if cmd["sent"]:
@@ -229,6 +235,59 @@ def change(state, cmd, user, db):
     else:
         raise HTTPException(400,"不支持此操作")
 
+
+
+def restore_final(d, cmd, seats, who, log, now):
+    """Rebuild a working draft from the server's own final. Validate the entire diff first."""
+    final = next((f for f in d["finals"] if f["n"] == cmd["number"]), None)
+    require(final and final["rev"] == cmd["final_rev"] and d["rev"] == cmd["rev"],
+            "定稿或工作稿已变化，请刷新后核对", 409)
+    require(all(final.get(k) == d.get(k) for k in ("date", "duty", "lead", "nextLead12")),
+            "排班发生变化，不可直接恢复", 409)
+    later = [entry for entry in d["log"] if entry["rev"] > final["rev"] and entry["who"] != who]
+    require(not any(e["title"] == "调整邮件交接项" or e.get("restoredFinal") for e in later),
+            "交接选择已由他人修改，请逐项核对", 409)
+    foreign = {v["id"] for e in later for v in (e.get("before"), e.get("after"))
+               if isinstance(v, dict) and "id" in v}
+    protected = {p.get("target") for data in (d, final) for p in data.get("pics7", [])}
+    protected.update(d["picks"])
+    changes, conflicts = [], []
+    rows, saved = d["rows"], final["rows"]
+    for rid in sorted(rows.keys() | saved.keys()):
+        current, old = rows.get(rid), saved.get(rid)
+        if current and old and current["state"] == old["state"] and current["v"] == old["v"]:
+            continue
+        row = current or old
+        allowed = (current and current["who"] == who and rid not in foreign and rid not in protected
+                   and any(s.startswith(row["area"]) for s in seats)
+                   and (row["k"] != "audit" or row["s"] in seats)
+                   and (not old or all(old[k] == current[k] for k in ("k", "s", "area"))))
+        for value in (current, old):
+            if value and (value["origin"] != d["date"] or value["k"] == "next"
+                          or (value["k"] == "audit" or value["s"] == "General") and value["by"] != who
+                          or value.get("num") or value.get("linked") or value.get("linkId")
+                          or value["v"].get("进度") or value["v"].get("提醒截止")):
+                allowed = False
+        if not allowed:
+            conflicts.append(row["s"] + " · " + rid)
+        else:
+            changes.append((rid, current, old))
+    require(not conflicts, "以下记录涉及他人修改或受保护内容，请逐项核对：" + "、".join(conflicts), 409)
+    require(changes or d["picks"] != final["picks"], "与当前内容一致", 409)
+    require(set(final["picks"]) <= saved.keys(), "交接记录不完整，请逐项核对", 409)
+    for rid, current, old in changes:
+        if old:
+            rows[rid] = dict(deepcopy(old), ver=current["ver"]+1, who=who, time=now)
+        else:
+            del rows[rid]
+    before = d["picks"]
+    d.update(picks=list(final["picks"]), stamps7=list(final.get("stamps7", [])), ok={})
+    d.pop("sent11", None)
+    for slot in list(d["signed"]):
+        if slot in ("FZC", "ZTC") or (slot in seats and any(r["area"] == slot[:2] for _, r, _ in changes)):
+            d["signed"].pop(slot)
+    log(f"恢复定稿 V{final['n']} 为工作稿", before, d["picks"], restoredFinal=final["n"],
+        restoredRows=[dict(id=rid, before=current, after=rows.get(rid)) for rid, current, _ in changes])
 
 
 def apply_rows(state,d,cmd,seats,who,log,now,people):

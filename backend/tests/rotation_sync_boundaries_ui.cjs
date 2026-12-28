@@ -40,6 +40,46 @@ let server,browser,log='';
       results.otherTodosDidNotBlockRotation=true;
     }finally{release();await c.close();}
   }
+  {
+    // A read started just before confirmation must not hold up the new
+    // task or restore a stale badge when that old response finally arrives.
+    for(const action of ['prepare-batch','trigger-batch','push-to-rest']){
+      assert((await seed.request.post(base+'/__fixture/'+action)).ok());
+    }
+    const c=await context(),page=await c.newPage(),errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    let release,started,returned;
+    const delay=new Promise(resolve=>{release=resolve;});
+    const waiting=new Promise(resolve=>{started=resolve;});
+    const finished=new Promise(resolve=>{returned=resolve;});
+    try{
+      await page.goto(base+'/?view=actionCenter');
+      const arrive=page.locator('[data-rotation-task=arrive]');
+      await arrive.waitFor();
+      await page.waitForFunction(()=>Number(document.querySelector('[data-action-center-todo-count]')?.textContent)===1);
+      await page.route(url=>url.pathname==='/api/rotation-board/me',async route=>{
+        const response=await route.fetch();
+        started();await delay;
+        await route.fulfill({response});returned();
+      },{times:1});
+      await page.getByRole('button',{name:'刷新轮岗',exact:true}).click();
+      await Promise.race([waiting,pause(5000).then(()=>assert.fail('No pre-click read'))]);
+      await arrive.click();
+      const saved=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/rotation-board/me/act');
+      await page.getByRole('dialog',{name:'确认已到休息室',exact:true}).locator('[data-modal-confirm]').click();
+      assert((await saved).ok());
+      await page.waitForFunction(()=>Number(document.querySelector('[data-action-center-todo-count]')?.textContent)===0,
+        {},{timeout:4500});
+      await arrive.waitFor({state:'detached',timeout:3000});
+      release();
+      await Promise.race([finished,pause(4000).then(()=>assert.fail('No old response'))]);
+      await pause(250);
+      assert.equal(await arrive.count(),0);
+      assert.equal(Number(await page.locator('[data-action-center-todo-count]').textContent()),0);
+      assert.deepEqual(errors,[]);
+      results.preClickResponseIgnored=true;
+    }finally{release();await c.close();}
+  }
   for(const mode of ['unsupported','disconnected']){
     await seed.request.post(base+'/__fixture/prepare-batch');
     const c=await context(),page=await c.newPage(),errors=[],calls=[];let fullTodoReads=0;

@@ -70,14 +70,14 @@ function draftAction13(a,id){
  check(!z.busy8&&!writing13&&!fault13&&!z.items.some(t=>t.editing!=null),'请先完成当前编辑')
  const swap=z.src.trim()&&JSON.parse(localStorage.getItem(ownKey13()))
  check(!z.src.trim()||swap?.src===z.src,'输入尚未保存，请先处理')
- if(!confirm((swap?'当前输入将单独存入待处理草稿。\n':'')+'将 '+r.date+' 草稿带入 '+db.date+' 重新核对？不会直接写入。'))return
+ if(!recapConfirm((swap?'当前输入将单独存入待处理草稿。\n':'')+'将 '+r.date+' 草稿带入 '+db.date+' 重新核对？不会直接写入。'))return
  check(same(),'草稿已更新')
  const saved=ownKey13()+':swap:'+crypto.randomUUID()
  if(swap)localStorage.setItem(saved,JSON.stringify(swap))
  restore15(z,r);z.items=[];z.done='';persist13(z)
  if(fault13&&swap){restore15(z,swap);localStorage.removeItem(saved)}
  check(!fault13,fault13)
- }else if(!confirm('确定放弃这份未提交草稿？'))return
+ }else if(!recapConfirm('确定放弃这份未提交草稿？'))return
  check(same(),'原草稿已改变');localStorage.removeItem(r.key);abandon();go('home');scheduleDraft()
 }
 function revive13(){
@@ -118,7 +118,7 @@ function undoable13(){
 }
 function safe13(x,d,u,r,back){
  check(r&&r.origin===d.date&&can(x,d,u,r.area)&&writable(x,d,u,r),'只能恢复本人授权范围内的当日记录')
- check(!r.linked&&!r.linkId&&!r.num&&!r.v.进度&&!r.v.提醒截止&&!back?.num&&!back?.v?.进度&&!back?.v?.提醒截止&&!pics7(d).some(p=>p.target===r.id)&&!d.picks.includes(r.id),'涉及待办、持续提醒、关联记录或照片，请在原记录核对')
+ check(!r.linked&&!r.linkId&&!r.num&&!r.v.进度&&!r.v.提醒截止&&!back?.linked&&!back?.linkId&&!back?.num&&!back?.v?.进度&&!back?.v?.提醒截止&&!pics7(d).some(p=>p.target===r.id)&&!d.picks.includes(r.id),'涉及待办、持续提醒、关联记录或照片，请在原记录核对')
  check(!['next'].includes(r.k),'班次请在排班中调整')
 }
 function reverse13(d,u,r,before,title){
@@ -134,7 +134,7 @@ async function undo13(id){
  const current=draft.src,extra=l.input14&&current.trim()
  check(!draft.busy8&&!writing13&&!fault13&&!draft.items.some(r=>r.editing!=null),'请先完成当前编辑')
  const pendingKey=ownKey13()+':undo:'+crypto.randomUUID()
- if(!confirm((extra?'当前草稿保留，撤销内容单独放回「待处理草稿」。\n':'')+(logs.some(e=>e.after?.num&&!e.before?.num)?'新建的未处理待办也将撤销。\n':'')+'撤销最近一次写入？\n'+logs.map(x=>x.title).join('\n')+'\n保留撤销记录，相关班次需重新确认。'))return
+ if(!recapConfirm((extra?'当前草稿保留，撤销内容单独放回「待处理草稿」。\n':'')+(logs.some(e=>e.after?.num&&!e.before?.num)?'新建的未处理待办也将撤销。\n':'')+'撤销最近一次写入？\n'+logs.map(x=>x.title).join('\n')+'\n保留撤销记录，相关班次需重新确认。'))return
  if(extra)localStorage.setItem(pendingKey,JSON.stringify({date:db.date,who:me,time:now(),src:l.input14,base:l.base15||db.date,opts:l.opts15,token:crypto.randomUUID(),kind:'valid'}))
  try{await tx((x,d,u)=>{
  check(key===key7()&&draft.src===current,'输入已变化');const head=d.log.find(y=>y.rev===+id),batch=d.log.filter(y=>y.batch13===+id)
@@ -168,7 +168,16 @@ async function restore13(date,n,rev){
  })
  const ids=delta(current)
  check(ids.length||!eq(f.picks,current.picks),'与当前内容一致')
- if(!confirm('用定稿 V'+n+' 恢复当前工作稿？\n'+ids.map(id=>{const r=f.rows[id]||current.rows[id];return r.s+' · '+titles[r.k]}).join('\n')+'\n原定稿不变。恢复后两组须重新确认，重新定稿并发送。'))return
+ const conflicts=[]
+ for(const id of ids){
+ const r=current.rows[id],back=f.rows[id]
+ try{
+ check(r&&r.who===me&&(!back||back.area===r.area)&&!current.log.some(l=>l.rev>f.rev&&l.who!==me&&(l.after?.id===id||l.before?.id===id)),'含他人修改或删除')
+ safe13(db,current,me,r,back)
+ }catch(error){conflicts.push((r||back).s+' · '+titles[(r||back).k]+' · '+error.message)}
+ }
+ check(!conflicts.length,'请先逐项核对：'+conflicts.join('、'))
+ if(!recapConfirm('用定稿 V'+n+' 恢复当前工作稿？\n'+ids.map(id=>{const r=f.rows[id]||current.rows[id];return r.s+' · '+titles[r.k]}).join('\n')+'\n原定稿不变。恢复后两组须重新确认，重新定稿并发送。'))return
  await tx((x,d,u)=>{
  check(date===d.date&&canSign(x,d,u)&&d.rev===+rev&&d.finals.some(v=>v.n===+n&&v.rev===f.rev),'权限或版本变化，请刷新')
  guard13(d)
@@ -180,6 +189,7 @@ async function restore13(date,n,rev){
  reverse13(d,u,r,back,'恢复定稿 V'+n+' · '+r.s)
  }
  check(!d.log.some(l=>l.rev>f.rev&&l.who!==u&&l.title==='调整邮件交接项'),'交接选择已被另一个人修改')
+ d.restoreRequest={number:f.n,final_rev:f.rev,rev:+rev}
  const before=d.picks;d.picks=clone(f.picks);d.stamps7=clone(f.stamps7||[])
  log(d,u,'恢复定稿 V'+n+' 为工作稿',before,d.picks,'all')
  for(const a of areas)delete d.signed[a+'C']

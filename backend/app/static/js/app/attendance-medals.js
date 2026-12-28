@@ -76,15 +76,26 @@ function codeClassifications(batch,codes=[]){
 
 export function mountMedalManagement(host,{isCurrent=()=>true}={}){
   if(!host)return;
-  let sequence=0,busy=false,data=null;
+  let sequence=0,busy=false,data=null,selectedMonth;
   const valid=()=>host.isConnected&&isCurrent();
   host.innerHTML=`<section class="panel attendance-medals"><h2>月度全勤勋章</h2><p>不绑定加分。月结且请假数据确认完整后，由各圈管理员分别发放。</p><label>评定月份<input data-medal-month type="month" min="2026-11" value="${esc(previousMonth()<'2026-11'?'2026-11':previousMonth())}"></label><div data-medal-body role="status">正在加载…</div></section>`;
   const monthInput=host.querySelector('[data-medal-month]'),body=host.querySelector('[data-medal-body]');
   async function load(){
     const token=++sequence,month=monthInput.value;
+    selectedMonth=month;
+    if(data?.month!==month){
+      data=null;
+      body.textContent='正在加载…';
+    }
+    if(!medalMonth(month)||month<monthInput.min){
+      body.textContent='请选择 2026 年 11 月或之后的评定月份。';
+      return;
+    }
+    const current=()=>valid()&&token===sequence&&monthInput.value===month;
     try{
       const result=await api('/api/attendance-medals/manage?'+new URLSearchParams({month}));
-      if(!valid()||sequence!==token)return;
+      if(!current())return;
+      if(result.month!==month)throw new Error('评定月份与读取结果不一致，请重新读取。');
       data=result;
       const batch=result.batch;
       body.innerHTML=`<div class="medal-design-preview" data-medal-art-month="${medalMonth(month)||'00'}">${medalArt(month)}<div><span>本月勋章样式</span><strong>${esc(medalMonthLabel(month))}</strong><small>${esc(MEDAL_THEMES[Number(medalMonth(month))-1]?.[0]||'全勤荣誉')}</small></div></div>${month<'2027-01'?'<div class="notice">管理端试用月份：可以核对、发放和调整；不向员工展示或通知，不计正式累计。2027年1月起正式评定，2月起发放。</div>':''}${result.can_import?`<details><summary>全员请假数据导入与确认</summary><p>正常缺勤文件导入成功后会同步全勤勋章数据。下方可单独补导勋章数据，不改变计分或月结。</p><form data-medal-import class="form-stack"><label>处理方式<select name="mode"><option value="append">追加（相同记录不重复）</option><option value="replace">替换该月完整数据</option></select></label><label>全员事务文件<input name="workbook" type="file" accept=".xls" required></label><button type="submit">导入勋章请假数据</button></form>${batch?`<p>${esc(batch.filename)} · ${esc(batch.imported_by)} · ${esc(batch.imported_at)}<br>版本 ${result.revision} · 有效请假 ${batch.leaves} 条 · 异常 ${batch.issues.length} 条 · ${result.data_ready?'已确认完整':'待确认完整'}</p><details><summary>未纳入请假的事务代码（请核对）</summary><p>${batch.ignored_codes.map(esc).join('、')||'无'}</p><p>未知工资代码必须先核实分类，再重新替换导入，不能直接忽略。</p></details>${codeClassifications(batch,result.wage_codes||[])}${batch.issues.length?`<div class="error">异常必须处理后重新替换导入；明确归属的异常只阻断对应圈。</div><details><summary>查看导入异常（${batch.issues.length}条）</summary>${batch.issues.map(issueHTML).join('')}</details>`:''}<button type="button" data-medal-confirm ${result.data_ready?'disabled':''}>确认该月全员数据完整</button>${result.highest?'<button type="button" class="secondary" data-medal-refresh>修正当月人员圈归属快照</button>':''}`:'<p>尚未导入。全月无人请假时，也需导入包含该月正常事务的完整文件以证明月份，并确认完整。</p>'}</details>`:''}${result.highest&&result.data_ready?`<details><summary>修正单个人员的月份归属</summary><p>只修正勋章评定快照，不改变员工当前景点圈。跨圈结果由最高管理员核对相关圈后确认。</p><form data-medal-scope class="form-stack"><label>员工<select name="employee_id" required><option value="">请选择</option>${(result.roster||[]).map(r=>`<option value="${r.id}">${esc(r.name)} · ${esc(r.employee_no)}</option>`).join('')}</select></label><label>评定月份所属圈<select name="attraction_id" required>${result.circles.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><label>核实原因<input name="reason" required maxlength="500"></label><button type="submit" class="secondary">保存月份归属</button></form></details>`:''}${result.unassigned_count?`<p class="notice">${result.unassigned_count} 名人员圈归属未明确，请在现有人员管理中核实。</p>`:''}<div class="medal-circle-list">${result.items.map(item=>{
@@ -93,10 +104,11 @@ export function mountMedalManagement(host,{isCurrent=()=>true}={}){
       }).join('')}</div><p class="field-hint">${esc(result.items[0]?.rule||'依据月结后的有效请假和考勤记录评定。')}</p>`;
       wireMedalArt(body);
       bind();
-    }catch(error){if(valid()&&token===sequence){body.innerHTML=`<p class="error">${esc(error.message)}</p><button type="button" data-medal-retry>重新读取</button>`;body.querySelector('[data-medal-retry]').onclick=load;}}
+    }catch(error){if(current()){data=null;body.innerHTML=`<p class="error">${esc(error.message)}</p><button type="button" data-medal-retry>重新读取</button>`;body.querySelector('[data-medal-retry]').onclick=load;}}
   }
   async function perform(operation){
-    if(busy)return;busy=true;monthInput.disabled=true;body.querySelectorAll('button').forEach(b=>b.disabled=true);
+    if(busy||!valid()||!data||data.month!==monthInput.value)return;
+    busy=true;monthInput.disabled=true;body.querySelectorAll('button').forEach(b=>b.disabled=true);
     try{await operation();await load();}catch(error){toast(error.message,true);await load();}finally{busy=false;monthInput.disabled=false;}
   }
   function bind(){
@@ -136,7 +148,12 @@ export function mountMedalManagement(host,{isCurrent=()=>true}={}){
       try{const out=await api('/api/attendance-medals/history?'+new URLSearchParams({month:data.month,attraction_id:button.dataset.medalHistory}));if(!valid())return;button.closest('[data-medal-circle]').querySelector('[data-medal-history-content]').innerHTML=out.items.map(r=>`<p>${esc(r.time)} · ${esc(r.operator)} · ${esc(r.action)}${r.reason?' · '+esc(r.reason):''}</p>`).join('')||'<p>暂无操作记录</p>';}catch(error){toast(error.message,true);}
     });
   }
-  monthInput.onchange=load;load();
+  // A month picker can emit input, change and a second change on blur.
+  // Deduplicate only picker events, keeping retries and explicit refreshes live.
+  monthInput.oninput=monthInput.onchange=()=>{
+    if(!busy&&monthInput.value!==selectedMonth)load();
+  };
+  load();
   return {refresh:load};
 }
 

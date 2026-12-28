@@ -12,9 +12,9 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from app.v2_auth import V2User, current_user
-from app.database.connection import SessionLocal, get_db
+from app.database.connection import RotationSession as SessionLocal, get_db
 from app.v2_models import Employee
-from app.rotation import contacts
+from app.rotation import contacts, screen_messages
 from app.rotation import service as S
 from app.rotation import daily as D
 from app.rotation import forecast as F
@@ -124,10 +124,16 @@ def operator(user: V2User = Depends(staff)):
 
 
 
+def can_broadcast(user):
+    return (not user.rotation_temporary and not user.rotation_identity_temporary
+            and 'ADMIN' not in user.role_codes and capabilities(user)['can_operate'])
+
+
 def actor(user, *, personal=False):
     return RotationActor('member' if personal else 'supervisor', user.name,
                          member_employee_no=user.employee.employee_no,
-                         entered_by=user.employee, formal=True, temporary=user.rotation_identity_temporary)
+                         entered_by=user.employee, formal=True, temporary=user.rotation_identity_temporary,
+                         can_broadcast=not personal and can_broadcast(user))
 
 
 def _log_management_action(db, aid, clock, user, kind, detail):
@@ -160,8 +166,19 @@ def whoami(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
             'capabilities': {**capabilities(user, db), 'can_maintain_week':can_maintain_week(db,user)}}
 
 
+def _live_session():
+    # These routes already have a RotationRoute slot. Create and close the
+    # dedicated session in the handler's worker, including on auth failure.
+    return SessionLocal(info={'rotation_formal': True})
+
+
 @router.get('/board')
-def board(request: Request, db: Session = Depends(formal_db)):
+def board(request: Request):
+    with _live_session() as db:
+        return _board(request, db)
+
+
+def _board(request: Request, db: Session):
     # Authenticate and read in the same worker so peak requests do not
     # repeatedly queue for a worker between the permission check and the read.
     user = staff(current_user(request, db), db)
@@ -217,26 +234,27 @@ def update_rotation_contacts(payload: contacts.ContactOrder, db: Session = Depen
 
 
 @router.get('/me')
-def me(request: Request, attraction_id: int | None = None, db: Session = Depends(formal_db)):
+def me(request: Request, attraction_id: int | None = None):
+    with _live_session() as db:
+        return _me(request, attraction_id, db)
+
+
+def _me(request: Request, attraction_id: int | None, db: Session):
     from app.rotation.participation import personal_scope
     user = staff(current_user(request, db), db)
     member_no = user.employee.employee_no
     home = user.employee.attraction_id
     member_identity = identity(user)
     member_capabilities = capabilities(user, db)
-    db.rollback()
     version = runtime_for(db).version
-    # SQLite's legacy driver does not begin a transaction on SELECT. Pin a
-    # committed read snapshot so a batch cannot split the state and notices.
-    db.connection().exec_driver_sql("BEGIN")
-    try:
-        aid, choices = personal_scope(db, user, attraction_id)
+    # Keep the scope, state and notices on a single committed snapshot.
+    with S.committed_read(db):
+        decoded = {}
+        aid, choices = personal_scope(db, user, attraction_id, decoded=decoded)
         scopes = {choice['id'] for choice in choices}
         if home:
             scopes.add(home)
-        data = call(S.committed_member_payload, db, aid, member_no, todo_scopes=scopes)
-    finally:
-        db.rollback()
+        data = call(S.committed_member_payload, db, aid, member_no, todo_scopes=scopes, decoded=decoded)
     member_identity['attraction_name'] = next(c['name'] for c in choices if c['id'] == aid)
     data.update(version=version, capabilities=member_capabilities, identity=member_identity,
                 attraction_id=aid, rotation_circles=choices)
@@ -244,14 +262,23 @@ def me(request: Request, attraction_id: int | None = None, db: Session = Depends
 
 
 @router.get('/todo-count')
-def todo_count(db: Session = Depends(formal_db), user: V2User = Depends(staff)):
+def todo_count(request: Request):
     from app.rotation.participation import pending_formal_steps
 
-    return {'rotation_todo_count': pending_formal_steps(db, user.employee.employee_no, user.employee.attraction_id)}
+    with _live_session() as db:
+        user = staff(current_user(request, db), db)
+        employee_no, home = user.employee.employee_no, user.employee.attraction_id
+        with S.committed_read(db):
+            return {'rotation_todo_count': pending_formal_steps(db, employee_no, home)}
 
 
-@router.post('/me/act')
-def me_act(payload: dict, request: Request, db: Session = Depends(formal_db)):
+@router.post('/me/act', name='me_act')
+def confirm_personal(payload: dict, request: Request):
+    with _live_session() as db:
+        return me_act(payload, request, db)
+
+
+def me_act(payload: dict, request: Request, db: Session):
     from app.rotation.participation import personal_scope
     user = staff(current_user(request, db), db)
     if payload.get('group_confirm'):
@@ -271,9 +298,10 @@ def me_act(payload: dict, request: Request, db: Session = Depends(formal_db)):
             selected=payload.get('attraction_id')
             if selected is not None and (not isinstance(selected,int) or isinstance(selected,bool)):
                 raise HTTPException(400,'轮岗景点圈无效')
-            aid,_=personal_scope(db,user,selected)
+            decoded = {}
+            aid,_=personal_scope(db,user,selected,decoded=decoded)
             return call(S.do_live_action, db, aid, actor(user, personal=True),
-                        {**payload, 'pid': user.employee.employee_no})
+                        {**payload, 'pid': user.employee.employee_no}, decoded=decoded)
         except Exception:
             db.rollback()
             raise
@@ -286,7 +314,12 @@ def post_transfer_preview(payload: dict, db: Session = Depends(formal_db), user:
 
 
 @router.post('/act')
-def act(payload: dict, request: Request, db: Session = Depends(formal_db)):
+def act(payload: dict, request: Request):
+    with _live_session() as db:
+        return _act(payload, request, db)
+
+
+def _act(payload: dict, request: Request, db: Session):
     user = operator(staff(current_user(request, db), db))
     if not capabilities(user)['can_manage'] and payload.get('action') in ('set_close',):
         raise HTTPException(403, '此操作需要主管或经理权限')
@@ -464,6 +497,10 @@ def daily_transfer_preview(day: str, payload: dict, db: Session = Depends(formal
 
 @router.post('/daily/{day}')
 def daily_edit(day: str, payload: dict, db: Session = Depends(formal_db), user: V2User = Depends(manager)):
+    # 旧页面可能没有覆盖提示。首次生成仍以 revision=0 提交，D.edit 在事务内核对实际版本。
+    if (payload.get('action') == 'draft_generate' and payload.get('revision') != 0
+            and payload.get('confirm_regenerate') is not True):
+        raise HTTPException(409, '重新生成会覆盖已有预排，请刷新页面并确认后再操作')
     call(D.edit, db, board_attraction_id(db,user), actor(user), parse_iso_date(day).isoformat(), payload)
     return {'ok': True}
 
@@ -491,10 +528,32 @@ def config(db: Session = Depends(formal_db), user: V2User = Depends(manager)):
         row = S.day_row(db, aid, day)
         counts = late_shift_counts(db, aid, day, S.day_state(row) if row else None)
         settings = S.settings_of(cfg)
-        return {'lines':S.lines_of(cfg),'settings':settings,'defaults':S.E.DEFAULT_SETTINGS,
+        return {'lines':S.lines_of(cfg,day),'settings':settings,'defaults':S.E.DEFAULT_SETTINGS,
+                'screenTicker': screen_messages.playback(cfg) if can_broadcast(user) else None,
                 'late_shifts': {'date': day, 'options': sorted(counts.items()),
                                 'defaults': F.default_late_shifts(counts),
                                 'selected': settings.get('lateShiftsByDay', {}).get(day)}}
+
+
+@router.put('/screen-ticker')
+def save_screen_ticker(payload: screen_messages.Playback, db: Session = Depends(formal_db),
+                       user: V2User = Depends(manager)):
+    if not can_broadcast(user):
+        raise HTTPException(403, '仅轮岗主管和经理可设置大屏播放时间')
+    with S.transaction(db):
+        reserve_writer(db)
+        aid = board_attraction_id(db, user)
+        cfg = S.load_config(db, aid)
+        values = payload.model_dump()
+        if screen_messages.playback(cfg) != values:
+            saved = json.loads(cfg.settings_json or '{}')
+            saved[screen_messages.SETTING] = values
+            cfg.settings_json = S._dumps(saved)
+            cfg.updated_by_id = user.id
+            cfg.updated_at = datetime.now()
+            _log_management_action(db, aid, S.clock_now(cfg), user, 'config_save', {'screenTicker': values})
+            S.mark_changed(db, affects_drafts=False)
+        return values
 
 
 @router.put('/config')
@@ -756,12 +815,17 @@ async def stream(request: Request, personal: bool = False):
     identity = await checked_identity(getattr(request, 'scope', None))
     async def events():
         last = None
-        idle = 0
-        checked_at = asyncio.get_running_loop().time()
+        loop = asyncio.get_running_loop()
+        checked_at = sent_at = loop.time()
         runtime = runtime_for(formal=True)
+        person = identity[1] if personal else None
+
+        def current_version():
+            return f'{runtime.sync_epoch}:{runtime.personal_versions.get(person, 0)}' if personal else runtime.version
+
         while not await request.is_disconnected():
-            version = f'{runtime.sync_epoch}:{runtime.personal_versions.get(identity[1], 0)}' if personal else runtime.version
-            now = asyncio.get_running_loop().time()
+            version = current_version()
+            now = loop.time()
             if (last is not None and last != version) or now - checked_at >= 10:
                 try:
                     if await checked_identity() != identity:
@@ -771,11 +835,10 @@ async def stream(request: Request, personal: bool = False):
                 checked_at = now
             if last != version:
                 last = version
-                idle = 0
+                sent_at = now
                 yield f'data: {version}\n\n'
-            elif idle >= 15:
-                idle = 0
+            elif now - sent_at >= 15:
+                sent_at = now
                 yield ': ping\n\n'
-            await asyncio.sleep(1)
-            idle += 1
+            await runtime.updates.wait(person, lambda: current_version() != last, 1.0)
     return StreamingResponse(events(),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})
