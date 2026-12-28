@@ -16,8 +16,9 @@ const accounts = {
 
 async function startFixture() {
   const root = path.resolve(__dirname, '../..');
-  const venv = path.join(root, '.venv', process.platform==='win32'?'Scripts/python.exe':'bin/python');
-  const python = process.env.PYTHON || (fs.existsSync(venv) ? venv : 'python');
+  const executable = process.platform==='win32'?'Scripts/python.exe':'bin/python';
+  const python = process.env.PYTHON || ['backend/.venv','.venv']
+    .map(dir=>path.join(root,dir,executable)).find(file=>fs.existsSync(file)) || 'python';
   const child = spawn(python, ['-X','utf8',path.join(__dirname,'language_roles_fixture.py')], {
     cwd:root, windowsHide:true, stdio:['pipe','pipe','pipe'],
   });
@@ -92,7 +93,14 @@ async function checkReport(page) {
       total++;
     }
     if(mode==='brief'){
+      // Release announcements keep the workbench inert until acknowledged.
+      const acknowledge=page.locator('[data-announcement-close]');
+      if(await acknowledge.isVisible()){
+        await acknowledge.click();
+        await acknowledge.waitFor({state:'detached'});
+      }
       await page.fill('#hrReportMeetingNotes','保存\n提交');
+      assert.equal(await page.inputValue('#hrReportMeetingNotes'),'保存\n提交');
       await page.locator('.hr-brief-rows[translate=no]').waitFor();
       assert.deepEqual(await page.locator('.hr-brief-row').allTextContents(),['保存','提交']);
     }

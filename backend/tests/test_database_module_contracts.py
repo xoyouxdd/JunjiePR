@@ -258,6 +258,9 @@ def test_failed_migration_remains_unrecorded_and_completed_step_is_preserved(mon
 
 def mock_bootstrap(monkeypatch):
     calls = []
+    # The real warehouse migration runs before create_all. Keep its connection
+    # independent of runtime files when directory creation is mocked below.
+    monkeypatch.setattr(bootstrap, "engine", create_engine("sqlite://"))
 
     class FakeSession:
         def commit(self):
