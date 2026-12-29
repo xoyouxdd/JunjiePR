@@ -10,7 +10,7 @@
       const original=before.find(p=>p.occ===post.occ);
       rows.push({pid:post.occ,name:post.occName,from:original?.name||'待上岗',to:post.name,
         key:post.key,original,newWorker:!original,seven:post.seven,missed:post.missedCheckIn,
-        fixed:post.mode101?.phase==='fixed'?'101 跳过':post.hold?'定岗':'',outcome:'post'});
+        fixed:post.mode101?.phase==='fixed'?(original?'101 跳过':'101 接替'):post.hold?'定岗':'',outcome:'post'});
     }
     for(const post of before){
       if(!post.occ||after.some(p=>p.occ===post.occ))continue;
@@ -37,7 +37,10 @@
       if(!after||post.open&&after.open===false)notices.push(`撤岗 · ${post.name}`);
     }
     if(task.kind==='push7'&&!rows.some(r=>r.kind==='push7'))notices.push('接替7点班 · 按指定岗位执行');
-    if(task.kind==='mode101_exit'||(task.beforePosts||[]).some(p=>p.mode101?.phase==='return'&&p.mode101.target===null&&rows.some(r=>r.pid===p.occ&&r.outcome!=='post')))notices.push('101 待下线 · 优先接替，表头不变');
+    const relieved=outcome=>(task.beforePosts||[]).some(p=>p.mode101&&rows.some(r=>r.pid===p.occ&&r.outcome===outcome));
+    if(relieved('away')&&(task.beforePosts||[]).some(p=>p.mode101?.phase==='fixed'))notices.push('101 模式 · 直接接替，原人员出圈');
+    else if(relieved('done'))notices.push('103 恢复 · 直接接替，原人员下班');
+    else if(task.kind==='mode101_exit'||(task.beforePosts||[]).some(p=>p.mode101?.phase==='return'&&p.mode101.target===null&&rows.some(r=>r.pid===p.occ&&r.outcome!=='post')))notices.push('101 待下线 · 优先接替，表头不变');
     else if((task.beforePosts||[]).some(p=>p.mode101?.phase==='fixed'))notices.push('101 模式 · 置灰岗位按指定路线跳过');
     else if((task.beforePosts||[]).some(p=>p.mode101))notices.push('101 待恢复 · 按指定路线接替');
     // Preserve any special instructions not covered by a known movement type.
@@ -151,6 +154,13 @@
     const minutes=Math.floor(now-until);
     return minutes?'回圈时间已超 '+minutes+' 分钟':'回圈时间已超不足 1 分钟';
   }
+  function batchDestination(preview,formatTime){
+    if(!preview)return '';
+    const destination=preview.line
+      ?`${esc(preview.line)}线 · ${esc(preview.entryPost)}`
+      :`休息至 ${esc(formatTime(preview.restUntil))}`;
+    return `<span class="rt-go" data-batch-preview>预计 ${destination}</span>`;
+  }
   function sessionMarker(){
     return /(?:^|;\s*)rc_rotation_session_change=([^;]*)/.exec(document.cookie)?.[1]||'';
   }
@@ -158,5 +168,5 @@
     if(seconds===null)return '';
     return boarding?`${seconds}s`:`${Math.floor(seconds/60)}分${String(seconds%60).padStart(2,'0')}s`;
   }
-  globalThis.RotationTaskPresentation={render,departureReceipt,boardingTask,movements,legend,syncExceptionEditor,awayTime,sessionMarker,boardingCountdown};
+  globalThis.RotationTaskPresentation={render,departureReceipt,boardingTask,batchDestination,movements,legend,syncExceptionEditor,awayTime,sessionMarker,boardingCountdown};
 })();

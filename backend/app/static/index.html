@@ -44,7 +44,15 @@
         <div class="skin-story-wish-host"></div>
         <div class="skin-story-art" aria-hidden="true"><span class="skin-medal-art"></span><span class="skin-portrait skin-portrait-back"></span><span class="skin-portrait skin-portrait-front"></span><span class="skin-story-spark">✦</span></div>
       </section>
-      <div id="app"><section class="empty">正在加载…</section></div>
+      <div id="app">
+        <section class="empty" role="status">
+          <span>正在加载…</span>
+          <div class="startup-help">
+            <p>加载时间较长，请检查网络后重试。如果多次失败，请尝试更新浏览器或手机系统。</p>
+            <a class="primary" href="">重新加载</a>
+          </div>
+        </section>
+      </div>
     </main>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>

@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
-const { chromium } = require('./support/browser-runtime.cjs');
+const { chromium, webkit } = require('./support/browser-runtime.cjs');
 const { resetAndPublish } = require('./support/rotation-daily-fixture.cjs');
 
 const date = '2026-10-04';
@@ -41,7 +41,9 @@ async function main() {
       await pause(300);
     }
     assert(ready, log);
-    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    browser = process.env.ROTATION_CHECK_IN_ENGINE === 'webkit'
+      ? await webkit.launch({ headless: true })
+      : await chromium.launch({ channel: 'msedge', headless: true });
     const manager = await browser.newContext();
     const login = (context, employee_no, credential = password) =>
       context.request.post(base + '/api/login', { data: { employee_no, password: credential } }).then(ok);
@@ -69,6 +71,16 @@ async function main() {
         await ok(await context.request.post(releaseUrl + '/read', { data: { version: announcement.release.version } }));
       }
       const page = await context.newPage();
+      if (pid === 'CMTEST01') {
+        // Only add a second choice. The selected circle, real SSE updates and
+        // batch destinations still come from the disposable HTTP server.
+        await page.route(/\/api\/rotation-board\/me(?:[?].*)?$/, async route => {
+          const response = await route.fetch();
+          const data = await response.json();
+          if (data.rotation_circles?.length === 1) data.rotation_circles.push({id:9999,name:'支援圈'});
+          await route.fulfill({response, json:data});
+        });
+      }
       page.on('pageerror', error => errors.push(error.message));
       await page.goto(base + '/?view=actionCenter');
       await page.locator('.rt-personal-task').waitFor();
@@ -107,15 +119,32 @@ async function main() {
     assert(await first.banner.evaluate(node => node.classList.contains('rt-shift-reminder-urgent')));
 
     const post = '**/api/rotation-board/me/act';
-    await first.page.route(post, route => route.fulfill({ status: 409, json: { detail: '模拟提交未成功' } }), { times: 1 });
+    const picker = first.page.locator('[data-personal-circle]');
+    const selected = await picker.inputValue();
+    let selectionDuringCheckIn;
+    await first.page.route(post, async route => {
+      // A selection made during a pending submission cannot change the card's scope.
+      await picker.selectOption('9999');
+      selectionDuringCheckIn = await picker.inputValue();
+      await route.fulfill({ status: 409, json: { detail: '模拟提交未成功' } });
+    }, { times: 1 });
     await first.sign.click();
     await first.page.getByText('模拟提交未成功', { exact: true }).waitFor();
+    assert.equal(selectionDuringCheckIn, selected);
+    assert.equal(await picker.inputValue(), selected);
     assert.equal((await first.member()).person.batchCheckedIn, false);
     assert.equal(await first.banner.getByText('上班卡打了吗？').count(), 0);
     await expectCount(first, 1);
+    const signStart = performance.now();
     await first.sign.click();
     await first.banner.getByText('上班卡打了吗？').waitFor();
+    const signVisible = performance.now();
     assert.equal((await first.member()).person.batchCheckedIn, true);
+    // The preview arrives through the normal personal update channel, without a reload.
+    await first.page.locator('[data-batch-preview]').waitFor({timeout:10000});
+    console.log('Local first check-in, click to confirmation / preview (ms)',
+      Math.round(signVisible - signStart), Math.round(performance.now() - signStart));
+    assert.equal(await first.page.locator('[data-rotation-task=depart]').count(),0);
     await expectCount(first, 0);
     await first.page.reload();
     await first.banner.getByText('上班卡打了吗？').waitFor();
@@ -128,6 +157,31 @@ async function main() {
     await first.page.reload();
     await first.page.getByText(/已到确认成功 · 等待排岗/).waitFor();
     assert.equal(await first.banner.isVisible(), false);
+
+    // A focused circle picker must not freeze the rest of the personal card.
+    const initial = (await first.member()).person.batchPreview;
+    const live = (await ok(await manager.request.get(base + '/api/rotation-board/board'))).day;
+    const line = live.lines.find(l => l.id === initial.line);
+    const index = line.posts.findIndex(p => p.key === initial.postKey);
+    assert(index >= 0 && line.posts[index].occ);
+    await picker.focus();
+    for (const on of [true, false]) {
+      const update = first.page.waitForResponse(async response => {
+        if (!/\/api\/rotation-board\/me(?:[?].*)?$/.test(response.url()) || !response.ok()) return false;
+        const preview = (await response.json()).person?.batchPreview;
+        return !!preview && (preview.postKey !== initial.postKey) === on;
+      }, {timeout:10000});
+      await ok(await manager.request.post(base + '/api/rotation-board/act', {data:{
+        action:'post_hold', pid:line.posts[index].occ, line:line.id, i:index, on, reason:'现场'
+      }}));
+      const preview = (await (await update).json()).person.batchPreview;
+      await first.page.locator('[data-batch-preview]').filter({
+        hasText:preview.line+'线 · '+preview.entryPost
+      }).waitFor({timeout:5000});
+      assert.equal(await picker.inputValue(), selected);
+      assert(await picker.evaluate(el => el === document.activeElement));
+    }
+    await picker.blur();
 
     const second = await employee('CMTEST02');
     // The database commits, but the response is lost. The existing receipt recovery must show exactly one prompt.
@@ -151,6 +205,36 @@ async function main() {
     await third.sign.waitFor();
     await expectCount(third, 1);
     const lateToken = (await third.member()).person.confirmationTokens.batch_check_in;
+    const expected = new Map();
+    await second.page.locator('[data-batch-preview]').waitFor();
+    for (const signed of [first, second]) {
+      const {person} = await signed.member();
+      const preview = person.batchPreview;
+      assert(preview?.entryPost && !person.canDepart && !person.batchResult);
+      await signed.page.locator('[data-batch-preview]').filter({hasText:preview.entryPost}).waitFor();
+      expected.set(person.pid, [preview.line, preview.postKey, preview.entryPost]);
+    }
+    assert.notDeepEqual(...expected.values());
+    assert(!(await third.member()).person.batchPreview);
+    const board = await manager.newPage();
+    board.on('pageerror', error => errors.push(error.message));
+    await board.goto(base + '/rotation-board');
+    await board.locator('.rt-board').waitFor();
+    const display = await browser.newContext();
+    await login(display, '6666666', '1243');
+    const screen = await display.newPage();
+    screen.on('pageerror', error => errors.push(error.message));
+    await screen.goto(base + '/rotation/screen');
+    await screen.locator('#rtScreenTotals').waitFor();
+    for (const side of [board, screen]) {
+      assert.equal(await side.locator('.rt-shift-reminder').count(), 0);
+      for (const [line,,post] of expected.values()) {
+        const label = side.locator('[data-batch-preview]').filter({hasText:line+'线 · '+post}).first();
+        await label.waitFor();
+        assert(await label.evaluate(el => el.getBoundingClientRect().right <= el.closest('.rt-chip').getBoundingClientRect().right + 1));
+      }
+    }
+    const dispatchStart = performance.now();
     await clock('13:29:00');
     await third.banner.waitFor({ state: 'hidden' });
     await expectCount(third, 0);
@@ -164,22 +248,19 @@ async function main() {
       const { person, confirmations } = await signed.member();
       assert.equal(person.state, 'onpost', person.pid + ' was not assigned by the batch');
       assert(person.line && person.post);
+      assert.deepEqual([person.line,person.batchResult.postKey,person.post],expected.get(person.pid));
+      assert(!person.batchPreview);
       assert.equal(confirmations.filter(receipt => receipt.action === 'batch_check_in').length, 1);
       assert.equal(await signed.banner.isVisible(), false);
     }
 
-    const board = await manager.newPage();
-    board.on('pageerror', error => errors.push(error.message));
-    await board.goto(base + '/rotation-board');
-    await board.locator('.rt-board').waitFor();
-    assert.equal(await board.locator('.rt-shift-reminder').count(), 0);
-    const display = await browser.newContext();
-    await login(display, '6666666', '1243');
-    const screen = await display.newPage();
-    screen.on('pageerror', error => errors.push(error.message));
-    await screen.goto(base + '/rotation/screen');
-    await screen.locator('#rtScreenTotals').waitFor();
-    assert.equal(await screen.locator('.rt-shift-reminder').count(), 0);
+    for (const side of [board, screen]) {
+      await side.waitForFunction(() => !document.querySelector('[data-batch-preview]'));
+    }
+    console.log('Local dispatch, clock change to completed UI and receipt checks (ms)',
+      Math.round(performance.now() - dispatchStart));
+    // End the three afternoon sessions before logging the same workers in on another date.
+    await Promise.all([first, second, third].map(member => member.context.close()));
 
     const earlyClock = time => clock(time, '2026-10-06');
     await earlyClock('06:44:00');
@@ -253,6 +334,7 @@ async function main() {
       await expectCount(unsignedMember, 0);
       assert.deepEqual(positions(await readBoard()), positions(before));
       assert.equal((await act(correction)).duplicate, true);
+      await member.context.close();
       await unsignedMember.context.close();
     };
     await checkEarly('CMTEST01', 'CMTEST02', '06:45:00', '06:57:00', 'member');

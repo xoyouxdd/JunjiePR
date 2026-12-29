@@ -25,6 +25,20 @@ const root=path.resolve(__dirname,'../..'),sleep=ms=>new Promise(r=>setTimeout(r
     throw error;
   });
   assert.equal(await openingBadge.innerText(),'7点');
+  const removed=initial.push7_recommendations[0].candidate;
+  assert(removed);
+  await ok(await context.request.post(url,{data:{action:'draft_person',operation:'pool',pool:'other',
+    pid:removed,revision:initial.revision}}));
+  await page.evaluate(date=>loadDaily(date,''),date);
+  const updated=await ok(await context.request.get(url)),replacement=updated.push7_recommendations[0].candidate;
+  assert(updated.draft.persons[removed].plannedOther && replacement && replacement!==removed);
+  const settings=page.locator('.rt-daily-settings > summary');
+  await settings.click();
+  const relief=page.locator('[data-list="push7"]').first();
+  assert.equal(await relief.inputValue(),replacement);
+  assert.equal(await relief.locator('option[value="'+removed+'"]').count(),0);
+  assert.match(await page.locator('.rt-daily-settings').innerText(),/07:15–13:45.*历史/);
+  await settings.click();
   const liveBadges=await page.evaluate(()=>{
     const post={name:'小C',open:true,seven:1,occ:'early'};
     const line={id:'A',active:true,posts:[post]};

@@ -1,7 +1,7 @@
 """Compute moves against explicit real or projected positions without swapping engine state."""
 from app.rotation import mode101
 from app.rotation.engine import ActionError
-from app.rotation.policies import handoff_indexes, indexes, occupant
+from app.rotation.policies import dedicated_relief, handoff_indexes, indexes, occupant, tower_relief_kind
 
 
 def seven_exit_outcome(eng, person, at):
@@ -9,24 +9,35 @@ def seven_exit_outcome(eng, person, at):
     return 'away' if absence and absence['start'] <= at else 'rest'
 
 
-def route(eng, assignment, at, entry=None, *, through_opening=None, line=None):
+def tower_exit_outcome(eng, post, person, at, kind):
+    """One destination for the actual handoff and the supervisor's confirmation."""
+    if person.get('requestedExit') == 'sick':
+        return 'sick'
+    if mode101.leaving_shift(eng, post, person, at):
+        return 'done'
+    if mode101.requested_out(post, person):
+        return 'away'
+    if kind == 'push7':
+        return seven_exit_outcome(eng, person, at)
+    if kind == 'mode101_exit' and (person.get('requestedExit') == 'out' or eng.scheduled_exit(person, at)):
+        return 'away'
+    return 'rest'
+
+
+def route(eng, assignment, at, entry=None, *, through_opening=None, line=None, batch_reliefs=None):
     line = eng.line(assignment['line']) if line is None else line
     kind = assignment['kind']
     target = assignment.get('target')
-    ix = indexes(line, at)
+    ix = indexes(line, at, relief_people=eng.P if kind in ('out', 'push7') and target else None,
+                 exclude_keys=batch_reliefs)
     if entry is None:
-        ix = handoff_indexes(eng, line, ix, at, target)
-    waiting_post = next((line['posts'][i] for i in ix if line['posts'][i].get('occ') == target
-                         and mode101.waiting_exit(line['posts'][i])), None) if target else None
-    if kind == 'mode101_exit' or kind == 'push7' and waiting_post is not None:
-        post = waiting_post
-        if post is None:
+        ix = handoff_indexes(eng, line, ix, at, target, batch=batch_reliefs is not None)
+    post = next((line['posts'][i] for i in ix if line['posts'][i].get('occ') == target
+                 and line['posts'][i].get('mode101')), None) if target else None
+    if post is not None or kind == 'mode101_exit':
+        if post is None or tower_relief_kind(eng, post, eng.P.get(target), at) != kind:
             raise ActionError('101 待下线人员已变化，请重新查看安排')
-        person = eng.P[target]
-        outcome = (seven_exit_outcome(eng, person, at) if kind == 'push7'
-                   else {'sick': 'sick', 'out': 'away'}.get(person.get('requestedExit'), 'rest'))
-        if kind != 'push7' and outcome == 'rest' and eng.scheduled_exit(person, at):
-            outcome = 'away'
+        outcome = tower_exit_outcome(eng, post, eng.P[target], at, kind)
         return [{'pid': assignment['owner'], 'from': None, 'to': post['key']},
                 {'pid': target, 'from': post['key'], 'to': None, 'outcome': outcome}]
     if target or through_opening is not None:
@@ -68,6 +79,10 @@ def route(eng, assignment, at, entry=None, *, through_opening=None, line=None):
         if i <= skip_through:
             continue
         post = line['posts'][i]
+        # A manual push starting elsewhere must not consume a dedicated handoff.
+        if (entry is not None and i != entry and post.get('mode101')
+                and dedicated_relief(eng, post, eng.P.get(post.get('occ')), at)):
+            continue
         moves.append({'pid': carry, 'from': source, 'to': post['key']})
         carry, source = occupant(eng, post, at), post['key']
         if not carry:

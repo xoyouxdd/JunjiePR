@@ -121,10 +121,72 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
     await page.getByLabel('应到岗位').selectOption(nextPost.key);
     await page.getByRole('button',{name:'确定',exact:true}).click();
     await page.waitForFunction(key=>RT.data.day.lines[0].posts[0].mode101.target===key,nextPost.key);
+    for(const width of [390,1440]){
+      await page.setViewportSize({width,height:844});
+      const dialog=page.getByRole('dialog');
+      if(width===1440&&engine==='edge'){
+        await fixed.dragTo(page.locator('[data-f-pool=away]'));
+      }else{
+        await fixed.click();
+        await dialog.locator('[data-mode101-away]').click();
+      }
+      await dialog.getByText('接替人员到岗后出圈，岗位继续保持 101。',{exact:true}).waitFor();
+      await dialog.locator('[name=reason]').fill('现场支援');
+      await dialog.getByRole('button',{name:'确认等待接替',exact:true}).click();
+      await dialog.waitFor({state:'hidden'});
+      await page.waitForFunction(pid=>RT.data.day.persons.some(p=>p.pid===pid&&p.pendingAwayRequest),tower.occ);
+      assert.match(await fixed.innerText(),/等待接替出圈/);
+      const pending=await context.request.get(base+'/api/rotation-board/board').then(r=>r.json());
+      assert(pending.day.mode101Active);
+      assert.equal(pending.day.lines[0].posts[0].occ,tower.occ);
+      assert.equal(pending.day.lines[0].posts[1].occ,nextPost.occ);
+      await fixed.click();
+      await dialog.locator('[data-mode101-cancel-away]').click();
+      await dialog.waitFor({state:'hidden'});
+      await page.waitForFunction(pid=>RT.data.day.persons.some(p=>p.pid===pid&&!p.requestedExit),tower.occ);
+      assert.equal(await page.evaluate(()=>RT.data.day.lines[0].posts[0].mode101.target),nextPost.key);
+    }
+    await fixed.click();
+    await page.locator('[data-mode101-away]').click();
+    await page.getByRole('button',{name:'确认等待接替',exact:true}).click();
+    await page.waitForFunction(pid=>RT.data.day.persons.some(p=>p.pid===pid&&p.pendingAwayRequest),tower.occ);
     await page.getByRole('button',{name:'结束 101 模式',exact:true}).click();
+    await page.getByRole('dialog').getByText(/准备下班的人员优先在原岗交接/).waitFor();
     await page.getByRole('button',{name:'确认结束',exact:true}).click();
     await page.waitForFunction(()=>RT.data.day.lines[0].posts[0].mode101.phase==='return');
     await page.locator('.rt-mode101-fixed').waitFor({state:'detached'});
+    const recovery=await context.request.get(base+'/api/rotation-board/board').then(r=>r.json());
+    const standby=recovery.day.persons.find(p=>['ready','rest','pending'].includes(p.state));
+    assert(standby,'expected an available person for direct relief');
+    const confirmRelief=page.getByRole('dialog');
+    for(const width of [390,1440]){
+      await page.setViewportSize({width,height:844});
+      if(width===390){
+        await page.locator(`[data-f-person="${standby.pid}"]:visible`).first().click();
+        await confirmRelief.locator('[data-f-operation=place]').click();
+        await confirmRelief.locator('[name=scope]').selectOption('line:A1');
+        await confirmRelief.locator('[name=choice]').selectOption(tower.key);
+        await confirmRelief.getByRole('button',{name:'下一步',exact:true}).click();
+      }else{
+        await page.locator(`[data-f-drag="${standby.pid}"]:visible`).first().dragTo(towerRow);
+      }
+      await confirmRelief.getByText('直接接替，表头时间不变。',{exact:true}).waitFor();
+      assert.match(await confirmRelief.innerText(),/→ 出圈/);
+      assert.equal(await confirmRelief.locator('[name=place_mode],[name=update_sort_time]').count(),0);
+      if(width===390){
+        await confirmRelief.locator('[data-close]').click();
+        await confirmRelief.locator('[name=choice]').waitFor();
+        await confirmRelief.locator('[data-close]').first().click();
+      }else{
+        await confirmRelief.getByRole('button',{name:'直接接替',exact:true}).click();
+      }
+      await confirmRelief.waitFor({state:'hidden'});
+    }
+    await page.waitForFunction(pid=>RT.data.day.lines[0].posts[0].occ===pid,standby.pid);
+    const relieved=await context.request.get(base+'/api/rotation-board/board').then(r=>r.json());
+    assert.equal(relieved.day.persons.find(p=>p.pid===tower.occ).state,'away');
+    assert.equal(relieved.day.lines[0].posts[1].occ,nextPost.occ);
+    assert.equal(relieved.day.lines[0].sortAt,recovery.day.lines[0].sortAt);
     // Leave the old live page before changing its session through the fixture API.
     await page.goto('about:blank');
     await context.request.post(base+'/api/logout');assert((await context.request.post(base+'/api/login',{data:{employee_no:'9710020',password:'formal-fixture-2026'}})).ok());

@@ -564,6 +564,10 @@ th { background: var(--neutral-bg); font-weight: 700; white-space: nowrap; }
   }
 }
 .empty { padding: 32px; color: var(--muted); text-align: center; }
+/* Keep a native retry link usable even if the entry module cannot run. */
+@keyframes startup-wait { from { visibility: hidden; } to { visibility: visible; } }
+.startup-help { max-width: 26em; margin: 0 auto; line-height: 1.6; animation: startup-wait 0s 12s backwards; }
+.startup-help a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: var(--radius-sm); text-decoration: none; }
 .section-gap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; width: 100%; min-width: 0; }
 .section-gap > *, .panel, #enteredBox { width: 100%; max-width: 100%; min-width: 0; }
 .mobile-records { display: grid; gap: 0; border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; }

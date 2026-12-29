@@ -16,9 +16,10 @@ class RouteChange:
     advances_clock: bool
 
 
-def prepare_change(line, assignment, moves, at):
-    return RouteChange(line, assignment, moves, at, indexes(line, at),
-                       sort_time_advances(line, assignment, moves, at))
+def prepare_change(line, assignment, moves, at, *, batch_reliefs=()):
+    participants = indexes(line, at, exclude_keys=batch_reliefs)
+    return RouteChange(line, assignment, moves, at, participants,
+                       sort_time_advances(line, assignment, moves, at, participants=participants))
 
 
 def apply_occupancy(posts, moves, *, stamp=None, starts=None, at=None):

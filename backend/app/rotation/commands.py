@@ -13,6 +13,8 @@ def configure_mode101(eng, body, now, actor):
     if body['action'] == 'mode101_target':
         if not post.get('occ'):
             raise ActionError('此岗位没有需要调整的人员')
+        if mode101.leaving_shift(eng, post, eng.P[post['occ']], now):
+            raise ActionError('准备下班，等待直接接替')
         key = body.get('target_post_key')
         options = {candidate['key']: candidate['name'] for candidate in mode101.target_options(line, index)}
         if key is not None and (not isinstance(key, str) or key not in options):
@@ -38,10 +40,20 @@ def configure_mode101(eng, body, now, actor):
             raise ActionError('请选择已开放且可交换的岗位')
         if mode101.fixed(destination):
             fixed_posts.append(destination)
+    elif incoming['state'] == 'onpost':
+        # The desktop picker supplies the incoming worker, while dragging a
+        # fixed worker supplies the source and destination keys explicitly.
+        source_line, source_index = eng.find_post(incoming['pid'])
+        if source_line is not None:
+            source = source_line['posts'][source_index]
+            if mode101.fixed(source) and source is not post:
+                fixed_posts.append(source)
     previous = destination.get('occ')
+    if incoming['state'] == 'onpost' and (incoming.get('requestedExit') or eng.P.get(previous, {}).get('requestedExit')):
+        raise ActionError('请先取消等待接替，再交换在岗人员')
     F.manual_place(eng, incoming['pid'], destination_line['id'], destination_index, 'swap', now, actor,
                    allow_fixed=tuple(slot['key'] for slot in fixed_posts))
     for slot in fixed_posts:
-        slot['mode101'] = {'target': slot['key'], 'phase': 'fixed'}
+        mode101.reset_fixed(slot)
     eng.h.log('mode101_swap', actor, incoming['pid'], destination_line['id'], destination['name'],
               {'previous': previous, 'fixedPost': post['key']})

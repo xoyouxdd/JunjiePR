@@ -123,7 +123,10 @@ function draftSettings(data, deferredLines=null, pendingRoles=null) {
     deferredLines?.set(String(l.id),fields);
     return `<details data-draft-line="${esc(l.id)}"><summary>${esc(l.id)}线 · 选择预排人员</summary>${deferredLines?'':fields()}</details>`;
   }).join('');
-  const early=rot.filter(p=>draft.ruleVersion===2?p.start===435&&!p.initialPool:p.start>=420&&p.start<=435),lates=rot.filter(p=>p.start>=720);
+  const early=rot.filter(p=>draft.ruleVersion===2
+    ?p.start===435&&!p.initialPool&&!p.plannedOther&&!p.manualPaused
+    :p.start>=420&&p.start<=435);
+  const lates=rot.filter(p=>p.start>=720);
   const earlyKeys=Object.keys(plan.seven).sort((a,b)=>{const order=key=>{const [lid,i]=key.split('#');return draft.lines.find(l=>l.id===lid)?.posts[Number(i)]?.seven||9;};return order(a)-order(b);});
   const recommendations=data.push7_recommendations??earlyKeys.map((key,i)=>{
     const target=plan.seven[key];
@@ -136,7 +139,7 @@ function draftSettings(data, deferredLines=null, pendingRoles=null) {
   return `${draft.draftAlerts.map(a=>`<div class="rt-warn">${esc(a)}</div>`).join('')}
       <div class="rt-row"><label class="rt-daily-field">营业闭园时间<input type="time" id="draftClose" value="${esc(draft.closeAt||'')}"></label></div>
       ${placements}
-      <h3>推7点和送失物</h3><p class="field-hint">7点岗位按所选人员实际班次生效。${draft.ruleVersion===2?'推7点按历史实际完成次数推荐候选，确认时按实际站位顺推。':'推7点仅针对实际07:00班次人员，保留本周次数推荐。'}</p>
+      <h3>推7点和送失物</h3><p class="field-hint">7点岗位按所选人员实际班次生效。${draft.ruleVersion===2?'推7点优先推荐符合条件的 07:15–13:45 短班，同组内按历史完成次数从少到多推荐。确认时按实际站位顺推。':'推7点仅针对实际07:00班次人员，保留本周次数推荐。'}</p>
       <div class="rt-row"><span>推7点</span>${push7Selects||'今天没有预排的07:00人员'}</div>
       <div class="rt-row"><span>送失物</span>${Array.from({length:Math.max(2,plan.lost.length)},(_,i)=>`<select data-list="lost">${option(plan.lost[i],lates)}</select>`).join(' ')}</div>
       <h3>人员角色</h3><p class="field-hint">OP及不轮岗设置仅影响轮岗安排。</p>
@@ -1401,7 +1404,7 @@ function memberView() {
   const n = nowMin();
   if(d.readOnly)return `<section class="panel rt-todo"><h2>我的轮岗</h2><p role="status">旧版轮岗记录仅供查看。</p><p>${esc(p?.name||'')} ${esc(p?.line||'')} ${esc(p?.post||'')}</p></section>`;
   if(p&&rotationTaskPaused(p))return `<section class="panel rt-todo"><h2>关联任务待处理</h2><strong>${esc(p.name)}</strong><p role="status">${p.timeoutPending?'等待前序完成后更新任务，暂不计确认超时':'同线关联任务待负责人核实，暂不计确认超时'}</p><p>旧详情暂停执行，请等待更新后的安排。</p></section>`;
-  const assignment=p?rotationAssignment(p):null;
+  const assignment=p&&!p.batchPreview?rotationAssignment(p):null;
   const open = d.notices.filter(x => x.status === 'open');
   const done = d.notices.filter(x => x.status !== 'open');
   const action = p && (['walkback', 'pending'].includes(p.state)||opWaiting(p)) ? 'arrive' : assignment ? 'depart' : null;
@@ -1427,7 +1430,8 @@ function memberView() {
   if (p.state === 'heading') status = `前往 ${esc(p.assign ? p.assign.line : '')} 线，约 ${hm(p.arriveAt)} 到岗`;
   if (p.state === 'away' && p.away) status = `暂离：${esc(p.away.reason)}${p.away.until !== null && p.away.until !== undefined ? `，${hm(p.away.until)} 回` : ''}`;
   const preview = d.ruleVersion===2&&p.upcomingShift?p.previewAssign:null;
-  const next = preview ? `<p>预计 ${esc(preview.line)}线${preview.entryPost?` · ${esc(preview.entryPost)}`:''}</p>`
+  const next = p.batchPreview ? `<p>${RotationTaskPresentation.batchDestination(p.batchPreview,hm)}</p>`
+    : preview ? `<p>预计 ${esc(preview.line)}线${preview.entryPost?` · ${esc(preview.entryPost)}`:''}</p>`
     : assignment ? `<p>下一步：${goText(p)}，${taskTime(assignment.departAt)} 出发</p>` : '';
   const line = d.line&&(!rotationUsesTasks(p)||assignment||p.state==='onpost') ? `<section class="panel"><h2>${esc(d.line.id)} 线</h2><div class="rt-line">${d.line.posts.map(x => `<div class="rt-post${x.occ === p.pid ? ' me' : ''}${x.open ? '' : ' closed'}"><span class="rt-pn">${esc(x.name)}</span><span class="rt-who-name">${x.open ? esc(x.occName || '空岗') : '未开'}${x.hold?'<span class="rt-badge post-hold">定岗</span>':''}</span></div>`).join('')}</div></section>` : '';
   const today = (d.today || []).map(s => `<span class="rt-pill">${esc(s.line)} ${hm(s.start)}-${hm(s.end)}</span>`).join('');

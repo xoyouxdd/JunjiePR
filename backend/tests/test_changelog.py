@@ -170,6 +170,15 @@ def test_recap_production_entry_and_permissions(monkeypatch):
     assert not recap.enabled()
 
 
+def test_dec29_startup_and_rotation_notes(monkeypatch):
+    use_release_history(monkeypatch, "2026.12.29.1")
+    titles = ["工作台加载重试", "签到后的预计岗位", "101 模式接替与推七点安排"]
+    for role, count in (("SYSTEM_ADMIN", 1), ("CM", 2), ("TR", 3), ("SUPERVISOR", 3), ("GSM", 3)):
+        release = visible_releases(role, set())[0]
+        assert release["current"]
+        assert [item["summary"] for item in release["items"]] == titles[:count]
+
+
 def test_rotation_template_note_by_role():
     release = next(row for row in RELEASES if row["version"] == "2026.12.28.3")
     item, = release["items"]

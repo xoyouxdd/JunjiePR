@@ -36,6 +36,15 @@ assert.equal(ui.movements({status:'executed',beforePosts:before,afterPosts:after
 const ending101=ui.render({...task,kind:'mode101_exit',beforePosts:before.map((p,i)=>({...p,mode101:i===0?{phase:'return',target:null}:null}))});
 assert(ending101.includes('101 待下线')&&ending101.includes('表头不变'));
 assert(!ending101.includes('置灰岗位按指定路线跳过'));
+for(const [phase,outcome,text] of [['fixed','away','101 模式 · 直接接替，原人员出圈'],['return','done','103 恢复 · 直接接替，原人员下班']]){
+ const marker={phase,target:phase==='return'?null:'tower'};
+ const relief={line:'A1',beforePosts:[{...before[0],mode101:marker},before[1]],
+   afterPosts:[{...after[0],mode101:phase==='fixed'?marker:null},before[1]],departures:[{pid:'old1',outcome}]};
+ for(const html of [ui.render(relief),ui.render(relief,{batch:true}),ui.boardingTask(relief,{pid:'new'})]){
+   assert(html.includes(text));
+   assert(!html.includes('101 跳过')&&!html.includes('置灰岗位按指定路线跳过'));
+ }
+}
 const twoPush={
   line:'D2',post:'单人截流',linePushes:2,handoff:{outcome:'away'},
   beforePosts:[post('河马池','relay'),post('单人截流','leaving'),post('下客1','moving'),post('下客2','resting')],

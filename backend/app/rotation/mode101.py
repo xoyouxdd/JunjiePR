@@ -17,9 +17,27 @@ def waiting_exit(post):
     return returning(post) and post['mode101'].get('target') is None
 
 
-def exits_waiting_worker(line, moves):
-    outgoing = {(move['from'], move['pid']) for move in moves if move['to'] is None}
-    return any(waiting_exit(post) and (post['key'], post.get('occ')) in outgoing for post in line['posts'])
+def requested_out(post, person):
+    """A manual relief request belongs to the occupant, never to the next worker."""
+    return bool(post.get('mode101') and person and person['state'] == 'onpost'
+                and person.get('requestedExit') == 'out' and not person.get('weeklyExitRequested')
+                and (person.get('requestedAway') or {}).get('manual'))
+
+
+def leaving_shift(eng, post, person, at):
+    return (waiting_exit(post) and person and person.get('requestedExit') != 'sick'
+            and eng.preparing_shift_end(person, at))
+
+
+def reset_fixed(post):
+    post['mode101'] = {'target': post['key'], 'phase': 'fixed'}
+
+
+def exits_waiting_worker(line, moves, kind=None):
+    outgoing = {(move['from'], move['pid']): move.get('outcome') for move in moves if move['to'] is None}
+    return any(post.get('mode101') and (post['key'], post.get('occ')) in outgoing
+               and (waiting_exit(post) or kind in ('push7', 'sick') or outgoing[post['key'], post.get('occ')] == 'away')
+               for post in line['posts'])
 
 
 def position(line, key):
@@ -54,6 +72,9 @@ def toggle(eng, on, now, actor):
         elif post.get('mode101'):
             if post.get('occ'):
                 post['mode101']['phase'] = 'return'
+                if eng.preparing_shift_end(eng.P[post['occ']], now):
+                    # 103: wait on the real seat for relief, never resume the virtual route.
+                    post['mode101']['target'] = None
             else:
                 post.pop('mode101')
     eng.d['mode101Active'] = on
@@ -77,6 +98,11 @@ def clear_returned(line, moves):
 
 def after_push(line, moves, indexes, kind):
     """Apply cursor changes to the real route or a forecast copy."""
+    if kind in ('out', 'push7') and moves:
+        for post in line['posts']:
+            if fixed(post) and post['key'] == moves[0]['to']:
+                reset_fixed(post)
+                return
     clear_returned(line, moves)
     if kind == 'push7' or not indexes or not moves or moves[0]['to'] != line['posts'][indexes[0]]['key']:
         return

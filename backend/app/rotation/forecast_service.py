@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import bindparam, insert, select
 
 from app.rotation import forecast as F, screen_messages
+from app.rotation.batch_preview import upcoming_batches
 from app.rotation.engine import ActionError, Engine
 from app.rotation.namespace import tables_for
 from app.rotation.roster import SICK_LEAVE_RE
@@ -102,20 +103,19 @@ def apply_batch(eng, now, start, booked):
     return placed
 
 
-def advance(db, cfg, row, state, target):
-    """Jump between meaningful boundaries, not 15-second replay steps."""
-    from app.rotation import service as S, daily as D
+def advance_clock(eng, target, *, execute_batch, on_change=None):
+    """Use the same ordered boundaries for the live clock and private batch forecasts."""
     from app.rotation.engine import _m, rotation_end
-    eng, hooks = S.engine_for(db, cfg, row, state)
+    state, hooks = eng.d, eng.h
     previous = min(float(state.get('lastTick', target)), target)
     t = previous
     changed = False
     while True:
         hooks.now = t
-        step_changed = F.tick(eng, t, advance_batches=True, execute_batch=apply_batch, batch_target=target)
+        step_changed = F.tick(eng, t, advance_batches=True, execute_batch=execute_batch, batch_target=target)
         changed = step_changed or changed
-        if step_changed:
-            D.capture_snapshot(db, row.attraction_id, state, S.settings_of(cfg), t)
+        if step_changed and on_change is not None:
+            on_change(t)
         if state['status'] == 'ended' or t >= target:
             break
         boundaries = [rotation_end(state), F.RELIEF_SHIFT]
@@ -150,6 +150,16 @@ def advance(db, cfg, row, state, target):
         # Only filter intermediate boundaries; never skip past the requested time.
         t = min((value for value in boundaries if t + F.EPS < value < target), default=target)
     state['lastTick'] = t
+    return previous, t, changed
+
+
+def advance(db, cfg, row, state, target):
+    """Jump between meaningful boundaries, not 15-second replay steps."""
+    from app.rotation import service as S, daily as D
+    eng, _ = S.engine_for(db, cfg, row, state)
+    previous, t, changed = advance_clock(
+        eng, target, execute_batch=apply_batch,
+        on_change=lambda minute: D.capture_snapshot(db, row.attraction_id, state, S.settings_of(cfg), minute))
     if not changed and state['status'] == 'live':
         # Both preparation windows can open without changing a person's state.
         changed = any((eng.preparing_shift_end(p, t) and not eng.preparing_shift_end(p, previous))
@@ -172,7 +182,7 @@ def advance(db, cfg, row, state, target):
     if changed:
         S.sync_notices(db, row.attraction_id, state, eng, t)
     if changed or t != previous:
-        S.save_day(db, row, state, notify=changed)
+        S.save_day(db, row, state, notify=changed, clock_only=not changed)
     return changed
 
 
@@ -292,6 +302,38 @@ def pending_sick_request(p):
     return None
 
 
+def current_batch_preview(eng, p, now):
+    shared = getattr(eng, '_batch_previews', None)
+    preview = shared.get(p['pid']) if shared else None
+    if preview and preview['start'] - F.BATCH_CHECK_IN_MINUTES <= now < preview['departAt']:
+        return preview
+    return None
+
+
+def pending_batch_return(eng, p, now):
+    """Hide a provisional individual route until the batch or its receipt is visible."""
+    if p['state'] not in ('rest', 'meal', 'ready') or not p.get('assign'):
+        return False
+    starts = getattr(eng, '_pending_batches', ())
+    # The wall clock may already allow departure while the committed roster
+    # still predates dispatch. Cover that gap even on a cold, read-only server.
+    last = eng.d.get('lastTick', now)
+    if last < now and last < F.readiness(p) and F.batch_dispatch_at(F.readiness(p)) <= now:
+        if not hasattr(eng, '_dispatching_batches'):
+            eng._dispatching_batches = upcoming_batches(eng.d, now, awaiting_commit=True)
+        starts = eng._dispatching_batches + starts
+    for start in starts:
+        dispatch = F.batch_dispatch_at(start)
+        if now < start - F.BATCH_CHECK_IN_MINUTES or last >= dispatch:
+            continue
+        booked = start != F.MORNING_REST_END or any(
+            q['start'] == start and F.batch_member(q) for q in eng.P.values())
+        if F.returning_for_batch(eng, p, dispatch, start, booked):
+            if p['assign'].get('kind') != 'out' or p['pid'] not in F.timed_relief_owners(eng, dispatch).values():
+                return True
+    return False
+
+
 def notices(eng, now, *, person=None):
     from app.rotation.service import display_time
 
@@ -323,6 +365,8 @@ def notices(eng, now, *, person=None):
             out[(p['pid'], 'step')] = ('rest', '07:30 上岗', text)
         elif state in {'rest', 'meal', 'ready'} and a:
             ready = F.boarding_time_reached(p, a, now)
+            if pending_batch_return(eng, p, now) or (not ready and current_batch_preview(eng, p, now)):
+                continue
             out[(p['pid'], 'step')] = ('depart' if ready else 'rest',
                                       ('可上岗 · ' if ready else '预计去 ') + a['line'],
                                       '确认上岗时按最新站位安排，请按回执路线接替。')
@@ -369,7 +413,8 @@ def scheduled_value(body, key):
 def person_view(eng, p, now, *, include_meal_options=True, personal=False, reserve=None, single_preview=False):
     from app.rotation import service as S
     L, i = eng.find_post(p['pid']) if p['state'] == 'onpost' else (None, None)
-    task = F.task_view(eng, p, now) if eng.d['status'] == 'live' else None
+    waiting_for_batch = pending_batch_return(eng, p, now)
+    task = F.task_view(eng, p, now) if eng.d['status'] == 'live' and not waiting_for_batch else None
     can = F.can_depart(eng, p, now, has_task=bool(task))
     actions = ['arrive'] if p['state'] in F.WAITING_TO_REST else ['depart'] if task else []
     if eng.d['status'] == 'live' and F.can_reenter(p, now):
@@ -394,8 +439,17 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False, reser
         preparing = '推下班'
     upcoming = eng.d['status'] == 'live' and F.preparing_shift_start(p, now)
     morning_rest = F.morning_rest(p) and now < F.MORNING_REST_END
+    # The normal task remains authoritative for confirmation, timing and tokens.
+    # Only the displayed destination may come from a completed batch projection.
+    shared = getattr(eng, '_batch_previews', None)
+    batch_preview = None if can else current_batch_preview(eng, p, now)
+    checking_in = (shared is not None and upcoming and F.batch_member(p)
+                   and now >= p['start'] - F.BATCH_CHECK_IN_MINUTES)
     preview = None
-    if upcoming and single_preview:
+    if checking_in:
+        if batch_preview and batch_preview.get('line'):
+            preview = batch_preview
+    elif upcoming and single_preview:
         # Do not wait on a display under construction. Only take the
         # current employee's forecast and copy it into their private view.
         projection = getattr(eng, '_read_projection', {})
@@ -416,6 +470,12 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False, reser
         person['pendingAwayRequest'] = request
     if not personal and eng.d['status'] == 'live' and (request := pending_sick_request(p)):
         person['pendingSickRequest'] = request
+    if not personal and L and L['posts'][i].get('mode101') and eng.d['status'] == 'live':
+        post = L['posts'][i]
+        kind = 'swap' if post['mode101']['phase'] == 'fixed' else F.tower_relief_kind(eng, post, p, now)
+        if kind:
+            outcome = F.tower_exit_outcome(eng, post, p, now, kind)
+            person['towerRelief'] = {'kind': kind, 'outcome': F.exit_outcome(eng, p, {'outcome': outcome}, now)}
     if person.get('away'):
         person['away'].pop('manual', None)
     if personal and (exit_notice := away_notice(p)):
@@ -426,6 +486,7 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False, reser
         batch_view = personal_batch_result_view(eng, batch) if personal else batch_result_view(S._copy_view(batch))
     return {**person, 'flags': flags, 'task': task, 'taskTimeout': None, 'timeoutCase': None, 'timeoutPending': None,
             'batchResult': batch_view,
+            'batchPreview': S._copy_view(batch_preview),
             'batchPresentation': batch_presentation(eng, p, now),
             'entryHold': None, 'entryGroup': None, 'assignmentLocked': False,
             'post': L['posts'][i]['name'] if L else None, 'postIndex': i,
@@ -448,7 +509,7 @@ def person_view(eng, p, now, *, include_meal_options=True, personal=False, reser
             'mealEligible': eng.meal_eligible(p), 'canMarkUnclaimedMeal': eng.can_mark_unclaimed_meal(p),
             'mealOptions': eng.meal_options(p, now, reserve=reserve) if include_meal_options else None,
             'confirmationTokens': {a: F.token(eng, p, a) for a in actions},
-            'assign': S.assignment_view(eng, p, task) if p.get('assign') else None}
+            'assign': S.assignment_view(eng, p, task) if p.get('assign') and not waiting_for_batch else None}
 
 
 def rank_boarding_queue(people):
@@ -695,7 +756,14 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         purpose = 'out' if act == 'away' else 'sick'
         detail = {}
         if eng.held(pid):
-            raise ActionError('请先解除定岗')
+            line, i = eng.find_post(pid)
+            post = line['posts'][i]
+            if (purpose != 'out' or not mode101.fixed(post) or not eng.d.get('mode101Active')
+                    or p['state'] != 'onpost' or post.get('hold') or post.get('closeAfterRelief')
+                    or i not in F.indexes(line, now, include_fixed=(post['key'],))):
+                raise ActionError('请先解除定岗')
+            if not body.get('expected_snapshot') or p.get('requestedExit'):
+                raise S.ConfirmationConflict('安排已变化，请重新预览后提交')
         away = manual_away(body, actor) if purpose == 'out' else None
         if away and away['manual']['reason']:
             detail['reason'] = away['manual']['reason']
@@ -1023,7 +1091,7 @@ def action(db, cfg, row, eng, body, now, actor, *, add_identity=None):
         result['result'] = receipt
     eng.d['lastTick'] = now
     S.sync_notices(db, row.attraction_id, eng.d, eng, now)
-    S.save_day(db, row, eng.d)
+    S.save_day(db, row, eng.d, ordinary_check_in=act == 'batch_check_in' and F.batch_member(p))
     return result
 
 

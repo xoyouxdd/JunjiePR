@@ -7,7 +7,7 @@ from app.rotation import mode101
 from app.rotation.routing import route
 from app.rotation.engine import SHIFT_PREPARE_MINUTES
 from app.rotation.policies import (
-    EPS, PRIORITY, RELIEF_SHIFT, handoff_indexes, indexes, occupant, seven_target,
+    EPS, PRIORITY, RELIEF_SHIFT, handoff_indexes, indexes, occupant, seven_target, tower_relief_kind,
     standing_since, late_shift, returning_from_break, readiness,
     scheduled_opening, sort_time, following_post_times, off_duty_rank, eligible,
 )
@@ -37,7 +37,7 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
            timed_owners=None, now=None, open_indexes=None):
     """Return this line's highest eligible purpose, never a reserved person twice."""
     if open_indexes is None:
-        open_indexes = indexes(line, at)
+        open_indexes = indexes(line, at, relief_people=eng.P)
     ix = [i for i in open_indexes if not line['posts'][i].get('closeAfterRelief')]
     if not ix:
         return None
@@ -52,15 +52,25 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
             if post.get('openRequest') or scheduled_opening(post):
                 opening = True
         p = eng.P.get(pid)
-        if mode101.returning(post):
-            if (mode101.waiting_exit(post) and p and p['state'] == 'onpost' and p['pid'] not in reserved
-                    and not has_101_exit):
-                kind = 'push7' if seven_target(p) and p.get('requestedExit') != 'sick' else 'mode101_exit'
-                if kind == 'push7' and seven_owners and seven_owners.get(p['pid']) not in (None, requester):
-                    continue
-                # Neutral tie fields: competing 101 exits compare line headers first.
-                needs.append((PRIORITY['mode101_exit'], 0, 0, 0, kind, p['pid']))
-                has_101_exit = True
+        if post.get('mode101'):
+            if not p or p['pid'] in reserved:
+                continue
+            kind = tower_relief_kind(eng, post, p, at)
+            if not kind:
+                continue
+            if kind == 'push7' and seven_owners and seven_owners.get(pid) not in (None, requester):
+                continue
+            if kind == 'sick':
+                needs.append((PRIORITY['sick'], at, 0, -i, kind, pid))
+            elif mode101.leaving_shift(eng, post, p, at):
+                needs.append((PRIORITY['mode101_off'], *off_duty_rank(p, i, at), kind, pid))
+            elif mode101.waiting_exit(post):
+                # The first waiting seat on each line competes by line clock.
+                if not has_101_exit:
+                    needs.append((PRIORITY['mode101_exit'], 0, 0, 0, kind, pid))
+                    has_101_exit = True
+            else:
+                needs.append((PRIORITY[kind], at, 0, -i, kind, pid))
             continue
         if not p or p['pid'] in reserved:
             continue
@@ -117,7 +127,8 @@ def demand(eng, line, at, reserved, requester=None, seven_owners=None, *, previe
 
 
 def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=None, *,
-                  now, preview_shift=False, protected=(), batch=False, timed_owners=None, line_demands=None):
+                  now, preview_shift=False, protected=(), batch=False, timed_owners=None, line_demands=None,
+                  batch_reliefs=()):
     best = None
     # The candidate cannot move during this pass. Lines opening at a
     # different time still need their own eligibility decision.
@@ -131,7 +142,7 @@ def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=N
             saved = None
         if saved is None:
             option_at = at
-            open_indexes = indexes(line, at)
+            open_indexes = indexes(line, at, relief_people=eng.P, exclude_keys=batch_reliefs)
             if not batch and line.get('active') and not any(
                     not line['posts'][i].get('closeAfterRelief') for i in open_indexes):
                 from app.rotation.engine import _m
@@ -139,7 +150,7 @@ def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=N
                           if scheduled_opening(x) and _m(x['openAt']) > at]
                 if future:
                     option_at = min(future)
-                    open_indexes = indexes(line, option_at)
+                    open_indexes = indexes(line, option_at, relief_people=eng.P)
         else:
             _, option_at, purpose, ix, _ = saved
         if not p.get('manualRestored'):
@@ -151,7 +162,7 @@ def select_option(eng, p, at, seats, starts, max_posts, reserved, seven_owners=N
         if saved is None:
             purpose = demand(eng, line, option_at, reserved, p['pid'], seven_owners, preview_shift=preview_shift,
                              protected=protected, timed_owners=timed_owners, now=now, open_indexes=open_indexes)
-            ix = handoff_indexes(eng, line, open_indexes, option_at, purpose['target']) if purpose else None
+            ix = handoff_indexes(eng, line, open_indexes, option_at, purpose['target'], batch=batch) if purpose else None
             if line_demands is not None:
                 # Only an occupant of this exact line can acquire a new
                 # reservation that changes demand. Include closed and future
@@ -208,13 +219,14 @@ def assignment_for(p, line, purpose, at, now):
                    'notBefore': at if at > max(now, readiness(p)) else 0, 'forecast': True}
 
 
-def batch_assignment(eng, person, start, protected, *, now, reserved=(), timed_owners=None):
+def batch_assignment(eng, person, start, protected, *, now, reserved=(), timed_owners=None, batch_reliefs=()):
     lines = {line['id']: line for line in eng.d['lines']}
     starts = {pid: p['start'] if p['state'] == 'notyet' else standing_since(p, float('inf'))
               for pid, p in eng.P.items()}
     width = max((len(line['posts']) for line in lines.values()), default=0)
     choice = select_option(eng, person, start, lines, starts, width, reserved,
-                           now=now, protected=protected, batch=True, timed_owners=timed_owners)
+                           now=now, protected=protected, batch=True, timed_owners=timed_owners,
+                           batch_reliefs=batch_reliefs)
     if choice is None:
         return None
     _, line, purpose, at = choice

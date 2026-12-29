@@ -24,6 +24,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.rotation import engine as E, screen_messages
+from app.rotation.batch_preview import BatchPreviews, upcoming_batches
 from app.rotation.models import (
     RotationConfig,
     RotationDay,
@@ -74,6 +75,7 @@ class Runtime:
         self.personal_views: dict[tuple[int, str], dict] = {}
         self.personal_versions: dict[str, int] = {}
         self.updates = UpdateSignal()
+        self.batch_previews = BatchPreviews(self)
 
     def bump(self, *, affects_drafts=True):
         # Publish the hint before the SSE version. A reader seeing a new
@@ -104,7 +106,8 @@ def transaction(db: Session):
         if _TRANSACTION_KEY in db.info:
             yield
             return
-        pending = {"days": {}, "personal_views": {}, "people": set(), "changed": False, "affects_drafts": False}
+        pending = {"days": {}, "personal_views": {}, "people": set(), "changed": False, "affects_drafts": False,
+                   "batch_inputs": {}, "clock_from": {}}
         db.info[_TRANSACTION_KEY] = pending
         try:
             yield
@@ -120,6 +123,15 @@ def transaction(db: Session):
                 else:
                     version, serialized = saved
                     RUNTIME.cache[key] = (version, json.loads(serialized))
+                try:
+                    starts, settings = pending['batch_inputs'].get(key, ((), None))
+                    retired = RUNTIME.batch_previews.committed(
+                        (id(db.get_bind()), *key), saved, starts, settings,
+                        pending['clock_from'].get(key), _batch_history_reader(db, key))
+                    pending['people'].update(retired)
+                except Exception:
+                    # A display failure must never turn a committed check-in into a failed response.
+                    logger.exception('Cannot schedule batch forecast for %s', key)
             if pending["changed"]:
                 RUNTIME.bump(affects_drafts=pending["affects_drafts"])
                 for key, (before, after) in pending["personal_views"].items():
@@ -563,6 +575,19 @@ def completed_push7(db: Session, attraction_id: int, day: str) -> dict:
     return history
 
 
+def _batch_history_reader(db, day_key):
+    """Keep only the engine and scope. A worker must never reuse the request session."""
+    engine = db.get_bind().engine
+    formal = bool(db.info.get('rotation_formal'))
+
+    def read():
+        with Session(bind=engine, autoflush=False, info={'rotation_formal': formal}) as reader:
+            with read_transaction(reader):
+                return completed_push7(reader, *day_key)
+
+    return read
+
+
 def write_lost_property_duties(db: Session, attraction_id: int, day: str, plan: dict) -> None:
     RotationDuty = tables_for(db).RotationDuty
     db.query(RotationDuty).filter(RotationDuty.attraction_id == attraction_id, RotationDuty.work_date == day).delete(synchronize_session=False)
@@ -704,7 +729,7 @@ def display_day_status(row, workday):
     return row.status
 
 
-def personal_update_views(state, settings, now, hooks):
+def personal_update_views(state, settings, now, hooks, *, reuse_previews=None, batch_starts=None):
     """Compare what a personal page can show, excluding its locally ticking timer."""
     if state['status'] == 'draft':
         return {}
@@ -716,6 +741,17 @@ def personal_update_views(state, settings, now, hooks):
 
     eng = E.Engine(dict(state), settings, hooks)
     eng._read_projection = {}
+    if reuse_previews is not None:
+        # A regular arrival only records attendance. The 20-minute tentative
+        # planner does not use it. Any clock/roster changes were staged first.
+        eng._read_projection['shift_previews'] = {
+            pid: old[2]['previewAssign'] for pid, old in reuse_previews.items()
+            if len(old) > 2 and old[2].get('previewAssign')
+        }
+    eng._batch_previews = {}  # Never forecast a batch inside a write transaction.
+    # Entering the check-in window retires the old individual route even if
+    # the first batch projection fails. Compare the same view a reader sees.
+    eng._pending_batches = upcoming_batches(state, now) if batch_starts is None else batch_starts
     lines = {line['id']: line for line in lines_view(eng, now=now)}
     views = {}
     reserve = None
@@ -729,29 +765,34 @@ def personal_update_views(state, settings, now, hooks):
         if (task and task['deadlineAt'] is not None and task['deadlineAt'] >= now
                 and (state.get('forecastPausedAt') is not None or 'boardingPausedAt' in person)):
             task['deadlineAt'] = round(task['deadlineAt'] - now, 5)
-        line = person.get('line') or (person.get('assign') or {}).get('line')
+        line = person.get('line') or (view.get('assign') or {}).get('line')
         views[pid] = (state['status'], state.get('confirmationEpoch'), view, lines.get(line))
     return views
 
 
-def stage_personal_updates(db, row, state, settings, now, *, previous_settings=None):
+def stage_personal_updates(db, row, state, settings, now, *, previous_settings=None, ordinary_check_in=False,
+                           batch_starts=None):
     published = db.info[_TRANSACTION_KEY]['personal_views']
     day_key = (row.attraction_id, row.work_date)
     hooks = DbHooks(db, row.attraction_id, row.work_date)
     if day_key in published:
-        before = published[day_key][0]
+        before, latest = published[day_key]
     elif previous_settings is not None:
-        before = personal_update_views(state, previous_settings, now, hooks)
+        before = latest = personal_update_views(state, previous_settings, now, hooks)
     else:
         before = runtime_for(db).personal_views.get(day_key)
         if before is None:
             # A restart loses the cached view, but published tasks still have a baseline.
             prior = day_state(row) if row.state_json and row.status in ('live', 'ended') else None
-            before = personal_update_views(prior, settings, float(prior.get('lastTick', 240)), hooks) if prior else {}
-    published[day_key] = before, personal_update_views(state, settings, now, hooks)
+            before = personal_update_views(prior, settings, float(prior.get('lastTick', 240)), hooks,
+                                           reuse_previews={} if ordinary_check_in else None) if prior else {}
+        latest = before
+    published[day_key] = before, personal_update_views(
+        state, settings, now, hooks, reuse_previews=latest if ordinary_check_in else None, batch_starts=batch_starts)
 
 
-def save_day(db: Session, row: RotationDay, state: dict, *, notify: bool = True) -> None:
+def save_day(db: Session, row: RotationDay, state: dict, *, notify: bool = True, clock_only=False,
+             ordinary_check_in=False) -> None:
     if state.get('ruleVersion') == 2 and state['status'] in ('draft', 'live'):
         from app.rotation.opening_op import prepare
         prepare(db, state)
@@ -760,10 +801,17 @@ def save_day(db: Session, row: RotationDay, state: dict, *, notify: bool = True)
             from app.rotation.weekly_plan import pending_vacancies
             state['weeklyVacancies'] = [key for key, _, _ in pending_vacancies(state)]
     state.setdefault("confirmationEpoch", uuid4().hex)
+    pending = db.info[_TRANSACTION_KEY]
+    day_key = (row.attraction_id, row.work_date)
+    if clock_only and day_key not in pending['days']:
+        pending['clock_from'][day_key] = (row.version, row.state_json)
     if notify and state['status'] in ('live', 'ended'):
         settings = settings_of(load_config(db, row.attraction_id))
+        pending['clock_from'].pop(day_key, None)
         now = float(state.get('lastTick', 240))
-        stage_personal_updates(db, row, state, settings, now)
+        starts = upcoming_batches(state, now)
+        pending['batch_inputs'][day_key] = starts, settings
+        stage_personal_updates(db, row, state, settings, now, ordinary_check_in=ordinary_check_in, batch_starts=starts)
     _store_day(db, row, state)
     if notify:
         if state['status'] in ('live', 'ended'):
@@ -1191,6 +1239,7 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
             result = _project_live_view(db, cfg, row, now, state, projection)
             projection['live'] = _copy_view(result)
     if cached is not None:
+        runtime_for(db).batch_previews.retry_start()
         result = _copy_view(cached)
     if include_operation_previews and state['status'] == 'live':
         from app.rotation.forecast import closure_previews
@@ -1222,6 +1271,16 @@ def live_view(db: Session, cfg: RotationConfig, row: RotationDay, now: float, *,
     return result
 
 
+def _attach_batch_previews(db, row, eng, now):
+    day_key = (row.attraction_id, row.work_date)
+    if day_key in db.info.get(_TRANSACTION_KEY, {}).get('days', {}) or eng.d.get('status') != 'live':
+        eng._batch_previews, eng._pending_batches = {}, upcoming_batches(eng.d, now)
+    else:
+        eng._batch_previews, eng._pending_batches = runtime_for(db).batch_previews.lookup(
+            (id(db.get_bind()), *day_key), (row.version, row.state_json), eng.S, eng.d, now,
+            _batch_history_reader(db, day_key))
+
+
 def _project_live_view(db, cfg, row, now, state, projection):
     from app.rotation import daily as D
     from app.rotation.forecast_service import person_view, rank_boarding_queue
@@ -1231,6 +1290,7 @@ def _project_live_view(db, cfg, row, now, state, projection):
 
     eng, _ = engine_for(db, cfg, row, state)
     eng._read_projection = projection
+    _attach_batch_previews(db, row, eng, now)
     reserve = frozenset(eng.meal_reserve(now))
     persons = [person_view(eng, p, now, reserve=reserve) for p in state['persons'].values()]
     rank_boarding_queue(persons)
@@ -1718,6 +1778,7 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
         # A mobile read may borrow a completed exact-clock preview, never
         # evict the board or publish a partial plan for a single employee.
         eng._read_projection = _read_projection_cache(db, cfg, row, minute, lookup_only=committed_only)
+        _attach_batch_previews(db, row, eng, minute)
         desired = published_notices(eng, minute, person=p)
         current_notices = []
         for notice, view in zip(notices, out['notices']):
@@ -1741,7 +1802,8 @@ def _member_payload(db: Session, attraction_id: int, employee_no: str, *, commit
         out["person"]["confirmationTokens"] = {}
     out["confirmations"] = [r for r in reversed(list(state.get("confirmations", {}).values()))
                             if r["pid"] == employee_no][:20]
-    lid = p.get("line") or (p.get("assign") or {}).get("line")
+    visible = out["person"] if current_rules else p
+    lid = p.get("line") or (visible.get("assign") or {}).get("line")
     if current_rules:
         out["line"] = next(iter(lines_view(eng, line_id=lid, now=minute)), None) if lid else None
     L = next((line for line in state['lines'] if line['id'] == lid), None)

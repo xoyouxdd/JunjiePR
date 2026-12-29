@@ -1,4 +1,9 @@
 [
+  {"version": "2026.12.29.1", "date": "2026-12-29", "status": "candidate", "items": [
+    {"summary": "工作台加载重试", "detail": "打开工作台时如果长时间没有加载完成，可点击「重新加载」重试。", "audiences": ["all"]},
+    {"summary": "签到后的预计岗位", "detail": "进入签到时段后，预计岗位会根据实际签到和餐休返回情况更新。手机、主管看板和休息室大屏使用同一批次的预计结果，实际岗位以正式派发为准。", "audiences": ["CM", "TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]},
+    {"summary": "101 模式接替与推七点安排", "detail": "101 模式下申请出圈的人员留岗等候，完成交接后再离岗。推七点在符合条件的候选人中优先安排 07:15 至 13:45 短班，保留有效的指定接替关系。", "audiences": ["TR", "TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
+  ]},
   {"version": "2026.12.28.3", "date": "2026-12-28", "status": "candidate", "items": [
     {"summary": "热力追踪初始岗位与跨夜预排", "detail": "从 12 月 29 日工作日起，初始模板调整为 37 岗，标准配置开园时开放 34 岗。旧草稿按原岗位保留手工安排，撤销岗位上的人员回到待安排区。跨夜班延长时，下一工作日预排等到末班结束后再切换。", "audiences": ["TA_SUPERVISOR", "SUPERVISOR", "TA_GSM", "GSM"]}
   ]},

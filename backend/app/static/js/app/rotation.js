@@ -126,7 +126,7 @@ function personalConfirmation(p,action,data,pending,result){
   if(personalTaskPaused(p))return '';
   const arrived=!action&&['rest','meal'].includes(p.state)&&result?.action==='arrive';
   if(action!=='arrive'&&!arrived)return '';
-  const a=personalAssignment(p,data);
+  const a=p.batchPreview?null:personalAssignment(p,data);
   const destination=`${esc(a?.line||'')} · ${esc(a?.entryPost||'入口岗位')}`;
   const selected=p.state==='meal'?'meal':'rest';
   const choice=(value,title,hint,checked,disabled=false)=>`<label class="rt-confirm-choice"><input type="radio" name="formalRotationMeal" value="${value}" ${checked?'checked':''} ${disabled?'disabled':''}><span><strong>${title}</strong><small>${hint}</small></span></label>`;
@@ -181,6 +181,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
   host.dataset.rotationLive='';
   const taskBody=document.createElement('div'),editor=document.createElement('div');
   host.replaceChildren(taskBody,editor);
+  let renderedScope='';
   editor.onsubmit=event=>{event.preventDefault();void submit('resolve_exception');};
   if(!document.getElementById('formalRotationStyles')){const css=document.createElement('link');css.id='formalRotationStyles';css.rel='stylesheet';css.href=portalPath('/static/css/rotation.css')+new URL(import.meta.url).search;document.head.appendChild(css);}
   let actionEpoch=0;
@@ -330,10 +331,8 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       const lineupFocused=samePerson&&active===oldLineup?.querySelector('summary');
       const sameArrival=data?.clock.date===next.clock.date&&data?.attraction_id===next.attraction_id
         &&data?.person?.confirmationTokens?.arrive===next.person?.confirmationTokens?.arrive;
-      const keepControl=!force&&!pending&&host.contains(active)&&(
-        active?.matches?.('[name=formalRotationMeal]')&&arrivalFormState(data)===arrivalFormState(next)
-        ||active?.matches?.('[data-personal-circle]')&&JSON.stringify(data?.rotation_circles)===JSON.stringify(next.rotation_circles)
-          &&arrivalFormState(data)===arrivalFormState(next));
+      const keepControl=!force&&!pending&&host.contains(active)&&active?.matches?.('[name=formalRotationMeal]')
+        &&arrivalFormState(data)===arrivalFormState(next);
       data=next;clockReceivedAt=performance.now();selectedCircle=next.attraction_id||selectedCircle;
       globalThis.RotationTaskPresentation.syncExceptionEditor(editor,data,{account:state.me.id,workbench:true,
         blocked:!!pending,paused:data.person&&personalTaskPaused(data.person)});
@@ -358,30 +357,38 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       if(reportButton)reportButton.disabled=!!pending;
       const circles=data.rotation_circles||[];
       const scopeHtml=circles.length?`<div class="panel rt-personal-scope"><label>当前轮岗景点圈${circles.length>1?`<select data-personal-circle ${pending?'disabled':''}>${circles.map(c=>`<option value="${c.id}" ${c.id===data.attraction_id?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`:`<strong>${esc(circles[0].name)}</strong>`}</label>${pending?'<small>此前确认结果待核对，核对完成后可切换。</small>':''}</div>`:'';
+      // Keep the live picker mounted without deferring any updates to the task card.
+      if(scopeHtml!==renderedScope||host.dataset.scopeLoading){
+        host.querySelector('.rt-personal-scope')?.remove();
+        taskBody.insertAdjacentHTML('beforebegin',scopeHtml);
+        renderedScope=scopeHtml;
+        host.querySelector('[data-personal-circle]')?.addEventListener('change',event=>{
+          // A native selector changes its label before firing change. Keep
+          // the displayed scope aligned with the in-flight confirmation.
+          if(busy||pending){event.target.value=String(data.attraction_id);return;}
+          selectedCircle=Number(event.target.value);host.dataset.scopeLoading='true';
+          updateReminder();
+          host.querySelectorAll('button,select').forEach(el=>el.disabled=true);void load(true);
+        });
+      }
       host.dataset.rotationCircle=data.attraction_id||'';
       delete host.dataset.scopeLoading;
       updateReminder();
-      const bindScope=()=>host.querySelector('[data-personal-circle]')?.addEventListener('change',event=>{
-        if(busy||pending)return;
-        selectedCircle=Number(event.target.value);host.dataset.scopeLoading='true';
-        updateReminder();
-        host.querySelectorAll('button,select').forEach(el=>el.disabled=true);void load(true);
-      });
       const previousMeal=sameArrival?host.querySelector('[name=formalRotationMeal]:checked')?.value:null;
       const p=data.person;
       const empty=host.parentElement.querySelector('.action-center-empty');if(empty)empty.hidden=!!p;
       const personalEmpty=document.getElementById('rotationPersonalEmpty');
       if(personalEmpty){personalEmpty.hidden=!!p;personalEmpty.textContent='当前没有已发布的本人轮岗安排，请等待主管更新班表。';}
-      if(!p){taskBody.innerHTML=scopeHtml;bindScope();return;}
+      if(!p){taskBody.replaceChildren();return;}
       if(data.readOnly){
-        taskBody.innerHTML=`${scopeHtml}<section class="panel rt-personal-task"><h3>我的轮岗</h3><div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span></div><p role="status">旧版轮岗记录仅供查看。</p>${taskLine(data.line,p.pid)}</section>`;
-        bindScope();return;
+        taskBody.innerHTML=`<section class="panel rt-personal-task"><h3>我的轮岗</h3><div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span></div><p role="status">旧版轮岗记录仅供查看。</p>${taskLine(data.line,p.pid)}</section>`;
+        return;
       }
       if(personalTaskPaused(p)){
-        taskBody.innerHTML=`${scopeHtml}<section class="panel rt-personal-task"><h3>关联任务待处理</h3><div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span></div><p role="status">${p.timeoutPending?'等待前序完成后更新任务，暂不计确认超时':'同线关联任务待负责人核实，暂不计确认超时'}</p><p>旧详情暂停执行，请等待更新后的安排。</p>${personalTiming(p,data.clock.minute)}<a href="${portalPath('/rotation-board')}">当日看板</a></section>`;
-        bindScope();return;
+        taskBody.innerHTML=`<section class="panel rt-personal-task"><h3>关联任务待处理</h3><div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span></div><p role="status">${p.timeoutPending?'等待前序完成后更新任务，暂不计确认超时':'同线关联任务待负责人核实，暂不计确认超时'}</p><p>旧详情暂停执行，请等待更新后的安排。</p>${personalTiming(p,data.clock.minute)}<a href="${portalPath('/rotation-board')}">当日看板</a></section>`;
+        return;
       }
-      const a=personalAssignment(p,data),autoMorning=p.morningRest&&p.batchCheckedIn;
+      const a=p.batchPreview?null:personalAssignment(p,data),autoMorning=p.morningRest&&p.batchCheckedIn;
       const needsArrival=['walkback','pending','op'].includes(p.state);
       const action=p.confirmationTokens?.reenter?'reenter':needsArrival?'arrive':!autoMorning&&a&&((['assigned','forecast'].includes(p.task?.status)&&['rest','meal','ready'].includes(p.state))||(p.state==='ready'&&p.canDepart))?'depart':null;
       const waiting=p.scheduledRestStart!==null&&p.scheduledRestStart!==undefined;
@@ -401,14 +408,13 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         p.state==='onpost'&&p.batchResult?.line&&Number.isFinite(p.batchOnPost)&&p.batchOnPost===p.batchResult.start)?p.batchResult:null;
       const boarding=personalBoarding(p,action,data,pending,result,batch);
       const confirmation=boarding||personalConfirmation(p,action,data,pending,result);
-      taskBody.innerHTML=confirmation?scopeHtml+confirmation:`${scopeHtml}<section class="panel rt-personal-task"><div class="record-line"><h3>${action==='arrive'?'回休息室确认':action==='depart'?'上岗前确认':'我的轮岗'}</h3><a class="secondary" href="${portalPath('/rotation-board')}">当日看板</a></div><div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span></div><p data-rotation-status>${status}</p>${action==='arrive'?'<p class="rt-confirm-reminder">到达休息室后再确认，餐休从确认时开始计时。</p>':action==='depart'?'<p class="rt-confirm-reminder">看清本次任务，确认后前往指定岗位执行。</p>':''}${p.postHold?`<p role="status">持续定岗 · ${hm(p.postHold.since)}起 · ${esc(p.postHold.reason)}，手动取消或在当天轮岗结束时自动解除。</p>`:''}${a?`<p>安排：${esc(a.line)}线 · ${esc(a.entryPost||'入口岗位')}，${hm(a.departAt)}出发${a.targetName?' · 替换'+esc(a.targetName):''}</p>`:''}${a?`<p class="field-hint">${a.blocked?'安排失效，待主管核对':p.assignmentLocked?('本轮任务已派发'):'预计安排 · 整轮正式派发前可能调整'}；餐休结束后才可确认，以出发前最新任务为准。</p>`:''}${action==='arrive'&&p.mealOptions?.canChoose?'<fieldset><legend>本次选择</legend><label class="checkbox-row"><input type="radio" name="formalRotationMeal" value="rest" checked>休息</label><label class="checkbox-row"><input type="radio" name="formalRotationMeal" value="meal">吃饭</label></fieldset>':''}${action==='arrive'&&p.mealOptions?.forced?'<p>已到饭点，本次按原规则安排吃饭。</p>':''}${pending?'<p role="status">上次提交结果待核对，可刷新或使用原步骤重试。</p><button type="button" class="primary" data-rotation-retry>重试本次确认</button>':action?`<button type="button" class="primary" data-rotation-task="${action}">${action==='reenter'?'进圈':action==='batch_check_in'?'已到':action==='depart'?'确认去上岗':'确认已到休息室'}</button>`:''}${receipt}${taskLine(a||p.state==='onpost'?data.line:null,p.pid)}</section>`;
+      taskBody.innerHTML=confirmation?confirmation:`<section class="panel rt-personal-task"><div class="record-line"><h3>${action==='arrive'?'回休息室确认':action==='depart'?'上岗前确认':'我的轮岗'}</h3><a class="secondary" href="${portalPath('/rotation-board')}">当日看板</a></div><div class="rt-personal-identity"><strong>${esc(p.name)}</strong><span>${personalShift(p)}</span></div><p data-rotation-status>${status}</p>${action==='arrive'?'<p class="rt-confirm-reminder">到达休息室后再确认，餐休从确认时开始计时。</p>':action==='depart'?'<p class="rt-confirm-reminder">看清本次任务，确认后前往指定岗位执行。</p>':''}${p.postHold?`<p role="status">持续定岗 · ${hm(p.postHold.since)}起 · ${esc(p.postHold.reason)}，手动取消或在当天轮岗结束时自动解除。</p>`:''}${a?`<p>安排：${esc(a.line)}线 · ${esc(a.entryPost||'入口岗位')}，${hm(a.departAt)}出发${a.targetName?' · 替换'+esc(a.targetName):''}</p>`:''}${a?`<p class="field-hint">${a.blocked?'安排失效，待主管核对':p.assignmentLocked?('本轮任务已派发'):'预计安排 · 整轮正式派发前可能调整'}；餐休结束后才可确认，以出发前最新任务为准。</p>`:''}${action==='arrive'&&p.mealOptions?.canChoose?'<fieldset><legend>本次选择</legend><label class="checkbox-row"><input type="radio" name="formalRotationMeal" value="rest" checked>休息</label><label class="checkbox-row"><input type="radio" name="formalRotationMeal" value="meal">吃饭</label></fieldset>':''}${action==='arrive'&&p.mealOptions?.forced?'<p>已到饭点，本次按原规则安排吃饭。</p>':''}${pending?'<p role="status">上次提交结果待核对，可刷新或使用原步骤重试。</p><button type="button" class="primary" data-rotation-retry>重试本次确认</button>':action?`<button type="button" class="primary" data-rotation-task="${action}">${action==='reenter'?'进圈':action==='batch_check_in'?'已到':action==='depart'?'确认去上岗':'确认已到休息室'}</button>`:''}${receipt}${taskLine(a||p.state==='onpost'?data.line:null,p.pid)}</section>`;
       if(state.me.rotation_temporary||data.attraction_id&&data.attraction_id!==state.me.attraction_id)host.querySelector('a[href]')?.remove();
       const otherNotices=state.me.rotation_temporary&&data.notices?.filter(n=>
         n.status==='open'&&n.kind!=='batch_check_in'&&!(p.awayNotice&&['reenter','away'].includes(n.kind)));
       if(otherNotices?.length)host.querySelector('.rt-personal-task').insertAdjacentHTML('beforeend',`<div role="status">${otherNotices.map(n=>`<p><strong>${esc(n.title)}</strong><br>${esc(n.body)}</p>`).join('')}</div>`);
       if(previousMeal==='meal'&&action==='arrive'&&p.mealOptions?.canChoose){const option=host.querySelector('[name=formalRotationMeal][value=meal]');if(option)option.checked=true;}
       host.querySelector('[data-rotation-task]')?.addEventListener('click',()=>submit(action,false,next));
-      bindScope();
       const panel=host.querySelector('.rt-personal-task');
 
       if(p.opDuty)panel.querySelector('.rt-personal-identity strong')?.append(' · '+p.opDuty);
@@ -456,10 +462,12 @@ function mountRotationTasks(host,request,reminderAnchor=host){
       if(p.awaitingShiftEntry){
         panel.insertAdjacentHTML('afterbegin',p.canDepart?'<p>准备上班 · 已到班</p>':'<p>准备上班 · 已到班，等待安排</p>');
       }else if(p.upcomingShift){
-        const preview=p.previewAssign;
+        const preview=p.batchPreview?null:p.previewAssign;
         const upcoming=p.batchCheckedIn?'已到确认成功 · 等待排岗':`准备上班 · 距到班 ${Math.max(0,Math.ceil(p.start-data.clock.minute))} 分钟`;
         panel.insertAdjacentHTML('afterbegin',`<p>${upcoming}${preview?` · 预计 ${esc(preview.line)}线${preview.entryPost?` · ${esc(preview.entryPost)}`:''}`:''}</p>`);
       }
+      if(p.batchPreview)panel.querySelector('.rt-personal-identity')?.insertAdjacentHTML('afterend',
+        `<p>${globalThis.RotationTaskPresentation.batchDestination(p.batchPreview,hm)}</p>`);
       host.querySelector('[data-rotation-retry]')?.addEventListener('click',()=>{if(pending)void submit(pending.body.action,true);});
     }catch(error){
       if(epoch!==actionEpoch||!current())return;
@@ -470,6 +478,7 @@ function mountRotationTasks(host,request,reminderAnchor=host){
         return;
       }
       if(error.status===401||error.status===403||host.dataset.scopeLoading)editor.replaceChildren();
+      host.querySelector('.rt-personal-scope')?.remove();renderedScope='';
       taskBody.innerHTML=`<section class="panel"><p role="alert">轮岗待办暂未同步：${esc(error.message)}</p><button type="button" class="secondary" data-rotation-refresh>重新同步</button></section>`;taskBody.querySelector('[data-rotation-refresh]')?.addEventListener('click',()=>load(true));
     }
   }

@@ -287,10 +287,8 @@ def fill_new_seven_slots(state, previous_slots, settings, read_history=None):
         added.append(pid)
     assigned.update(added)
     history = read_history() if read_history else {}
-    candidates = sorted((p for p in state['persons'].values() if p['role'] == 'rotation'
-                         and p['start'] == S.E._m(settings['lineOpenAt']) and not p.get('absences')
-                         and not p.get('initialPool') and p['pid'] not in assigned and p['pid'] not in plan['push7']),
-                        key=lambda p: (S.E.push7_rank(history, p['pid']), p['name'], p['pid']))
+    candidates = S.E.planned_push7_candidates(state['persons'].values(), S.E._m(settings['lineOpenAt']),
+                                              history, excluded=assigned.union(plan['push7']))
     target_slots = push7_target_slots(state)
     bindings = {pid: target_slots[key] for key, pid in prior_relief.items()}
     for target, p in zip(added, candidates):

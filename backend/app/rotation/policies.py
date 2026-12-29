@@ -21,7 +21,7 @@ LEGACY_BOARDING_TIMEOUT_MINUTES = 3
 SEVEN_SHIFT = 420
 RELIEF_SHIFT = 435
 MORNING_REST_END = 450
-PRIORITY = {'sick': 0, 'mode101_exit': 0.5, 'timed_out_due': 0.75, 'push7': 1, 'off': 2, 'opening': 3, 'vacancy': 3, 'out': 4, 'push': 5}
+PRIORITY = {'sick': 0, 'mode101_off': 0.25, 'mode101_exit': 0.5, 'timed_out_due': 0.75, 'push7': 1, 'off': 2, 'opening': 3, 'vacancy': 3, 'out': 4, 'push': 5}
 POOLS = {'pending', 'rest', 'meal', 'away', 'other'}
 WITHDRAWAL_PUSH_MODES = ('push', 'push_off', 'push_open', 'push_sick')
 WITHDRAWAL_MODES = (*WITHDRAWAL_PUSH_MODES, 'rest')
@@ -120,27 +120,31 @@ def scheduled_opening(post):
     return bool(post.get('openAt') and not post.get('opened')
                 and (not post.get('manual') or post.get('resumeScheduled')))
 
-def indexes(line, at, *, include_fixed=()):
+def indexes(line, at, *, include_fixed=(), relief_people=None, exclude_keys=()):
     from app.rotation.engine import _m
     result = []
     for i, post in enumerate(line['posts']):
         opened = post.get('open') or (scheduled_opening(post) and _m(post['openAt']) <= at + EPS)
-        if (line.get('active') and opened and not post.get('hold') and (not mode101.fixed(post) or post['key'] in include_fixed)
+        if (line.get('active') and opened and not post.get('hold')
+                and (not mode101.fixed(post) or post['key'] in include_fixed
+                     or relief_people is not None and mode101.requested_out(post, relief_people.get(post.get('occ'))))
                 and not (post.get('closeAt') and not post.get('closeAfterRelief') and _m(post['closeAt']) <= at + EPS)):
             result.append(i)
+    if exclude_keys:
+        return [i for i in result if line['posts'][i]['key'] not in exclude_keys]
     return result
 
-def sort_time_advances(line, assignment, moves, at, *, closing=False):
+def sort_time_advances(line, assignment, moves, at, *, closing=False, participants=None):
     """One pre-move decision shared by forecasts, execution and closures.
 
     A due-to-close seat still counts as a real tail until it is actually closed.
     Active fixed seats do not rotate; returning seats still contain real workers.
     """
-    if mode101.exits_waiting_worker(line, moves):
+    if mode101.exits_waiting_worker(line, moves, assignment['kind']):
         return False
     ix = ([i for i, post in enumerate(line['posts'])
            if line.get('active') and post.get('open') and not post.get('hold') and not mode101.fixed(post)]
-          if closing else indexes(line, at))
+          if closing else participants if participants is not None else indexes(line, at))
     if not ix:
         return False
     if closing or mode101.returned_index(line, moves) is not None:
@@ -211,18 +215,24 @@ def occupant(eng, post, at):
     p = eng.P.get(pid)
     return None if p and p.get('state') == 'notyet' and p['start'] > at + EPS else pid
 
-def handoff_indexes(eng, line, ix, at, target=None):
+def handoff_indexes(eng, line, ix, at, target=None, *, batch=False):
     """A due timed exit keeps its actual seat until the task relieving it executes."""
     result = []
     for i in ix:
         post = line['posts'][i]
         pid = post.get('occ')
-        if target and mode101.returning(post) and pid != target:
+        if (post.get('mode101') and pid != target
+                and (mode101.fixed(post) or target or dedicated_relief(eng, post, eng.P.get(pid), at))):
             continue
         # Only an intermediate relay to the worker holding this closure open is valid.
         if post.get('closeAfterRelief') and (not result or post['closeAfterRelief'] != target):
             continue
         person = eng.P.get(pid)
+        # An earlier sick handoff must not move the seven o'clock worker away
+        # from the post used by the final batch receipt and the completion log.
+        if (batch and target and pid != target and person and seven_target(person)
+                and person.get('requestedExit') != 'sick'):
+            continue
         if pid != target and person and person['state'] == 'onpost' and person.get('absences'):
             absence = eng.next_absence(person, at)
             if absence and absence['start'] <= at < person['end']:
@@ -232,6 +242,31 @@ def handoff_indexes(eng, line, ix, at, target=None):
 
 def seven_target(p, *, opening_crew=False):
     return (p['state'] == 'onpost' or opening_crew) and p['start'] == 420 and not p.get('sevenReplaced')
+
+
+def tower_relief_kind(eng, post, person, at):
+    """The next task at the real tower seat, independent of the outgoing destination."""
+    if not post.get('mode101') or not person or person['state'] != 'onpost':
+        return None
+    requested = mode101.requested_out(post, person)
+    if not mode101.returning(post) and not requested:
+        return None
+    if person.get('requestedExit') == 'sick':
+        return 'sick'
+    if seven_target(person):
+        return 'push7'
+    if mode101.leaving_shift(eng, post, person, at):
+        return 'off'
+    if requested:
+        return 'out'
+    return 'mode101_exit' if mode101.waiting_exit(post) else None
+
+
+def dedicated_relief(eng, post, person, at):
+    """Ordinary waiting exits can still be reached by a supervisor's push from another post."""
+    kind = tower_relief_kind(eng, post, person, at)
+    return None if kind == 'mode101_exit' else kind
+
 
 def standing_since(p, at):
     start = p.get('continuousStart')

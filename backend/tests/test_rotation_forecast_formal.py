@@ -753,6 +753,62 @@ def test_batch_sign_in_is_shared_by_screen_and_personal_todo(today):
         assert ok(cm.get('/api/rotation-board/me'))['person']['batchCheckedIn']
 
 
+def test_concurrent_personal_and_screen_check_ins_share_one_committed_batch(today, monkeypatch):
+    from threading import Barrier
+    from time import perf_counter
+
+    day = date.today().isoformat()
+    ids = ['9710000'] + [f'8970{i:03}' for i in range(29)]
+    with SessionLocal() as db:
+        db.info['rotation_formal'] = True
+        with S.transaction(db):
+            row = S.day_row(db, today, day)
+            state = S.day_state(row)
+            for index, pid in enumerate(ids):
+                state['persons'][pid] = dict(state['persons'][ids[0]], pid=pid, name=pid, forecastOrder=str(index),
+                                             state='notyet', start=735, readyAt=None, assign=None)
+            S.save_day(db, row, state)
+
+    with TestClient(app) as cm, TestClient(app) as screen:
+        login(cm, ids[0])
+        ok(screen.post('/api/login', json={'employee_no': '6666666', 'password': '1243'}))
+
+        def people():
+            return {p['pid']: p for p in ok(screen.get('/api/rotation-screen/state'))['day']['persons']}
+
+        before = people()
+        gate = Barrier(len(ids), timeout=20)
+
+        def sign(pid):
+            body = dict(action='batch_check_in', pid=pid,
+                        confirmation_token=before[pid]['confirmationTokens']['batch_check_in'])
+            gate.wait()
+            if pid == ids[0]:
+                return ok(cm.post('/api/rotation-board/me/act', json=body))
+            return ok(screen.post('/api/rotation-screen/act', json=body))
+
+        with ThreadPoolExecutor(len(ids)) as pool:
+            start = perf_counter()
+            replies = list(pool.map(sign, ids))
+            print(f'authenticated concurrent check-ins: {(perf_counter()-start)*1000:.1f}ms')
+        assert all(r['executed'] for r in replies)
+        worker = runtime_for(formal=True).batch_previews
+        with worker.condition:
+            assert worker.condition.wait_for(lambda: not worker.running, timeout=10)
+        signed = people()
+        mine = ok(cm.get('/api/rotation-board/me'))['person']
+        assert mine['batchPreview'] == signed[ids[0]]['batchPreview']
+        assert all(signed[pid]['batchCheckedIn'] and signed[pid]['batchPreview'] for pid in ids)
+        assert sum(bool(signed[pid]['batchPreview']['line']) for pid in ids) == 2
+        monkeypatch.setattr(S, 'clock_now', lambda cfg: (day, 734))
+        S.tick_attraction(today, formal=True)
+        actual = people()
+        for pid in ids:
+            assert not actual[pid]['batchPreview']
+            for key in ('line', 'postKey', 'restUntil'):
+                assert signed[pid]['batchPreview'][key] == actual[pid]['batchResult'].get(key)
+
+
 def test_overnight_personal_confirmation_receipt_uses_workday_not_calendar_date(today, monkeypatch):
     from app.rotation import forecast
 

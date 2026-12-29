@@ -8,6 +8,18 @@ def fingerprint(state):
            'tasks':{key:(task['revision'],task['status']) for key,task in state.get('rotationTasks',{}).items()}}
     if 'postTransferRevision' in state:
         value['postTransferRevision'] = state['postTransferRevision']
+    # A cancellation changes the manual route even when nobody is eligible
+    # for an automatic assignment. Returning seats outlive the 101 switch.
+    for line in state['lines']:
+        for post in line['posts']:
+            pid = post.get('occ')
+            if post.get('mode101') and pid in value['persons']:
+                person = state['persons'][pid]
+                manual = (person.get('requestedAway') or {}).get('manual')
+                if manual:
+                    value['persons'][pid]['awayRequest'] = manual.get('requestId') or 'legacy'
+                if person.get('requestedExit') == 'sick':
+                    value['persons'][pid]['sickRequest'] = person.get('requestedSickId') or 'legacy'
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 class Hooks:

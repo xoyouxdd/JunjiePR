@@ -174,7 +174,7 @@ async function workflowToggle101(){
   }
   const on=!day.mode101Active,date=day.date,snapshot=day.forecastSnapshot;
   const names=day.lines.flatMap(line=>line.posts.filter(post=>post.mode101||['塔台','塔协','塔台协助'].includes(post.name.replace(/\s/g,''))).map(post=>`${line.id} · ${post.name}`));
-  confirmBox(on?'开启 101 模式？':'结束 101 模式？',`<p>${on?'塔台、塔协将暂停参与顺推，岗位人员置灰。':'待下线优先接替，表头不变；其余按标记恢复。'}</p><p>${names.map(esc).join('、')}</p>`,on?'确认开启':'确认结束',async()=>{
+  confirmBox(on?'开启 101 模式？':'结束 101 模式（103）？',`<p>${on?'塔台、塔协暂停顺推，仍可手动换人或申请接替出圈。':'准备下班的人员优先在原岗交接，接替后直接下班。其余人员按标记恢复。'}</p><p>${names.map(esc).join('、')}</p>`,on?'确认开启':'确认结束',async()=>{
     if(RT.mode101SwitchPending)return false;
     if(RT.data?.day?.date!==date||RT.data.day.forecastSnapshot!==snapshot){toast('站位已变化，请重新核对 101 模式',true);return true;}
     RT.mode101SwitchPending=true;RT.render();
@@ -198,6 +198,7 @@ async function workflowToggle101(){
 
 function workflow101Menu(key) {
   const day=RT.data.day;
+  if(!forecastOperator()||day?.status!=='live'||day.readOnly)return;
   const line=day.lines.find(item=>item.posts.some(post=>post.key===key));
   if(!line)return;
   const index=line.posts.findIndex(post=>post.key===key), post=line.posts[index];
@@ -205,20 +206,32 @@ function workflow101Menu(key) {
   const snapshot=day.forecastSnapshot;
   const options=line.posts.filter((candidate,i)=>i===index||i>index&&candidate.open&&!candidate.hold&&!candidate.mode101);
   const targetOptions=options.map(candidate=>`<option value="${esc(candidate.key)}" ${post.mode101.target===candidate.key?'selected':''}>${esc(candidate.name)}</option>`).join('');
-  const fixedPeople=new Set(day.lines.flatMap(item=>item.posts.filter(slot=>slot.mode101).map(slot=>slot.occ)));
-  const people=day.persons.filter(person=>!fixedPeople.has(person.pid)&&!person.postHold&&['onpost','rest','ready','pending'].includes(person.state));
-  const phonePlacement=forecastPhoneBoard()&&post.occ&&post.mode101.phase==='fixed'&&line.active&&post.open&&!post.hold;
   const title=post.mode101.phase==='fixed'?'101 岗位':'101 岗位待恢复';
   const person=personOf(post.occ);
+  const context=person&&forecastPersonContext(person);
+  const changeable=post.mode101.phase==='fixed'&&line.active&&post.open&&!post.hold&&!post.plannedHold;
+  const pending=person?.pendingAwayRequest;
+  const leaving=post.mode101.phase==='return'&&post.mode101.target===null&&person?.preparing==='推下班';
+  const phonePlacement=forecastPhoneBoard()&&post.occ&&changeable&&!person?.requestedExit;
+  const returning=new Set(day.lines.flatMap(item=>item.posts.filter(slot=>slot.mode101?.phase==='return').map(slot=>slot.occ)));
+  const people=day.persons.filter(p=>p.pid!==post.occ&&!returning.has(p.pid)&&!p.postHold&&!p.requestedExit&&
+    (!person?.requestedExit||p.state!=='onpost')&&['onpost','rest','ready','pending'].includes(p.state));
   let savingMealMark=false;
   openModal(`<h3>${title}</h3><p>${esc(line.id)} · ${esc(post.name)}</p><div class="rt-actions">
     ${forecastMealMarkButton(person,day)}
-    ${post.occ?'<button type="button" class="secondary" data-mode101-goal>调整应到岗位</button>':''}
+    ${leaving?'<p>准备下班，等待直接接替</p>':post.occ?'<button type="button" class="secondary" data-mode101-goal>调整应到岗位</button>':''}
     ${phonePlacement?'<button type="button" class="secondary" data-mode101-swap>交换人员</button><button type="button" class="secondary" data-mode101-place>安排到岗位</button>':
-      post.mode101.phase==='fixed'&&line.active&&post.open&&people.length&&!post.hold?'<button type="button" class="secondary" data-mode101-swap>更换人员</button>':''}
+      changeable&&people.length?'<button type="button" class="secondary" data-mode101-swap>更换人员</button>':''}
+    ${pending?'<button type="button" class="secondary" data-mode101-cancel-away>取消等待接替出圈</button>':
+      changeable&&person?.state==='onpost'&&!person.requestedExit?'<button type="button" class="secondary" data-mode101-away>出圈</button>':''}
     ${post.manualHold&&post.occ?'<button type="button" class="secondary" data-mode101-release-hold>取消持续定岗</button>':''}
     <button type="button" class="ghost" data-close>关闭</button></div>`,host=>{
     bindForecastMealMark(host,person,day,value=>{savingMealMark=value;});
+    const away=host.querySelector('[data-mode101-away]');
+    if(away)away.onclick=()=>forecast101Away(person,post,snapshot,context);
+    if(pending)bindForecastPersonStatusAction(host,'[data-mode101-cancel-away]',{
+      action:'cancel_pending_away',pid:person.pid,person_context:context,expected_request:pending
+    },value=>{savingMealMark=value;});
     const target=host.querySelector('[data-mode101-goal]');
     if(target)target.onclick=()=>formBox('调整应到岗位',
       `<label>应到岗位<select name="target">${targetOptions}<option value="" ${post.mode101.target===null?'selected':''}>待下线</option></select></label>
@@ -229,6 +242,7 @@ function workflow101Menu(key) {
       swap.onclick=()=>forecastChoosePlacement(post.occ,true);
       host.querySelector('[data-mode101-place]').onclick=()=>forecastChoosePlacement(post.occ,false);
     }else if(swap)swap.onclick=()=>formBox('更换 101 岗位人员',
+      (person?.requestedExit?`<p>${esc(person.name)} → ${forecastTowerDestination(person)}</p>`:'')+
       `<label>接替人员<select name="pid" required><option value="">请选择</option>${people.map(person=>`<option value="${esc(person.pid)}">${esc(person.name)} · ${esc(person.line||STATE_NAME[person.state])}</option>`).join('')}</select></label>`,
       values=>forecastRun({action:'mode101_swap',post_key:key,pid:values.pid,expected_snapshot:snapshot}));
     const hold=host.querySelector('[data-mode101-release-hold]');

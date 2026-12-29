@@ -83,7 +83,7 @@ function indexFormats(messages) {
 }
 
 function parameters(text, parts) {
-  if (!text.startsWith(parts[0]) || !text.endsWith(parts.at(-1))) return;
+  if (!text.startsWith(parts[0]) || !text.endsWith(parts[parts.length - 1])) return;
   let start = parts[0].length;
   const values = [];
   for (let i = 1; i < parts.length; ++i) {
@@ -164,7 +164,10 @@ function compound(text) {
     const row = formatted(text, true);
     if (row) return row;
   }
-  const parts = text.split(/(\n+| · | \| | \/ |(?<=。|！|？))/);
+  // Keep final punctuation on each sentence. A lookbehind literal prevents
+  // Safari before 16.4 from parsing the entire workbench, even in Chinese.
+  const parts = text.split(/(\n+| · | \| | \/ )/)
+    .flatMap(part => part.match(/[^。！？]*[。！？]|[^。！？]+/g) || []);
   const joined = parts.length > 1 ? parts.map(part => {
     const label = part.trim();
     if (!han.test(label)) return part;
@@ -219,7 +222,7 @@ function english(text, element, combine = true) {
   if (text === '收藏' && element?.closest('[data-ann-view="favorites"]')) return 'Saved';
   if (text === '公告中心' && element?.matches('.tabs-desktop .nav-label')) return 'Notices';
   if (text === '公告' && element?.matches('.ann-desktop-word')) return ' notice';
-  if (Object.hasOwn(catalog, text)) return catalog[text];
+  if (Object.prototype.hasOwnProperty.call(catalog, text)) return catalog[text];
   let m;
   if ((m = /^(.+)（全局）$/.exec(text)) && catalog[m[1]]) return catalog[m[1]] + ' (all circles)';
   if ((m = /^(\d{4}-\d\d-\d\d) (周[一二三四五六日天])$/.exec(text))) return m[1] + ' ' + english(m[2]);

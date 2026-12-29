@@ -155,6 +155,7 @@ def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=
     """Count committed tasks using the same formal workday and clock as the personal board."""
     from app.rotation import forecast as F, service as S
     from app.rotation.engine import Engine
+    from app.rotation.forecast_service import pending_batch_return
     from app.rotation.namespace import FORMAL_TABLES
     with formal_scope(db):
         pending_only = decoded is None and current_day is None
@@ -189,8 +190,10 @@ def pending_formal_steps(db, employee_no, home_attraction_id, *, attraction_ids=
                 continue
             if F.can_reenter(person, minute) or person['state'] in ('walkback', 'pending'):
                 count += 1
-            elif person.get('assign') and F.can_depart(Engine(state, S.settings_of(cfg), None), person, minute):
-                count += 1
+            elif person.get('assign'):
+                eng = Engine(state, S.settings_of(cfg), None)
+                if F.can_depart(eng, person, minute) and not pending_batch_return(eng, person, minute):
+                    count += 1
         return count
 
 

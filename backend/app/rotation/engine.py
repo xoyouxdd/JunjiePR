@@ -307,6 +307,7 @@ SEVEN_POST_PRIORITY = {name: rank for rank, name in enumerate(
     ('迎宾', '快迎1', '小C', '铁马入口', '铁马检票1', '熊出口'), 1)}
 SEVEN_1126_PRIORITY = {name: rank for rank, name in enumerate(('迎宾', '快迎1', '小C', '铁马出口'), 1)}
 SEVEN_CONFIGURATION_ALERT = '07:00 岗位未配置、重复、停用或未到开放时间：'
+PUSH7_PREFERRED_SHIFT = (hm('07:15'), hm('13:45'))
 
 
 def seven_post_priorities(lines):
@@ -348,6 +349,25 @@ def refresh_seven_configuration_alert(alerts, slots, early_count, priorities):
 
 def push7_rank(history, pid):
     return tuple(history.get(pid, (0, '', 0)))
+
+
+def push7_candidate_rank(history, person):
+    """只对符合接替条件的候选人排序，指定短班优先，组内再比较实际完成历史。"""
+    shift = person['start'], person['end']
+    return shift != PUSH7_PREFERRED_SHIFT, push7_rank(history, person['pid'])
+
+
+def opening_push7_candidate(person, opening, *, allow_rest=False):
+    pool = person.get('initialPool')
+    return (person['role'] == 'rotation' and person['start'] == opening
+            and not person.get('plannedOther') and not person.get('manualPaused')
+            and (not pool or allow_rest and pool == 'rest'))
+
+
+def planned_push7_candidates(persons, opening, history, excluded=()):
+    return sorted((p for p in persons if p['pid'] not in excluded
+                   and opening_push7_candidate(p, opening) and not p.get('absences')),
+                  key=lambda p: (push7_candidate_rank(history, p), p['name'], p['pid']))
 
 
 def opening_crew_candidate(person, opening):
@@ -523,8 +543,7 @@ def initial_plan(persons, template, settings, duty_counts, *, push7_history):
     for (_, lid, i), p in zip(use, sevens):
         seven['%s#%d' % (lid, i)] = p['pid']
     # 保留可立即上岗的开班候选。新版派发时再从当前可上岗人员中排序。
-    early = [p for p in rot if p['role'] == 'rotation' and p['start'] == open_at and not p['absences']]
-    early.sort(key=lambda p: (push7_rank(push7_history, p['pid']), p['name'], p['pid']))
+    early = planned_push7_candidates(rot, open_at, push7_history)
     push7 = [p['pid'] for p in early[:len(seven)]]
     if len(push7) < len(seven):
         alerts.append('07:15 班可做推 7 点的只有 %d 人，少于 7 点岗位 %d 个，请主管安排' % (len(push7), len(seven)))
