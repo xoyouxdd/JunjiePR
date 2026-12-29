@@ -150,11 +150,11 @@ async function main(){try{
     await post({action:'shift',pid:reviewPid,start:'07:15',end:'01:30'});
     await post({action:'pool',pid:reviewPid,pool:'rest'});
     const clock=await ok(await request.get(base+'/api/rotation-board/board'));
-    await post({action:'break_time',pid:reviewPid,remaining:1445-clock.clock.minute});
-    await ok(await request.post(base+'/__fixture/rotation-clock',{data:{action:'set',date:'2026-10-05',time:'00:05'}}));await page.evaluate(()=>RT.load());
+    await post({action:'break_time',pid:reviewPid,remaining:1444-clock.clock.minute});
+    await ok(await request.post(base+'/__fixture/rotation-clock',{data:{action:'set',date:'2026-10-05',time:'00:04'}}));await page.evaluate(()=>RT.load());
     assert.equal(await page.evaluate(()=>RT.data.clock.date),'2026-10-04');
     const liveMinute=await page.evaluate(()=>{const paused=RT.data.clock.paused,fetched=RT.fetchedAt;RT.data.clock.paused=false;RT.fetchedAt=Date.now()-1000;const value=nowMin();RT.data.clock.paused=paused;RT.fetchedAt=fetched;return value;});
-    assert(liveMinute>=1445&&liveMinute<1446,'overnight live clock '+liveMinute);
+    assert(liveMinute>=1444&&liveMinute<1445,'overnight live clock '+liveMinute);
     await page.locator('[data-f-board="'+reviewPid+'"]').click();await page.getByRole('button',{name:'确认上岗',exact:true}).click();
     await page.locator('[data-departure-receipt]').waitFor();await page.getByRole('button',{name:'关闭',exact:true}).click();
     await page.waitForFunction(pid=>RT.data.day.persons.find(p=>p.pid===pid).state==='onpost',reviewPid);
@@ -165,10 +165,20 @@ async function main(){try{
     await page.getByRole('button',{name:'新增',exact:true}).click();
     await page.waitForFunction(()=>RT.data.day.persons.some(p=>p.name==='午夜支援'&&p.start===1460&&p.end===1680&&p.state==='notyet'));
     const upcoming=page.locator('[data-f-pool=rest] .rt-chip').filter({hasText:'午夜支援'});
+    // The tentative route is visible only before the midnight shift's check-in window.
+    await upcoming.getByText('准备上班 · 距到班 16 分钟',{exact:true}).waitFor();
+    assert.match(await upcoming.locator('.rt-go').innerText(),/^预计 /);
+    await ok(await request.post(base+'/__fixture/rotation-clock',{data:{action:'set',date:'2026-10-05',time:'00:05'}}));
+    await page.evaluate(()=>RT.load());
     await upcoming.getByText('准备上班 · 距到班 15 分钟',{exact:true}).waitFor();
+    const unsigned=(await board()).persons.find(p=>p.name==='午夜支援');
+    assert.equal(unsigned.canBatchCheckIn,true);
+    assert.equal(unsigned.batchCheckedIn,false);
+    assert.equal(unsigned.previewAssign,null);
+    assert.equal(unsigned.batchPreview,null);
     assert.equal(await page.locator('[data-f-pool=other]').getByText('午夜支援').count(),0);
     assert.equal(await upcoming.locator('[data-f-board],[data-f-arrive],.rt-forecast-overdue').count(),0);
-    assert.match(await upcoming.locator('.rt-go').innerText(),/^预计 /);
+    assert.equal(await upcoming.locator('.rt-go').count(),0);
     await page.locator('[data-f-head=A]').click();await page.getByRole('button',{name:'撤岗',exact:true}).click();
     await page.locator('[name=i]').selectOption('1');
     assert.equal(await page.locator('[name=day_offset]').inputValue(),'1');
